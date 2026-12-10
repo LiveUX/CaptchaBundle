@@ -119,7 +119,8 @@ final class CaptchaVerifierTest extends TestCase
         self::assertSame('SHA-256', $decoded['algorithm']);
         $payload = $this->solveChallenge($decoded);
         self::assertNotNull($payload);
-        self::assertTrue($altcha->verify($payload));
+        self::assertFalse($altcha->verify($payload, 'other_form'), 'Scoped inline challenge must not verify under another form code.');
+        self::assertTrue($altcha->verify($payload, 'login'));
 
         $widget->inlineChallenge = false;
         self::assertNull($widget->getInlineChallengeJson());

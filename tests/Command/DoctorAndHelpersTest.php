@@ -37,7 +37,24 @@ final class DoctorAndHelpersTest extends TestCase
         $exitCode = $tester->execute([]);
 
         self::assertSame(Command::SUCCESS, $exitCode);
-        self::assertStringContainsString('ALTCHA create + verify + replay protection passed', $tester->getDisplay());
+        self::assertStringContainsString('ALTCHA create + scope binding + verify + replay protection passed', $tester->getDisplay());
+    }
+
+    public function testDoctorCommandFailsGracefullyWhenAppSecretEmpty(): void
+    {
+        $settings = new CaptchaSettings(provider: CaptchaProvider::ALTCHA, enabledForms: ['login']);
+        $command = new DoctorCommand(
+            new StaticCaptchaSettingsProvider($settings),
+            new AltchaService('', new ArrayAdapter(), 600),
+            urlGenerator: null,
+            inlineChallenge: true,
+        );
+
+        $tester = new CommandTester($command);
+        $exitCode = $tester->execute([]);
+
+        self::assertSame(Command::FAILURE, $exitCode);
+        self::assertStringContainsString('requires a non-empty secret', $tester->getDisplay());
     }
 
     public function testDoctorCommandFailsWhenInlineDisabledAndRouteMissing(): void

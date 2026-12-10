@@ -133,6 +133,22 @@ final class CaptchaSecurityHardeningTest extends TestCase
         self::assertNull($verifier->verifyRequest($fallbackRequest, 'login'));
     }
 
+    public function testCrossFormAltchaReplayIsBlockedCryptographically(): void
+    {
+        $altcha = new AltchaService('strong-secret', new ArrayAdapter(), 600);
+        $challenge = $altcha->createChallenge(5000, 'newsletter');
+        $payload = $this->solve($challenge);
+        self::assertNotNull($payload);
+
+        // Cannot verify without scope or under a different form code (e.g. panel_login)
+        self::assertFalse($altcha->verify($payload));
+        self::assertFalse($altcha->verify($payload, 'panel_login'));
+        // Still valid for its bound form code (failed wrong-scope attempts must not consume signature)
+        self::assertTrue($altcha->verify($payload, 'newsletter'));
+        // Single-use replay still blocked
+        self::assertFalse($altcha->verify($payload, 'newsletter'));
+    }
+
     public function testChallengeEndpointRejectsRequestsWhenAltchaNotActive(): void
     {
         $settings = new CaptchaSettings(provider: CaptchaProvider::DISABLED);

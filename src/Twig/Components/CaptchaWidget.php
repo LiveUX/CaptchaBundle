@@ -127,7 +127,7 @@ final class CaptchaWidget
         }
 
         if ($this->cachedInlineChallengeJson === null) {
-            $challenge = $this->altchaService->createChallenge($this->getSettings()->altchaDifficulty);
+            $challenge = $this->altchaService->createChallenge($this->getSettings()->altchaDifficulty, $this->form);
             $this->cachedInlineChallengeJson = json_encode($challenge, \JSON_THROW_ON_ERROR);
         }
 
@@ -152,7 +152,9 @@ final class CaptchaWidget
         }
 
         try {
-            return $this->urlGenerator->generate('liveux_captcha_altcha_challenge');
+            $params = trim($this->form) !== '' ? ['form' => trim($this->form)] : [];
+
+            return $this->urlGenerator->generate('liveux_captcha_altcha_challenge', $params);
         } catch (RouteNotFoundException) {
             return null;
         }

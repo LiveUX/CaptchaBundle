@@ -62,7 +62,12 @@ final readonly class AltchaChallengeController
             }
         }
 
-        $challenge = $this->altchaService->createChallenge($settings->altchaDifficulty);
+        $rawForm = $request->query->all()['form'] ?? null;
+        $scope = is_string($rawForm) && trim($rawForm) !== '' && strlen(trim($rawForm)) <= 64
+            ? trim($rawForm)
+            : null;
+
+        $challenge = $this->altchaService->createChallenge($settings->altchaDifficulty, $scope);
 
         return new JsonResponse($challenge, Response::HTTP_OK, self::SECURITY_HEADERS);
     }

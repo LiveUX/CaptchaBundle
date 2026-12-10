@@ -35,9 +35,11 @@ final readonly class AltchaService
     }
 
     /**
+     * @param ?string $scope optional form code bound into the HMAC signature to prevent cross-form replay
+     *
      * @return array{algorithm: string, challenge: string, maxnumber: int, salt: string, signature: string}
      */
-    public function createChallenge(int $maxNumber = 20000): array
+    public function createChallenge(int $maxNumber = 20000, ?string $scope = null): array
     {
         if (!$this->hasValidSecret) {
             throw new \LogicException('LiveUX CaptchaBundle requires a non-empty secret (APP_SECRET / kernel.secret) to sign ALTCHA challenges.');
@@ -46,10 +48,12 @@ final readonly class AltchaService
         $safeMax = max(5000, min(200000, $maxNumber));
         $secretNumber = random_int(100, $safeMax);
         $expires = $this->nowTimestamp() + max(60, $this->ttl);
-        $salt = bin2hex(random_bytes(12)) . '?expires=' . $expires;
+        $cleanScope = $scope !== null ? trim($scope) : '';
+        $salt = bin2hex(random_bytes(12)) . '?expires=' . $expires . ($cleanScope !== '' ? '&s=1' : '');
 
         $challenge = hash('sha256', $salt . $secretNumber);
-        $signature = hash_hmac('sha256', $challenge, $this->derivedHmacKey);
+        $signatureInput = $cleanScope !== '' ? $challenge . '|' . $cleanScope : $challenge;
+        $signature = hash_hmac('sha256', $signatureInput, $this->derivedHmacKey);
 
         return [
             'algorithm' => 'SHA-256',
@@ -60,7 +64,7 @@ final readonly class AltchaService
         ];
     }
 
-    public function verify(string $payloadBase64): bool
+    public function verify(string $payloadBase64, ?string $expectedScope = null): bool
     {
         if (!$this->hasValidSecret) {
             return false;
@@ -75,7 +79,14 @@ final readonly class AltchaService
             return false;
         }
 
-        $expectedSignature = hash_hmac('sha256', $decoded['challenge'], $this->derivedHmacKey);
+        $isScoped = str_contains($decoded['salt'], '&s=1');
+        $cleanScope = $expectedScope !== null ? trim($expectedScope) : '';
+        if ($isScoped && $cleanScope === '') {
+            return false;
+        }
+
+        $signatureInput = $isScoped ? $decoded['challenge'] . '|' . $cleanScope : $decoded['challenge'];
+        $expectedSignature = hash_hmac('sha256', $signatureInput, $this->derivedHmacKey);
         if (!hash_equals($expectedSignature, $decoded['signature'])) {
             return false;
         }
@@ -146,11 +157,16 @@ final readonly class AltchaService
     private function isNotExpired(string $salt): bool
     {
         $parts = explode('?expires=', $salt, 2);
-        if (count($parts) !== 2 || !ctype_digit($parts[1])) {
+        if (count($parts) !== 2) {
             return false;
         }
 
-        return (int) $parts[1] >= $this->nowTimestamp();
+        $expiresRaw = explode('&', $parts[1], 2)[0];
+        if (!ctype_digit($expiresRaw)) {
+            return false;
+        }
+
+        return (int) $expiresRaw >= $this->nowTimestamp();
     }
 
     private function nowTimestamp(): int

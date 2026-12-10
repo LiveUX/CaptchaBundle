@@ -81,24 +81,35 @@ final class DoctorCommand extends Command
 
         if (!$input->getOption('skip-self-test')) {
             $io->section('ALTCHA Proof-of-Work & Replay Self-Test');
-            $startedAt = microtime(true);
-            $challenge = $this->altchaService->createChallenge(5000);
-            $payload = $this->solveChallenge($challenge);
+            $startedAtNs = hrtime(true);
+            try {
+                $challenge = $this->altchaService->createChallenge(5000, 'doctor_self_test');
+                $payload = $this->solveChallenge($challenge);
 
-            if ($payload === null) {
-                $io->error('Failed to solve generated ALTCHA challenge within maxnumber.');
-                $hasError = true;
-            } else {
-                $firstVerify = $this->altchaService->verify($payload);
-                $replayVerify = $this->altchaService->verify($payload);
-                $elapsedMs = (microtime(true) - $startedAt) * 1000.0;
-
-                if ($firstVerify && !$replayVerify) {
-                    $io->success(sprintf('ALTCHA create + verify + replay protection passed in %.2f ms.', $elapsedMs));
-                } else {
-                    $io->error(sprintf('ALTCHA self-test failed (first=%s, replay=%s).', $firstVerify ? 'true' : 'false', $replayVerify ? 'true' : 'false'));
+                if ($payload === null) {
+                    $io->error('Failed to solve generated ALTCHA challenge within maxnumber.');
                     $hasError = true;
+                } else {
+                    $wrongScopeVerify = $this->altchaService->verify($payload, 'other_form');
+                    $firstVerify = $this->altchaService->verify($payload, 'doctor_self_test');
+                    $replayVerify = $this->altchaService->verify($payload, 'doctor_self_test');
+                    $elapsedMs = (hrtime(true) - $startedAtNs) / 1_000_000.0;
+
+                    if (!$wrongScopeVerify && $firstVerify && !$replayVerify) {
+                        $io->success(sprintf('ALTCHA create + scope binding + verify + replay protection passed in %.2f ms.', $elapsedMs));
+                    } else {
+                        $io->error(sprintf(
+                            'ALTCHA self-test failed (wrongScope=%s, first=%s, replay=%s).',
+                            $wrongScopeVerify ? 'true' : 'false',
+                            $firstVerify ? 'true' : 'false',
+                            $replayVerify ? 'true' : 'false',
+                        ));
+                        $hasError = true;
+                    }
                 }
+            } catch (\Throwable $e) {
+                $io->error('ALTCHA self-test threw an exception: ' . $e->getMessage());
+                $hasError = true;
             }
         }
 

@@ -566,12 +566,28 @@ export default class extends Controller {
         if (parts.length !== 2) {
             return true;
         }
-        const expiresAt = Number(parts[1]);
+        const expiresAt = Number(parts[1].split('&')[0]);
         if (!Number.isFinite(expiresAt)) {
             return false;
         }
 
         return expiresAt > Math.floor(Date.now() / 1000) + 5;
+    }
+
+    #resolveTurnstileTheme() {
+        const configured = this.themeValue || 'auto';
+        if (configured !== 'auto') {
+            return configured;
+        }
+        const root = document.documentElement;
+        if (
+            root.classList.contains('dark')
+            || root.dataset.bsTheme === 'dark'
+            || root.dataset.theme === 'dark'
+        ) {
+            return 'dark';
+        }
+        return 'auto';
     }
 
     async #mountTurnstile() {
@@ -588,12 +604,21 @@ export default class extends Controller {
             this.turnstileBoxTarget.replaceChildren();
             this._widgetId = turnstile.render(this.turnstileBoxTarget, {
                 sitekey: this.siteKeyValue,
-                theme: this.themeValue || 'auto',
+                theme: this.#resolveTurnstileTheme(),
                 size: this.turnstileSizeValue || 'normal',
                 language: this.localeValue || 'auto',
-                callback: (token) => this.#setToken(token || ''),
-                'expired-callback': () => this.#setToken(''),
-                'error-callback': () => this.#setToken(''),
+                callback: (token) => {
+                    this.element.classList.toggle('liveux-captcha--verified', Boolean(token));
+                    this.#setToken(token || '');
+                },
+                'expired-callback': () => {
+                    this.element.classList.remove('liveux-captcha--verified');
+                    this.#setToken('');
+                },
+                'error-callback': () => {
+                    this.element.classList.remove('liveux-captcha--verified');
+                    this.#setToken('');
+                },
             });
         } catch {
             if (!this._disconnected && this.hasTurnstileBoxTarget) {
@@ -610,7 +635,12 @@ export default class extends Controller {
             return;
         }
         if (token) {
-            this.element.classList.remove('liveux-captcha--error');
+            if (this.hasAltchaButtonTarget) {
+            this.altchaButtonTarget.setAttribute('aria-busy', state === 'loading' ? 'true' : 'false');
+            this.altchaButtonTarget.setAttribute('aria-pressed', state === 'verified' ? 'true' : 'false');
+        }
+
+        this.element.classList.remove('liveux-captcha--error');
         }
         this.tokenInputTarget.value = token;
         this.tokenInputTarget.dispatchEvent(new Event('input', { bubbles: true }));
@@ -632,6 +662,11 @@ export default class extends Controller {
         }
         if (this.hasAltchaIconOkTarget) {
             this.altchaIconOkTarget.classList.toggle('liveux-captcha__hidden', state !== 'verified');
+        }
+
+        if (this.hasAltchaButtonTarget) {
+            this.altchaButtonTarget.setAttribute('aria-busy', state === 'loading' ? 'true' : 'false');
+            this.altchaButtonTarget.setAttribute('aria-pressed', state === 'verified' ? 'true' : 'false');
         }
 
         this.element.classList.remove(

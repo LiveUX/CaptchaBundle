@@ -83,12 +83,12 @@ final readonly class CaptchaVerifier
         ?string $clientIp = null,
         ?string $honeypotValue = null,
     ): ?string {
-        $startedAt = microtime(true);
+        $startedAtNs = hrtime(true);
         $settings = $this->settingsProvider->getSettings();
         $effectiveProvider = $settings->effectiveProvider();
 
         if ($settings->honeypotEnabled && $honeypotValue !== null && trim($honeypotValue) !== '') {
-            $this->record($formCode, $effectiveProvider->value, false, 'honeypot_triggered', $startedAt);
+            $this->record($formCode, $effectiveProvider->value, false, 'honeypot_triggered', $startedAtNs);
 
             return $this->translate(
                 'error.honeypot_triggered',
@@ -97,14 +97,14 @@ final readonly class CaptchaVerifier
         }
 
         if (!$settings->isFormEnabled($formCode)) {
-            $this->record($formCode, $effectiveProvider->value, true, 'skipped', $startedAt);
+            $this->record($formCode, $effectiveProvider->value, true, 'skipped', $startedAtNs);
 
             return null;
         }
 
         $cleanToken = trim((string) $token);
         if ($cleanToken === '') {
-            $this->record($formCode, $effectiveProvider->value, false, 'token_missing', $startedAt);
+            $this->record($formCode, $effectiveProvider->value, false, 'token_missing', $startedAtNs);
 
             return $this->translate(
                 'error.token_missing',
@@ -113,7 +113,7 @@ final readonly class CaptchaVerifier
         }
 
         $isValid = match ($effectiveProvider) {
-            CaptchaProvider::ALTCHA => $this->altchaService->verify($cleanToken),
+            CaptchaProvider::ALTCHA => $this->altchaService->verify($cleanToken, $formCode),
             CaptchaProvider::TURNSTILE => $this->turnstileService->verify(
                 (string) $settings->turnstileSecretKey,
                 $cleanToken,
@@ -123,7 +123,7 @@ final readonly class CaptchaVerifier
         };
 
         if (!$isValid) {
-            $this->record($formCode, $effectiveProvider->value, false, 'token_invalid', $startedAt);
+            $this->record($formCode, $effectiveProvider->value, false, 'token_invalid', $startedAtNs);
 
             return $this->translate(
                 'error.token_invalid',
@@ -131,19 +131,19 @@ final readonly class CaptchaVerifier
             );
         }
 
-        $this->record($formCode, $effectiveProvider->value, true, 'verified', $startedAt);
+        $this->record($formCode, $effectiveProvider->value, true, 'verified', $startedAtNs);
 
         return null;
     }
 
-    private function record(string $formCode, string $provider, bool $passed, string $reason, float $startedAt): void
+    private function record(string $formCode, string $provider, bool $passed, string $reason, int $startedAtNs): void
     {
         $this->profilerRecorder?->recordVerification(
             formCode: $formCode,
             provider: $provider,
             passed: $passed,
             reason: $reason,
-            durationMs: (microtime(true) - $startedAt) * 1000.0,
+            durationMs: (hrtime(true) - $startedAtNs) / 1_000_000.0,
         );
     }
 

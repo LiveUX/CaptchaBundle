@@ -19,6 +19,10 @@
             value=""
             tabindex="-1"
             autocomplete="off"
+            data-1p-ignore="true"
+            data-lpignore="true"
+            data-bwignore="true"
+            data-form-type="other"
             {% if this.honeypotLiveModel %}data-model="norender|{{ this.honeypotLiveModel }}"{% endif %}
         />
     </div>
@@ -78,6 +82,8 @@
             {% elseif provider.value == 'altcha' %}
                 <button
                     type="button"
+                    aria-pressed="false"
+                    aria-busy="false"
                     data-liveux--captcha-target="altchaButton"
                     data-action="click->liveux--captcha#solveAltcha"
                     class="liveux-captcha__altcha"
@@ -101,7 +107,7 @@
                         </span>
                         <span class="liveux-captcha__text">
                             <span data-liveux--captcha-target="altchaLabel" class="liveux-captcha__label">{{ 'widget.altcha.label_idle'|trans }}</span>
-                            <span data-liveux--captcha-target="altchaStatus" class="liveux-captcha__status">{{ 'widget.altcha.status_idle'|trans }}</span>
+                            <span data-liveux--captcha-target="altchaStatus" class="liveux-captcha__status" aria-live="polite">{{ 'widget.altcha.status_idle'|trans }}</span>
                         </span>
                     </span>
                     <span class="liveux-captcha__badge">
