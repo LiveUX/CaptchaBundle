@@ -288,6 +288,21 @@ test('Stimulus controller executes solveAltcha, #setToken, reset, and disconnect
     const solvedAfterSubmit = await ctrl.solveAltcha();
     assert.equal(solvedAfterSubmit, false, 'Submitted inline challenge must not be reused after reset');
 
+    // A visitor clock that runs ahead must not block the only available (inline) challenge
+    const skewedSalt = `fedcba9876543210fedcba98?expires=${Math.floor(Date.now() / 1000) - 3600}&s=1`;
+    ctrl.challengeValue = JSON.stringify({
+        algorithm: 'SHA-256',
+        challenge: crypto.createHash('sha256').update(skewedSalt + 7).digest('hex'),
+        maxnumber: 200,
+        salt: skewedSalt,
+        signature: signatureHex,
+    });
+    ctrl.challengeValueChanged();
+    ctrl.reset();
+    const solvedWithSkew = await ctrl.solveAltcha();
+    assert.equal(solvedWithSkew, true, 'Inline challenge must be used when the client clock looks ahead and no endpoint exists');
+    assert.equal(ctrl._expiryTimer, null, 'No expiry timer may be scheduled for an already-past client-side expiry');
+
     ctrl.disconnect();
     assert.equal(ctrl._expiryTimer, null);
     assert.equal(windowListeners.has('pageshow'), false);

@@ -20,6 +20,38 @@ use Symfony\Component\Lock\Store\InMemoryStore;
 
 final class DoctorAndHelpersTest extends TestCase
 {
+    public function testDoctorCommandWarnsAboutTurnstileDummyTestKeys(): void
+    {
+        $settings = new CaptchaSettings(
+            provider: CaptchaProvider::TURNSTILE,
+            turnstileSiteKey: '1x00000000000000000000AA',
+            turnstileSecretKey: '1x0000000000000000000000000000000AA',
+            enabledForms: ['login'],
+        );
+        $command = new DoctorCommand(
+            new StaticCaptchaSettingsProvider($settings),
+            new AltchaService('doctor-secret', new ArrayAdapter(), 600),
+        );
+
+        $tester = new CommandTester($command);
+        $tester->execute(['--skip-self-test' => true]);
+        $normalized = (string) preg_replace('/\s+/', ' ', $tester->getDisplay());
+        self::assertStringContainsString('dummy test keys', $normalized);
+
+        $realKeys = new DoctorCommand(
+            new StaticCaptchaSettingsProvider(new CaptchaSettings(
+                provider: CaptchaProvider::TURNSTILE,
+                turnstileSiteKey: '0x4AAAAAAAreal-site-key',
+                turnstileSecretKey: '0x4AAAAAAAreal-secret-key',
+                enabledForms: ['login'],
+            )),
+            new AltchaService('doctor-secret', new ArrayAdapter(), 600),
+        );
+        $realTester = new CommandTester($realKeys);
+        $realTester->execute(['--skip-self-test' => true]);
+        self::assertStringNotContainsString('dummy test keys', (string) preg_replace('/\s+/', ' ', $realTester->getDisplay()));
+    }
+
     public function testDoctorCommandPassesAltchaSelfTest(): void
     {
         $settings = new CaptchaSettings(

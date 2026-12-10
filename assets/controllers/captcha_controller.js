@@ -732,7 +732,8 @@ export default class extends Controller {
         if ((!this._inlineChallengeUsed || canReuseUnsubmittedInline) && this.hasChallengeValue && this.challengeValue) {
             try {
                 const parsed = JSON.parse(this.challengeValue);
-                if (parsed && typeof parsed.salt === 'string' && typeof parsed.challenge === 'string' && this.#isChallengeFresh(parsed.salt)) {
+                // The visitor's clock can be wrong. Without an endpoint there is no other challenge, so let the server check expiry.
+                if (parsed && typeof parsed.salt === 'string' && typeof parsed.challenge === 'string' && (!hasEndpoint || this.#isChallengeFresh(parsed.salt))) {
                     this._inlineChallengeUsed = true;
 
                     return parsed;

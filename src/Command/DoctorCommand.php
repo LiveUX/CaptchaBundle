@@ -88,6 +88,10 @@ final class DoctorCommand extends Command
             $io->warning('CAPTCHA provider is active, but enabled_forms is empty. No forms are currently protected.');
         }
 
+        if ($effective === CaptchaProvider::TURNSTILE && ($this->isTurnstileTestKey($settings->turnstileSiteKey) || $this->isTurnstileTestKey($settings->turnstileSecretKey))) {
+            $io->warning('Cloudflare Turnstile dummy test keys are configured. They always pass or always fail and give no protection. Use real keys in production.');
+        }
+
         if ($routeMounted && !$this->hasRateLimiter) {
             $io->note('ALTCHA challenge route is mounted without a rate_limiter. Configure liveux_captcha.rate_limiter to protect against challenge floods.');
         }
@@ -132,6 +136,14 @@ final class DoctorCommand extends Command
         }
 
         return $hasError ? Command::FAILURE : Command::SUCCESS;
+    }
+
+    /**
+     * Matches the dummy site keys and secret keys documented at https://developers.cloudflare.com/turnstile/troubleshooting/testing/.
+     */
+    private function isTurnstileTestKey(?string $key): bool
+    {
+        return $key !== null && preg_match('/^[123]x0{20,}[A-F]{2}\z/', trim($key)) === 1;
     }
 
     /**
