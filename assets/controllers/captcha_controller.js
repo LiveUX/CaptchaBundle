@@ -82,14 +82,25 @@ function loadTurnstileScript() {
     return window.__liveuxCaptchaTurnstilePromise;
 }
 
-function bytesToHex(buffer) {
-    const bytes = new Uint8Array(buffer);
-    let hex = '';
-    for (let i = 0; i < bytes.length; i++) {
-        const b = bytes[i];
-        hex += (b < 16 ? '0' : '') + b.toString(16);
+function hexToBytes(hex) {
+    const out = new Uint8Array(hex.length >> 1);
+    for (let i = 0; i < out.length; i++) {
+        out[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
     }
-    return hex;
+    return out;
+}
+
+function bufferMatchesBytes(buffer, targetBytes) {
+    const b = new Uint8Array(buffer);
+    if (b.length !== targetBytes.length || b[0] !== targetBytes[0]) {
+        return false;
+    }
+    for (let i = 1; i < b.length; i++) {
+        if (b[i] !== targetBytes[i]) {
+            return false;
+        }
+    }
+    return true;
 }
 
 // Fast pure-JS SHA-256 fallback for non-secure HTTP contexts (e.g. local LAN testing)
@@ -158,11 +169,16 @@ export function sha256FallbackHex(ascii) {
 // Inline Web Worker source for off-main-thread batched SHA-256 Proof-of-Work solving.
 const WORKER_SOURCE = `
 const enc = new TextEncoder();
-const toHex = (buf) => {
+const hexToBytes = (hex) => {
+    const out = new Uint8Array(hex.length >> 1);
+    for (let i = 0; i < out.length; i++) out[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+    return out;
+};
+const matches = (buf, target) => {
     const b = new Uint8Array(buf);
-    let h = '';
-    for (let i = 0; i < b.length; i++) h += (b[i] < 16 ? '0' : '') + b[i].toString(16);
-    return h;
+    if (b.length !== target.length || b[0] !== target[0]) return false;
+    for (let i = 1; i < b.length; i++) if (b[i] !== target[i]) return false;
+    return true;
 };
 self.onmessage = async (e) => {
     const { salt, challenge, max } = e.data;
@@ -171,6 +187,7 @@ self.onmessage = async (e) => {
         return;
     }
     try {
+        const target = hexToBytes(challenge);
         const batch = ${BATCH_SIZE};
         for (let start = 0; start <= max; start += batch) {
             const end = Math.min(max, start + batch - 1);
@@ -180,7 +197,7 @@ self.onmessage = async (e) => {
             }
             const results = await Promise.all(promises);
             for (let i = 0; i < results.length; i++) {
-                if (toHex(results[i]) === challenge) {
+                if (matches(results[i], target)) {
                     self.postMessage({ found: start + i });
                     return;
                 }
@@ -195,6 +212,7 @@ self.onmessage = async (e) => {
 
 async function solvePowInMainThread(salt, targetChallenge, max, signal) {
     if (typeof crypto !== 'undefined' && crypto.subtle && TEXT_ENCODER) {
+        const targetBytes = hexToBytes(targetChallenge);
         for (let start = 0; start <= max; start += BATCH_SIZE) {
             if (signal?.aborted) {
                 return -1;
@@ -206,7 +224,7 @@ async function solvePowInMainThread(salt, targetChallenge, max, signal) {
             }
             const buffers = await Promise.all(promises);
             for (let i = 0; i < buffers.length; i++) {
-                if (bytesToHex(buffers[i]) === targetChallenge) {
+                if (bufferMatchesBytes(buffers[i], targetBytes)) {
                     return start + i;
                 }
             }
@@ -287,6 +305,12 @@ export default class extends Controller {
             this.reset();
         };
         this._onTurboBeforeCache = () => this.#resetForCache();
+        this._onPageShow = (event) => {
+            // Reset single-use tokens when restored from browser back-forward cache (bfcache).
+            if (event?.persisted) {
+                this.reset();
+            }
+        };
         this._onFormFocus = () => {
             if (!this.hasTokenInputTarget || this.tokenInputTarget.value === '') {
                 void this.solveAltcha();
@@ -311,7 +335,11 @@ export default class extends Controller {
                             const validSubmitter = submitter && submitter.isConnected && this._form.contains(submitter)
                                 ? submitter
                                 : undefined;
-                            this._form.requestSubmit(validSubmitter);
+                            if (typeof this._form.requestSubmit === 'function') {
+                                this._form.requestSubmit(validSubmitter);
+                            } else {
+                                this._form.submit();
+                            }
                         }
                     })
                     .finally(() => {
@@ -336,6 +364,7 @@ export default class extends Controller {
 
         window.addEventListener('liveux:captcha:reset', this._onReset);
         window.addEventListener('captcha:reset', this._onReset);
+        window.addEventListener('pageshow', this._onPageShow);
         document.addEventListener('turbo:before-cache', this._onTurboBeforeCache);
 
         if (this._form) {
@@ -346,7 +375,7 @@ export default class extends Controller {
             this.#mountTurnstile();
         } else if (this.providerValue === 'altcha') {
             if (this.modeValue === 'auto' || this.modeValue === 'invisible') {
-                if (this._form) {
+                if (this._form && !(document.activeElement && this._form.contains(document.activeElement))) {
                     this._form.addEventListener('focusin', this._onFormFocus, { once: true });
                 } else {
                     void this.solveAltcha();
@@ -361,6 +390,7 @@ export default class extends Controller {
         this.#abortInFlight();
         window.removeEventListener('liveux:captcha:reset', this._onReset);
         window.removeEventListener('captcha:reset', this._onReset);
+        window.removeEventListener('pageshow', this._onPageShow);
         document.removeEventListener('turbo:before-cache', this._onTurboBeforeCache);
         if (this._form) {
             this._form.removeEventListener('focusin', this._onFormFocus);
@@ -726,7 +756,10 @@ export default class extends Controller {
             }
 
             this.turnstileBoxTarget.replaceChildren();
-            this._widgetId = turnstile.render(this.turnstileBoxTarget, {
+            const cleanAction = this.formValue
+                ? this.formValue.trim().replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 32)
+                : '';
+            const renderOptions = {
                 sitekey: cleanSiteKey,
                 theme: this.#resolveTurnstileTheme(),
                 size: this.turnstileSizeValue || 'normal',
@@ -753,7 +786,11 @@ export default class extends Controller {
                     this.element.classList.add('liveux-captcha--error');
                     this.#setToken('');
                 },
-            });
+            };
+            if (cleanAction !== '') {
+                renderOptions.action = cleanAction;
+            }
+            this._widgetId = turnstile.render(this.turnstileBoxTarget, renderOptions);
         } catch {
             if (!this._disconnected && this.hasTurnstileBoxTarget) {
                 const p = document.createElement('p');

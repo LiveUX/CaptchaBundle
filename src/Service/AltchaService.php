@@ -32,7 +32,7 @@ final readonly class AltchaService
         $cleanSecret = trim($secret);
         $this->hasValidSecret = $cleanSecret !== '';
         $this->derivedHmacKey = $this->hasValidSecret
-            ? hash('sha256', $hmacNamespace . '|' . $cleanSecret)
+            ? hash_hkdf('sha256', $cleanSecret, 32, $hmacNamespace)
             : '';
     }
 

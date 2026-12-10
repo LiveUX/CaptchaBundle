@@ -33,7 +33,7 @@ final class CaptchaType extends AbstractType
 
     public function buildForm(FormBuilderInterface $builder, array $options): void
     {
-        $formCode = is_string($options['form_code'] ?? null) ? $options['form_code'] : 'default';
+        $formCode = is_string($options['form_code'] ?? null) ? trim($options['form_code']) : 'default';
 
         $builder->addEventListener(FormEvents::POST_SUBMIT, function (FormEvent $event) use ($formCode): void {
             $form = $event->getForm();
@@ -76,7 +76,7 @@ final class CaptchaType extends AbstractType
 
     public function buildView(FormView $view, FormInterface $form, array $options): void
     {
-        $view->vars['captcha_form_code'] = $options['form_code'];
+        $view->vars['captcha_form_code'] = is_string($options['form_code'] ?? null) ? trim($options['form_code']) : 'default';
         $view->vars['captcha_mode'] = $options['mode'];
         $view->vars['captcha_skin'] = $options['skin'];
         $view->vars['captcha_theme'] = $options['theme'];

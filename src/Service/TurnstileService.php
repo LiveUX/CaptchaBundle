@@ -25,6 +25,7 @@ final readonly class TurnstileService
         private ?LoggerInterface $logger = null,
         private float $timeout = 5.0,
         array $allowedHostnames = [],
+        private bool $enforceAction = false,
     ) {
         $normalized = [];
         foreach ($allowedHostnames as $host) {
@@ -36,8 +37,29 @@ final readonly class TurnstileService
         $this->allowedHostnames = array_values(array_unique($normalized));
     }
 
-    public function verify(string $secretKey, string $token, ?string $clientIp = null): bool
+    public static function normalizeAction(?string $action): ?string
     {
+        if ($action === null) {
+            return null;
+        }
+
+        $clean = trim($action);
+        if ($clean === '') {
+            return null;
+        }
+
+        $sanitized = preg_replace('/[^a-zA-Z0-9_-]/', '_', $clean) ?? '';
+        $truncated = substr($sanitized, 0, 32);
+
+        return $truncated !== '' ? $truncated : null;
+    }
+
+    public function verify(
+        string $secretKey,
+        string $token,
+        ?string $clientIp = null,
+        ?string $expectedAction = null,
+    ): bool {
         $cleanToken = trim($token);
         $cleanSecret = trim($secretKey);
         if (
@@ -61,10 +83,14 @@ final readonly class TurnstileService
             }
         }
 
+        $clampedTimeout = max(1.0, min(30.0, $this->timeout));
+
         try {
             $response = $this->httpClient->request('POST', self::VERIFY_URL, [
                 'body' => $body,
-                'timeout' => max(1.0, min(30.0, $this->timeout)),
+                'timeout' => $clampedTimeout,
+                'max_duration' => $clampedTimeout,
+                'max_redirects' => 0,
             ]);
 
             if ($response->getStatusCode() !== 200) {
@@ -98,9 +124,30 @@ final readonly class TurnstileService
                 }
             }
 
+            $normalizedExpectedAction = self::normalizeAction($expectedAction);
+            if ($normalizedExpectedAction !== null) {
+                $returnedAction = is_string($data['action'] ?? null) ? trim($data['action']) : '';
+                if ($returnedAction !== '' && !hash_equals($normalizedExpectedAction, $returnedAction)) {
+                    $this->logger?->warning('Cloudflare Turnstile action mismatch.', [
+                        'expected' => $normalizedExpectedAction,
+                        'actual' => $returnedAction,
+                    ]);
+
+                    return false;
+                }
+                if ($this->enforceAction && $returnedAction === '') {
+                    $this->logger?->warning('Cloudflare Turnstile response omitted required action.', [
+                        'expected' => $normalizedExpectedAction,
+                    ]);
+
+                    return false;
+                }
+            }
+
             return true;
         } catch (\Throwable $e) {
             $this->logger?->warning('Cloudflare Turnstile verification request failed.', [
+                'exception_class' => $e::class,
                 'error' => $e->getMessage(),
             ]);
 

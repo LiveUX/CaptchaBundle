@@ -107,6 +107,7 @@ final class CaptchaBundle extends AbstractBundle
             }
             $turnstileAllowedHostnames = array_values(array_unique($turnstileAllowedHostnames));
         }
+        $turnstileEnforceAction = (bool) ($turnstileCfg['enforce_action'] ?? false);
 
         $cachePool = is_string($config['cache_pool'] ?? null) && trim($config['cache_pool']) !== ''
             ? trim($config['cache_pool'])
@@ -169,7 +170,8 @@ final class CaptchaBundle extends AbstractBundle
 
         $services->get(TurnstileService::class)
             ->arg('$timeout', $turnstileTimeout)
-            ->arg('$allowedHostnames', $turnstileAllowedHostnames);
+            ->arg('$allowedHostnames', $turnstileAllowedHostnames)
+            ->arg('$enforceAction', $turnstileEnforceAction);
 
         $services->get(CaptchaVerifier::class)
             ->arg('$tokenField', $tokenField)
@@ -232,6 +234,9 @@ final class CaptchaBundle extends AbstractBundle
                     '$inlineChallenge' => $altchaInlineChallenge,
                     '$defaultMode' => $defaultMode,
                     '$defaultSkin' => $defaultSkin,
+                    '$hasLockFactory' => $lockFactoryId !== null && class_exists(LockFactory::class),
+                    '$hasRateLimiter' => $rateLimiterId !== null && class_exists(RateLimiterFactory::class),
+                    '$allowedHostnames' => $turnstileAllowedHostnames,
                 ]);
         }
 

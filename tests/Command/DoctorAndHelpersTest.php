@@ -77,6 +77,24 @@ final class DoctorAndHelpersTest extends TestCase
         self::assertStringContainsString('route is not mounted', $normalized);
     }
 
+    public function testDoctorCommandWarnsWhenEnabledFormsEmpty(): void
+    {
+        $settings = new CaptchaSettings(provider: CaptchaProvider::ALTCHA, enabledForms: []);
+        $command = new DoctorCommand(
+            new StaticCaptchaSettingsProvider($settings),
+            new AltchaService('doctor-secret', new ArrayAdapter(), 600),
+            urlGenerator: null,
+            inlineChallenge: true,
+        );
+
+        $tester = new CommandTester($command);
+        $exitCode = $tester->execute(['--skip-self-test' => true]);
+
+        self::assertSame(Command::SUCCESS, $exitCode);
+        $normalized = (string) preg_replace('/\s+/', ' ', $tester->getDisplay());
+        self::assertStringContainsString('enabled_forms is empty', $normalized);
+    }
+
     public function testTwigExtensionExposesHelperFunctions(): void
     {
         $settings = new CaptchaSettings(

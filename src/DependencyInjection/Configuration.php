@@ -96,6 +96,9 @@ final class Configuration implements ConfigurationInterface
             ->defaultValue([])
             ->info('Optional list of hostnames accepted from Cloudflare Turnstile siteverify responses.')
             ->scalarPrototype();
+        $turnstileChildren->booleanNode('enforce_action')
+            ->defaultFalse()
+            ->info('When true, rejects Turnstile responses that omit an action matching the form code (disable when using Cloudflare dummy test keys).');
 
         $widgetChildren = $children->arrayNode('widget')
             ->addDefaultsIfNotSet()

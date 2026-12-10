@@ -396,6 +396,38 @@ final class CaptchaSecurityHardeningTest extends TestCase
             ->getForm();
     }
 
+    public function testTurnstileEnforcesMaxDurationNoRedirectsAndActionMatching(): void
+    {
+        $capturedOptions = [];
+        $call = 0;
+        $httpClient = new MockHttpClient(static function (string $method, string $url, array $options) use (&$capturedOptions, &$call): MockResponse {
+            $capturedOptions[] = $options;
+            ++$call;
+
+            return match ($call) {
+                1 => new MockResponse(json_encode(['success' => true, 'action' => 'newsletter'], \JSON_THROW_ON_ERROR)),
+                2 => new MockResponse(json_encode(['success' => true, 'action' => 'login'], \JSON_THROW_ON_ERROR)),
+                default => new MockResponse(json_encode(['success' => true], \JSON_THROW_ON_ERROR)),
+            };
+        });
+
+        $turnstile = new TurnstileService(httpClient: $httpClient, timeout: 4.0, enforceAction: false);
+
+        // Mismatched returned action must be rejected even when enforceAction is false
+        self::assertFalse($turnstile->verify('secret', 'tok-1', null, 'login'));
+        // Matching action passes
+        self::assertTrue($turnstile->verify('secret', 'tok-2', null, 'login'));
+        // Omitted action passes when enforceAction is false (test-key compatibility)
+        self::assertTrue($turnstile->verify('secret', 'tok-3', null, 'login'));
+
+        self::assertSame(0, $capturedOptions[0]['max_redirects'] ?? null);
+        self::assertSame(4.0, $capturedOptions[0]['max_duration'] ?? null);
+
+        // Strict enforceAction rejects responses that omit action
+        $strictTurnstile = new TurnstileService(httpClient: $httpClient, enforceAction: true);
+        self::assertFalse($strictTurnstile->verify('secret', 'tok-4', null, 'login'));
+    }
+
     /**
      * @param array{algorithm: string, challenge: string, maxnumber: int, salt: string, signature: string} $challenge
      */

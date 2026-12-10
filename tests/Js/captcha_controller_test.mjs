@@ -58,6 +58,7 @@ test('Stimulus controller has zero unsafe DOM or eval sinks (Trusted Types safe)
 test('Controller cleans up all event listeners, workers, and abort controllers on disconnect', () => {
     assert.match(sourceCode, /removeEventListener\('liveux:captcha:reset'/);
     assert.match(sourceCode, /removeEventListener\('captcha:reset'/);
+    assert.match(sourceCode, /removeEventListener\('pageshow'/);
     assert.match(sourceCode, /removeEventListener\('turbo:before-cache'/);
     assert.match(sourceCode, /removeEventListener\('focusin'/);
     assert.match(sourceCode, /removeEventListener\('submit'/);
@@ -70,6 +71,7 @@ test('Controller cleans up all event listeners, workers, and abort controllers o
 });
 
 test('CSS exposes compact error message, Turnstile state borders, and reduced-motion rule', () => {
+    assert.match(cssCode, /\.liveux-captcha--loading \.liveux-captcha__altcha/);
     assert.match(cssCode, /\.liveux-captcha--mode-compact\.liveux-captcha--error \.liveux-captcha__status/);
     assert.match(cssCode, /\.liveux-captcha--error \.liveux-captcha__turnstile/);
     assert.match(cssCode, /\.liveux-captcha--verified \.liveux-captcha__turnstile/);
@@ -125,6 +127,7 @@ test('Stimulus controller executes solveAltcha, #setToken, reset, and disconnect
         .replace(/export\s+function\s+sha256FallbackHex/, 'function sha256FallbackHex')
         .replace(/export\s+default\s+class\s+extends\s+Controller/, 'class CaptchaController extends Controller');
 
+    const windowListeners = new Map();
     const sandbox = {
         Controller: class {
             constructor(el) {
@@ -152,10 +155,15 @@ test('Stimulus controller executes solveAltcha, #setToken, reset, and disconnect
         Promise,
         Error,
         JSON,
-        window: { addEventListener: () => {}, removeEventListener: () => {} },
+        parseInt,
+        window: {
+            addEventListener: (type, fn) => windowListeners.set(type, fn),
+            removeEventListener: (type) => windowListeners.delete(type),
+        },
         document: {
             addEventListener: () => {},
             removeEventListener: () => {},
+            activeElement: null,
             documentElement: { classList: createClassList(), dataset: {} },
         },
     };
@@ -227,11 +235,15 @@ test('Stimulus controller executes solveAltcha, #setToken, reset, and disconnect
     assert.equal(decodedPayload.challenge, challengeHash);
     assert.equal(decodedPayload.signature, signatureHex);
 
-    ctrl.reset();
+    // Browser bfcache pageshow (persisted: true) must clear consumed single-use token
+    const pageShowHandler = windowListeners.get('pageshow');
+    assert.equal(typeof pageShowHandler, 'function');
+    pageShowHandler({ persisted: true });
     assert.equal(tokenInput.value, '');
     assert.equal(altchaButton.getAttribute('aria-pressed'), 'false');
     assert.equal(rootEl.classList.contains('liveux-captcha--verified'), false);
 
     ctrl.disconnect();
     assert.equal(ctrl._expiryTimer, null);
+    assert.equal(windowListeners.has('pageshow'), false);
 });

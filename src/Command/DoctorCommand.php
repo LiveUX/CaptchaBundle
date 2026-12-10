@@ -23,6 +23,9 @@ use Symfony\Component\Routing\Generator\UrlGeneratorInterface;
 )]
 final class DoctorCommand extends Command
 {
+    /**
+     * @param list<string> $allowedHostnames
+     */
     public function __construct(
         private readonly CaptchaSettingsProviderInterface $settingsProvider,
         private readonly AltchaService $altchaService,
@@ -30,6 +33,9 @@ final class DoctorCommand extends Command
         private readonly bool $inlineChallenge = true,
         private readonly string $defaultMode = 'checkbox',
         private readonly string $defaultSkin = 'default',
+        private readonly bool $hasLockFactory = false,
+        private readonly bool $hasRateLimiter = false,
+        private readonly array $allowedHostnames = [],
     ) {
         parent::__construct();
     }
@@ -56,6 +62,8 @@ final class DoctorCommand extends Command
             }
         }
 
+        $routeMounted = !str_starts_with($challengeRoute, 'not mounted');
+
         $io->definitionList(
             ['Settings Provider' => $this->settingsProvider::class],
             ['Configured Provider' => $settings->provider->value],
@@ -64,6 +72,9 @@ final class DoctorCommand extends Command
             ['ALTCHA Inline Challenge' => $this->inlineChallenge ? 'enabled (0 extra HTTP requests)' : 'disabled (endpoint mode)'],
             ['ALTCHA Difficulty' => (string) $settings->altchaDifficulty],
             ['ALTCHA Challenge Route' => $challengeRoute],
+            ['ALTCHA Replay Lock' => $this->hasLockFactory ? 'configured' : 'not configured (optional symfony/lock)'],
+            ['Challenge Rate Limiter' => $this->hasRateLimiter ? 'configured' : 'not configured'],
+            ['Turnstile Hostnames' => $this->allowedHostnames !== [] ? implode(', ', $this->allowedHostnames) : 'unrestricted'],
             ['Widget Default Mode / Skin' => sprintf('%s / %s', $this->defaultMode, $this->defaultSkin)],
             ['Protected Forms' => $settings->enabledForms !== [] ? implode(', ', $settings->enabledForms) : '(none)'],
         );
@@ -74,7 +85,15 @@ final class DoctorCommand extends Command
             $io->warning('Provider is set to "turnstile" but Site Key or Secret Key is missing. Effective provider fell back to "disabled" to prevent lockouts.');
         }
 
-        if (!$this->inlineChallenge && str_starts_with($challengeRoute, 'not mounted')) {
+        if ($effective !== CaptchaProvider::DISABLED && $settings->enabledForms === []) {
+            $io->warning('CAPTCHA provider is active, but enabled_forms is empty. No forms are currently protected.');
+        }
+
+        if ($routeMounted && !$this->hasRateLimiter) {
+            $io->note('ALTCHA challenge route is mounted without a rate_limiter. Configure liveux_captcha.rate_limiter to protect against challenge floods.');
+        }
+
+        if (!$this->inlineChallenge && !$routeMounted) {
             $io->error('altcha.inline_challenge is disabled, but the "liveux_captcha_altcha_challenge" route is not mounted. Mount @CaptchaBundle/config/routes.php.');
             $hasError = true;
         }
