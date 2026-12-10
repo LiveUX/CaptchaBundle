@@ -22,6 +22,7 @@ use PHPUnit\Framework\TestCase;
 use Symfony\Component\Cache\Adapter\ArrayAdapter;
 use Symfony\Component\Config\Definition\Builder\TreeBuilder;
 use Symfony\Component\Config\Definition\ConfigurationInterface;
+use Symfony\Component\Config\Definition\Exception\InvalidConfigurationException;
 use Symfony\Component\DependencyInjection\Compiler\CompilerPassInterface;
 use Symfony\Component\DependencyInjection\ContainerBuilder;
 use Symfony\Component\DependencyInjection\Extension\Extension;
@@ -33,6 +34,7 @@ final class CaptchaBundleCompilationTest extends TestCase
     public function testContainerCompilesAllServicesAndIdempotentProfilerHub(): void
     {
         $container = new ContainerBuilder();
+        $container->setParameter('kernel.environment', 'test');
         $container->setParameter('kernel.secret', 'container-compile-test-secret');
         $container->setParameter('kernel.bundles', [
             'WebProfilerBundle' => 'Symfony\\Bundle\\WebProfilerBundle\\WebProfilerBundle',
@@ -132,6 +134,7 @@ final class CaptchaBundleCompilationTest extends TestCase
 
         // 1. Webpack Encore / Vite app without AssetMapperBundle enabled: must NOT prepend framework.asset_mapper
         $encoreContainer = new ContainerBuilder();
+        $encoreContainer->setParameter('kernel.environment', 'test');
         $encoreContainer->setParameter('kernel.bundles_metadata', [
             'FrameworkBundle' => ['path' => __DIR__],
         ]);
@@ -144,6 +147,7 @@ final class CaptchaBundleCompilationTest extends TestCase
 
         // 2. Symfony 8.2+ app with top-level "asset_mapper" extension: prepends directly to "asset_mapper"
         $amContainer = new ContainerBuilder();
+        $amContainer->setParameter('kernel.environment', 'test');
         $amContainer->setParameter('kernel.bundles_metadata', []);
         $amContainer->registerExtension($this->dummyExtension('framework'));
         $amContainer->registerExtension($this->dummyExtension('asset_mapper'));
@@ -155,6 +159,15 @@ final class CaptchaBundleCompilationTest extends TestCase
         /** @var array<string, mixed> $firstAmConfig */
         $firstAmConfig = $amConfigs[0];
         self::assertArrayHasKey('paths', $firstAmConfig);
+
+        // 3. Bundle extension must enforce root-level validation rules (e.g. token_field !== honeypot_field)
+        $invalidContainer = new ContainerBuilder();
+        $invalidContainer->setParameter('kernel.environment', 'test');
+        $this->expectException(InvalidConfigurationException::class);
+        $extension->load([[
+            'token_field' => '_same_field',
+            'honeypot_field' => '_same_field',
+        ]], $invalidContainer);
     }
 
     public function testSymfonyUxAssetsPackageJsonMatchesControllerAndCssFiles(): void

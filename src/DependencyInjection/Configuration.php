@@ -18,6 +18,13 @@ final class Configuration implements ConfigurationInterface
         $treeBuilder = new TreeBuilder(self::ALIAS);
         /** @var ArrayNodeDefinition $rootNode */
         $rootNode = $treeBuilder->getRootNode();
+        $this->configureRootNode($rootNode);
+
+        return $treeBuilder;
+    }
+
+    public function configureRootNode(ArrayNodeDefinition $rootNode): void
+    {
         $children = $rootNode->children();
 
         $children->enumNode('provider')
@@ -120,7 +127,5 @@ final class Configuration implements ConfigurationInterface
             ->ifTrue(static fn (array $v): bool => ($v['token_field'] ?? '') === ($v['honeypot_field'] ?? ''))
             ->thenInvalid('token_field and honeypot_field must not be identical.')
             ->end();
-
-        return $treeBuilder;
     }
 }

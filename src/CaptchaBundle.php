@@ -55,15 +55,9 @@ final class CaptchaBundle extends AbstractBundle
 
     public function configure(DefinitionConfigurator $definition): void
     {
-        $configuration = new Configuration();
-        /** @var ArrayNodeDefinition $rootNode */
-        $rootNode = $configuration->getConfigTreeBuilder()->getRootNode();
         /** @var ArrayNodeDefinition $targetRoot */
         $targetRoot = $definition->rootNode();
-
-        foreach ($rootNode->getChildNodeDefinitions() as $childNode) {
-            $targetRoot->append($childNode);
-        }
+        (new Configuration())->configureRootNode($targetRoot);
     }
 
     public function prependExtension(ContainerConfigurator $container, ContainerBuilder $builder): void
