@@ -35,7 +35,7 @@
 2. [Requirements](#2-requirements)
 3. [Step-by-Step Installation](#3-step-by-step-installation)
 4. [Configuration Reference](#4-configuration-reference)
-5. [Frontend Setup (AssetMapper and Stimulus)](#5-frontend-setup-assetmapper-and-stimulus)
+5. [Frontend Setup (AssetMapper and Webpack Encore)](#5-frontend-setup-assetmapper-and-webpack-encore)
 6. [Using the Twig Component](#6-using-the-twig-component)
 7. [ALTCHA Display and Behavior Modes](#7-altcha-display-and-behavior-modes)
 8. [CSS Frameworks, Skins, and Form Layouts](#8-css-frameworks-skins-and-form-layouts)
@@ -213,11 +213,33 @@ Every form in your app is given a short string identifier called a **form code**
 
 ---
 
-## 5. Frontend Setup (AssetMapper and Stimulus)
+## 5. Frontend Setup (AssetMapper and Webpack Encore)
 
-The bundle registers its JavaScript and CSS directories with Symfony AssetMapper automatically under the `@liveux/captcha-bundle` namespace.
+`LiveUX\CaptchaBundle` ships a standard Symfony UX [`assets/package.json`](assets/package.json) and works out of the box with both **Symfony AssetMapper** (Symfony 6.4, 7.x, 8.x) and **Webpack Encore** (`@symfony/stimulus-bridge`). Because the controller is configured with `"fetch": "lazy"` and `"webpackMode": "lazy"`, pages without a CAPTCHA widget download 0 KB of CAPTCHA JavaScript and CSS.
 
-### Step 1: Add entries to `importmap.php`
+### Option A: Symfony AssetMapper via `assets/controllers.json` (Recommended)
+
+Add `@liveux/captcha-bundle` to `assets/controllers.json`:
+
+```json
+{
+    "controllers": {
+        "@liveux/captcha-bundle": {
+            "captcha": {
+                "enabled": true,
+                "fetch": "lazy",
+                "autoimport": {
+                    "@liveux/captcha-bundle/styles/captcha.css": true
+                }
+            }
+        }
+    }
+}
+```
+
+### Option B: Symfony AssetMapper via `importmap.php` + `assets/app.js`
+
+If you prefer registering third-party Stimulus controllers explicitly in `assets/app.js`, add two entries to `importmap.php`:
 
 ```php
 return [
@@ -227,7 +249,7 @@ return [
 ];
 ```
 
-### Step 2: Lazy-load the controller and stylesheet in `assets/app.js`
+And lazy-load them in `assets/app.js`:
 
 ```js
 import { app } from './stimulus_bootstrap.js';
@@ -241,7 +263,30 @@ loadControllers(app, {}, {
 });
 ```
 
-Because `loadControllers` loads assets lazily, pages that do not render a CAPTCHA widget download 0 KB of CAPTCHA JavaScript and CSS.
+### Option C: Webpack Encore via `@symfony/stimulus-bridge` (`controllers.json`)
+
+1. Point `@liveux/captcha-bundle` to the bundle's `assets` directory in your root `package.json` and run `npm install` (or `yarn install` / `pnpm install`):
+
+```json
+{
+    "devDependencies": {
+        "@liveux/captcha-bundle": "file:vendor/liveux/captcha-bundle/assets"
+    }
+}
+```
+
+2. Enable the controller in `assets/controllers.json` (same JSON as Option A above), then build your assets (`npm run dev` or `npm run build`). Webpack Encore splits the controller into a lazy chunk and extracts `captcha.css` automatically.
+
+### Option D: Webpack Encore / Vite Manual Registration
+
+If you do not use `assets/controllers.json`, link the package in `package.json` (`"@liveux/captcha-bundle": "file:vendor/liveux/captcha-bundle/assets"`) and register the controller directly in `assets/bootstrap.js` or `assets/app.js`:
+
+```js
+import CaptchaController from '@liveux/captcha-bundle';
+import '@liveux/captcha-bundle/styles/captcha.css';
+
+app.register('liveux--captcha', CaptchaController);
+```
 
 ---
 

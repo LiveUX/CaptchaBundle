@@ -141,7 +141,21 @@ final class CaptchaBundleCompilationTest extends TestCase
         self::assertSame([], $encoreContainer->getExtensionConfig('framework'));
         self::assertNotEmpty($encoreContainer->getExtensionConfig('twig'));
 
-        // 2. Symfony 8.2+ app with top-level "asset_mapper" extension: prepends directly to "asset_mapper"
+        // 2. Pre-8.2 Symfony 6.4/7.4 app with AssetMapperBundle in bundles_metadata: prepends to "framework.asset_mapper"
+        $legacyAmContainer = $this->createBaseContainer();
+        $legacyAmContainer->setParameter('kernel.bundles_metadata', [
+            'AssetMapperBundle' => ['path' => __DIR__],
+        ]);
+        $legacyAmContainer->registerExtension($this->dummyExtension('framework'));
+
+        $extension->prepend($legacyAmContainer);
+        $legacyFwConfigs = $legacyAmContainer->getExtensionConfig('framework');
+        self::assertCount(1, $legacyFwConfigs);
+        /** @var array<string, mixed> $firstLegacyFwConfig */
+        $firstLegacyFwConfig = $legacyFwConfigs[0];
+        self::assertArrayHasKey('asset_mapper', $firstLegacyFwConfig);
+
+        // 3. Symfony 8.2+ app with top-level "asset_mapper" extension: prepends directly to "asset_mapper"
         $amContainer = $this->createBaseContainer();
         $amContainer->registerExtension($this->dummyExtension('framework'));
         $amContainer->registerExtension($this->dummyExtension('asset_mapper'));
@@ -154,7 +168,7 @@ final class CaptchaBundleCompilationTest extends TestCase
         $firstAmConfig = $amConfigs[0];
         self::assertArrayHasKey('paths', $firstAmConfig);
 
-        // 3. Bundle extension must enforce root-level validation rules (e.g. token_field !== honeypot_field)
+        // 4. Bundle extension must enforce root-level validation rules (e.g. token_field !== honeypot_field)
         $invalidContainer = $this->createBaseContainer();
         $this->expectException(InvalidConfigurationException::class);
         $extension->load([[
@@ -178,9 +192,16 @@ final class CaptchaBundleCompilationTest extends TestCase
         $captchaCtrl = is_array($controllers['captcha'] ?? null) ? $controllers['captcha'] : [];
 
         self::assertSame('liveux/captcha', $captchaCtrl['name'] ?? null);
+        self::assertSame('lazy', $captchaCtrl['fetch'] ?? null);
+        self::assertSame('lazy', $captchaCtrl['webpackMode'] ?? null);
         self::assertSame('controllers/captcha_controller.js', $captchaCtrl['main'] ?? null);
         self::assertFileExists($assetsDir . '/' . $captchaCtrl['main']);
         self::assertFileExists($assetsDir . '/styles/captcha.css');
+
+        $exports = is_array($data['exports'] ?? null) ? $data['exports'] : [];
+        self::assertSame('./controllers/captcha_controller.js', $exports['.'] ?? null);
+        self::assertSame('./package.json', $exports['./package.json'] ?? null);
+        self::assertSame(['**/*.css'], $data['sideEffects'] ?? null);
     }
 
     private function createBaseContainer(): ContainerBuilder

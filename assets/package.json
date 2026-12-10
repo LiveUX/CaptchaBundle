@@ -1,9 +1,33 @@
 {
     "name": "@liveux/captcha-bundle",
+    "description": "Stimulus controller and framework-agnostic styles for LiveUX CaptchaBundle (ALTCHA, Cloudflare Turnstile & Honeypot)",
     "version": "0.0.1",
+    "license": "MIT",
     "private": true,
     "type": "module",
+    "keywords": [
+        "symfony-ux",
+        "stimulus",
+        "captcha",
+        "altcha",
+        "turnstile",
+        "asset-mapper",
+        "webpack-encore"
+    ],
+    "files": [
+        "controllers",
+        "styles"
+    ],
     "main": "controllers/captcha_controller.js",
+    "exports": {
+        ".": "./controllers/captcha_controller.js",
+        "./package.json": "./package.json",
+        "./controllers/*": "./controllers/*",
+        "./styles/*": "./styles/*"
+    },
+    "sideEffects": [
+        "**/*.css"
+    ],
     "peerDependencies": {
         "@hotwired/stimulus": "^3.0.0"
     },
@@ -11,14 +35,17 @@
         "controllers": {
             "captcha": {
                 "main": "controllers/captcha_controller.js",
-                "fetch": "lazy",
-                "enabled": true,
                 "name": "liveux/captcha",
+                "fetch": "lazy",
+                "webpackMode": "lazy",
+                "enabled": true,
                 "autoimport": {
                     "@liveux/captcha-bundle/styles/captcha.css": true
                 }
             }
         },
-        "importmap": {}
+        "importmap": {
+            "@hotwired/stimulus": "^3.0.0"
+        }
     }
 }

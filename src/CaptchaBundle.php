@@ -344,7 +344,7 @@ final class CaptchaBundle extends AbstractBundle
             return true;
         }
 
-        if (!interface_exists(AssetMapperInterface::class) || !$builder->hasExtension('framework')) {
+        if (!$builder->hasExtension('framework')) {
             return false;
         }
 
@@ -357,6 +357,10 @@ final class CaptchaBundle extends AbstractBundle
 
         if (isset($bundlesMetadata['AssetMapperBundle'])) {
             return true;
+        }
+
+        if (!interface_exists(AssetMapperInterface::class)) {
+            return false;
         }
 
         $frameworkMeta = $bundlesMetadata['FrameworkBundle'] ?? null;

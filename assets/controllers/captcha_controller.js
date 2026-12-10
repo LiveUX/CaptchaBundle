@@ -42,9 +42,6 @@ function loadTurnstileScript() {
             }
             settled = true;
             clearTimeout(timer);
-            if (targetScript) {
-                targetScript.dataset.liveuxLoaded = '1';
-            }
             resolve(window.turnstile);
         };
         const finishReject = (scriptEl) => {
@@ -74,6 +71,12 @@ function loadTurnstileScript() {
         script.src = TURNSTILE_SCRIPT_SRC;
         script.async = true;
         script.defer = true;
+        const cspNonce = document.querySelector('script[nonce]')?.nonce
+            || document.querySelector('meta[name="csp-nonce"], meta[property="csp-nonce"]')?.getAttribute('content')
+            || '';
+        if (cspNonce) {
+            script.nonce = cspNonce;
+        }
         script.onload = finishResolve;
         script.onerror = () => finishReject(script);
         document.head.appendChild(script);

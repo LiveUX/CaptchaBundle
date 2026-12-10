@@ -35,7 +35,7 @@
 2. [Gereksinimler](#2-gereksinimler)
 3. [Adım Adım Kurulum](#3-adım-adım-kurulum)
 4. [Tüm Yapılandırma Seçenekleri](#4-tüm-yapılandırma-seçenekleri)
-5. [Ön Yüz Kurulumu (AssetMapper ve Stimulus)](#5-ön-yüz-kurulumu-assetmapper-ve-stimulus)
+5. [Ön Yüz Kurulumu (AssetMapper ve Webpack Encore)](#5-ön-yüz-kurulumu-assetmapper-ve-webpack-encore)
 6. [Twig Bileşeni Kullanımı](#6-twig-bileşeni-kullanımı)
 7. [ALTCHA Görünüm ve Davranış Modları](#7-altcha-görünüm-ve-davranış-modları)
 8. [Bootstrap, Tailwind, Shadcn ve Form Düzenleri](#8-bootstrap-tailwind-shadcn-ve-form-düzenleri)
@@ -213,11 +213,33 @@ Uygulamanızdaki her forma kısa bir **form kodu** verirsiniz (örneğin `login`
 
 ---
 
-## 5. Ön Yüz Kurulumu (AssetMapper ve Stimulus)
+## 5. Ön Yüz Kurulumu (AssetMapper ve Webpack Encore)
 
-Bundle, kendi JS ve CSS klasörlerini Symfony AssetMapper'a `@liveux/captcha-bundle` önekiyle otomatik olarak kaydeder.
+`LiveUX\CaptchaBundle`, standart Symfony UX [`assets/package.json`](../../assets/package.json) dosyasıyla gelir ve hem **Symfony AssetMapper** (Symfony 6.4, 7.x, 8.x) hem de **Webpack Encore** (`@symfony/stimulus-bridge`) ile kutudan çıktığı gibi çalışır. `"fetch": "lazy"` ve `"webpackMode": "lazy"` tanımlı olduğu için CAPTCHA bileşeni bulunmayan sayfalarda tarayıcı **0 KB** CAPTCHA JS/CSS indirir.
 
-### Adım 1: `importmap.php` içine iki satır ekleyin
+### Seçenek A: Symfony AssetMapper + `assets/controllers.json` (Önerilen)
+
+`assets/controllers.json` dosyasına `@liveux/captcha-bundle` kaydını ekleyin:
+
+```json
+{
+    "controllers": {
+        "@liveux/captcha-bundle": {
+            "captcha": {
+                "enabled": true,
+                "fetch": "lazy",
+                "autoimport": {
+                    "@liveux/captcha-bundle/styles/captcha.css": true
+                }
+            }
+        }
+    }
+}
+```
+
+### Seçenek B: Symfony AssetMapper + `importmap.php` ve `assets/app.js`
+
+Stimulus controller'larını doğrudan `assets/app.js` içinde yönetmeyi tercih ediyorsanız `importmap.php` içine iki satır ekleyin:
 
 ```php
 return [
@@ -227,7 +249,7 @@ return [
 ];
 ```
 
-### Adım 2: `assets/app.js` içinde tembel yükleme (lazy-load) tanımlayın
+Ardından `assets/app.js` içinde tembel yükleme (lazy-load) tanımlayın:
 
 ```js
 import { app } from './stimulus_bootstrap.js';
@@ -241,7 +263,30 @@ loadControllers(app, {}, {
 });
 ```
 
-Bu yöntem sayesinde CAPTCHA bileşeni bulunmayan sayfalarda tarayıcı **0 KB** CAPTCHA JS/CSS indirir; sadece bileşenin bulunduğu sayfalarda otomatik yüklenir.
+### Seçenek C: Webpack Encore + `@symfony/stimulus-bridge` (`controllers.json`)
+
+1. Proje kök dizinindeki `package.json` dosyasına `@liveux/captcha-bundle` yolunu ekleyip `npm install` (veya `yarn install` / `pnpm install`) çalıştırın:
+
+```json
+{
+    "devDependencies": {
+        "@liveux/captcha-bundle": "file:vendor/liveux/captcha-bundle/assets"
+    }
+}
+```
+
+2. `assets/controllers.json` içine yukarıdaki Seçenek A ile aynı JSON bloğunu ekleyin ve derleyin (`npm run dev` veya `npm run build`). Webpack Encore controller'ı otomatik olarak ayrı bir lazy chunk'a böler ve `captcha.css` stilini çıkarır.
+
+### Seçenek D: Webpack Encore / Vite Manuel Kayıt
+
+`assets/controllers.json` kullanmıyorsanız `package.json` bağlantısını ekledikten sonra `assets/bootstrap.js` veya `assets/app.js` içinde doğrudan kaydedin:
+
+```js
+import CaptchaController from '@liveux/captcha-bundle';
+import '@liveux/captcha-bundle/styles/captcha.css';
+
+app.register('liveux--captcha', CaptchaController);
+```
 
 ---
 

@@ -76,7 +76,31 @@ test('CSS exposes compact error message, Turnstile state borders, and reduced-mo
     assert.match(cssCode, /\.liveux-captcha--mode-compact\.liveux-captcha--error \.liveux-captcha__status/);
     assert.match(cssCode, /\.liveux-captcha--error \.liveux-captcha__turnstile/);
     assert.match(cssCode, /\.liveux-captcha--verified \.liveux-captcha__turnstile/);
+    assert.match(cssCode, /@supports \(background: color-mix\(/);
     assert.match(cssCode, /@media \(prefers-reduced-motion: reduce\)/);
+});
+
+test('assets/package.json satisfies both Symfony AssetMapper and Webpack Encore stimulus-bridge contracts', () => {
+    const pkgPath = path.resolve(__dirname, '../../assets/package.json');
+    const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
+
+    assert.equal(pkg.name, '@liveux/captcha-bundle');
+    assert.equal(pkg.type, 'module');
+    assert.deepEqual(pkg.sideEffects, ['**/*.css']);
+    assert.equal(pkg.exports['.'], './controllers/captcha_controller.js');
+    assert.equal(pkg.exports['./package.json'], './package.json');
+    assert.equal(pkg.exports['./controllers/*'], './controllers/*');
+    assert.equal(pkg.exports['./styles/*'], './styles/*');
+
+    const ctrl = pkg.symfony?.controllers?.captcha;
+    assert.ok(ctrl, 'Missing symfony.controllers.captcha definition');
+    assert.equal(ctrl.name, 'liveux/captcha');
+    assert.equal(ctrl.fetch, 'lazy');
+    assert.equal(ctrl.webpackMode, 'lazy');
+    assert.equal(ctrl.enabled, true);
+    assert.equal(ctrl.autoimport['@liveux/captcha-bundle/styles/captcha.css'], true);
+    assert.equal(/dataset\.liveuxLoaded/.test(sourceCode), false, 'Dead dataset.liveuxLoaded attribute must stay removed');
+    assert.match(sourceCode, /script\.nonce = cspNonce/);
 });
 
 test('Stimulus controller executes solveAltcha, #setToken, reset, and disconnect without runtime errors', async () => {

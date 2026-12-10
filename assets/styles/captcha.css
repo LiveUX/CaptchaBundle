@@ -58,18 +58,26 @@
     --liveux-captcha-accent: #60a5fa;
 }
 
-/* Skin: Shadcn / Tailwind CSS variables */
+/* Skin: Shadcn / Tailwind CSS variables (with solid fallbacks for legacy browsers/PostCSS) */
 .liveux-captcha--skin-shadcn {
-    --liveux-captcha-bg: color-mix(in oklab, var(--muted, #f1f5f9) 35%, transparent);
-    --liveux-captcha-bg-hover: color-mix(in oklab, var(--muted, #f1f5f9) 55%, transparent);
+    --liveux-captcha-bg: var(--muted, #f1f5f9);
+    --liveux-captcha-bg-hover: var(--accent, #e2e8f0);
     --liveux-captcha-surface: var(--background, #ffffff);
     --liveux-captcha-border: var(--input, var(--border, #cbd5e1));
-    --liveux-captcha-checkbox-border: color-mix(in oklab, var(--muted-foreground, #64748b) 55%, transparent);
+    --liveux-captcha-checkbox-border: var(--border, #94a3b8);
     --liveux-captcha-text: var(--foreground, #0f172a);
     --liveux-captcha-muted: var(--muted-foreground, #64748b);
     --liveux-captcha-accent: var(--primary, #2563eb);
     --liveux-captcha-error: var(--destructive, #dc2626);
     --liveux-captcha-radius: var(--radius, 0.75rem);
+}
+
+@supports (background: color-mix(in oklab, #000 50%, transparent)) {
+    .liveux-captcha--skin-shadcn {
+        --liveux-captcha-bg: color-mix(in oklab, var(--muted, #f1f5f9) 35%, transparent);
+        --liveux-captcha-bg-hover: color-mix(in oklab, var(--muted, #f1f5f9) 55%, transparent);
+        --liveux-captcha-checkbox-border: color-mix(in oklab, var(--muted-foreground, #64748b) 55%, transparent);
+    }
 }
 
 /* Skin: Bootstrap 5.3+ CSS variables */

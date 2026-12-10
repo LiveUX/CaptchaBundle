@@ -27,6 +27,7 @@
         "stimulus",
         "twig-component",
         "asset-mapper",
+        "webpack-encore",
         "liveux"
     ],
     "require": {
@@ -58,7 +59,8 @@
         "symfony/rate-limiter": "Recommended to rate-limit the ALTCHA challenge endpoint",
         "symfony/security-http": "Required for automatic form_login CAPTCHA verification via CheckPassportEvent",
         "symfony/translation": "Recommended for built-in UI and error message translations (en, tr)",
-        "symfony/web-profiler-bundle": "Optional Symfony Debug Toolbar & LiveUX Web Profiler Hub panel"
+        "symfony/web-profiler-bundle": "Optional Symfony Debug Toolbar & LiveUX Web Profiler Hub panel",
+        "symfony/webpack-encore-bundle": "Supported alternative to AssetMapper for Webpack Encore + @symfony/stimulus-bridge builds"
     },
     "require-dev": {
         "friendsofphp/php-cs-fixer": "^3.64",
