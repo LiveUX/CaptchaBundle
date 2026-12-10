@@ -162,11 +162,24 @@ final class CaptchaBundle extends AbstractBundle
         $builder->registerForAutoconfiguration(CaptchaSettingsProviderInterface::class)
             ->addTag('kernel.reset', ['method' => 'clearCache']);
 
+        // Default lock.default.factory is optional when framework.lock is not enabled; custom lock IDs fail fast on typos.
+        $lockServiceRef = null;
+        if ($lockFactoryId !== null && class_exists(LockFactory::class)) {
+            $lockServiceRef = $lockFactoryId === 'lock.default.factory'
+                ? service($lockFactoryId)->nullOnInvalid()
+                : service($lockFactoryId);
+        }
+
+        // Explicit rate_limiter service IDs fail fast at compile time so typos never leave the endpoint unprotected.
+        $rateLimiterRef = $rateLimiterId !== null && class_exists(RateLimiterFactory::class)
+            ? service($rateLimiterId)
+            : null;
+
         $services->get(AltchaService::class)
             ->arg('$cachePool', service($cachePool))
             ->arg('$ttl', $altchaTtl)
             ->arg('$hmacNamespace', $altchaHmacNamespace)
-            ->arg('$lockFactory', $lockFactoryId !== null && class_exists(LockFactory::class) ? service($lockFactoryId)->nullOnInvalid() : null);
+            ->arg('$lockFactory', $lockServiceRef);
 
         $services->get(TurnstileService::class)
             ->arg('$timeout', $turnstileTimeout)
@@ -178,7 +191,7 @@ final class CaptchaBundle extends AbstractBundle
             ->arg('$honeypotField', $honeypotField);
 
         $services->get(AltchaChallengeController::class)
-            ->arg('$rateLimiter', $rateLimiterId !== null && class_exists(RateLimiterFactory::class) ? service($rateLimiterId)->nullOnInvalid() : null);
+            ->arg('$rateLimiter', $rateLimiterRef);
 
         $widgetCfg = is_array($config['widget'] ?? null) ? $config['widget'] : [];
         $defaultMode = is_string($widgetCfg['mode'] ?? null) ? $widgetCfg['mode'] : 'checkbox';
@@ -234,8 +247,7 @@ final class CaptchaBundle extends AbstractBundle
                     '$inlineChallenge' => $altchaInlineChallenge,
                     '$defaultMode' => $defaultMode,
                     '$defaultSkin' => $defaultSkin,
-                    '$hasLockFactory' => $lockFactoryId !== null && class_exists(LockFactory::class),
-                    '$hasRateLimiter' => $rateLimiterId !== null && class_exists(RateLimiterFactory::class),
+                    '$hasRateLimiter' => $rateLimiterRef !== null,
                     '$allowedHostnames' => $turnstileAllowedHostnames,
                 ]);
         }

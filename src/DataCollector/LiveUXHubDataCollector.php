@@ -139,8 +139,9 @@ final class LiveUXHubDataCollector extends DataCollector
                 continue;
             }
             $item = ['label' => $entryLabel, 'value' => $entryValue];
-            if (is_string($entry['status'] ?? null) && $entry['status'] !== '') {
-                $item['status'] = $entry['status'];
+            $metricStatus = is_string($entry['status'] ?? null) ? $entry['status'] : '';
+            if (in_array($metricStatus, ['green', 'yellow', 'red', 'gray'], true)) {
+                $item['status'] = $metricStatus;
             }
             $metrics[] = $item;
         }

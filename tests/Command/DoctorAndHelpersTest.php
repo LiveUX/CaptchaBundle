@@ -15,6 +15,8 @@ use Symfony\Component\Cache\Adapter\ArrayAdapter;
 use Symfony\Component\Clock\MockClock;
 use Symfony\Component\Console\Command\Command;
 use Symfony\Component\Console\Tester\CommandTester;
+use Symfony\Component\Lock\LockFactory;
+use Symfony\Component\Lock\Store\InMemoryStore;
 
 final class DoctorAndHelpersTest extends TestCase
 {
@@ -93,6 +95,10 @@ final class DoctorAndHelpersTest extends TestCase
         self::assertSame(Command::SUCCESS, $exitCode);
         $normalized = (string) preg_replace('/\s+/', ' ', $tester->getDisplay());
         self::assertStringContainsString('enabled_forms is empty', $normalized);
+        self::assertStringContainsString('ALTCHA Replay Lock not configured', $normalized);
+
+        $lockedAltcha = new AltchaService('doctor-secret', new ArrayAdapter(), 600, lockFactory: new LockFactory(new InMemoryStore()));
+        self::assertTrue($lockedAltcha->hasReplayLock());
     }
 
     public function testTwigExtensionExposesHelperFunctions(): void

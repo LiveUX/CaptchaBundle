@@ -189,6 +189,11 @@ final class CaptchaDataCollector extends DataCollector
             $badge = sprintf('%d ok', $passed);
         }
 
+        $enabledForms = $this->getEnabledForms();
+        $protectedFormsLabel = in_array('*', $enabledForms, true)
+            ? 'all (*)'
+            : (string) count($enabledForms);
+
         return [
             'label' => 'Captcha',
             'shortLabel' => 'Captcha',
@@ -199,7 +204,7 @@ final class CaptchaDataCollector extends DataCollector
             'metrics' => [
                 ['label' => 'Effective Provider', 'value' => $effective . ($fallback ? ' (fallback)' : ''), 'status' => $fallback ? 'yellow' : ''],
                 ['label' => 'Honeypot', 'value' => $this->isHoneypotEnabled() ? 'enabled' : 'disabled'],
-                ['label' => 'Protected Forms', 'value' => (string) count($this->getEnabledForms())],
+                ['label' => 'Protected Forms', 'value' => $protectedFormsLabel],
                 ['label' => 'Verifications', 'value' => sprintf('%d pass / %d fail', $passed, $failed)],
             ],
         ];

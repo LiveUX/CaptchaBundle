@@ -36,6 +36,11 @@ final readonly class AltchaService
             : '';
     }
 
+    public function hasReplayLock(): bool
+    {
+        return $this->lockFactory !== null;
+    }
+
     /**
      * @param ?string $scope optional form code bound into the HMAC signature to prevent cross-form replay
      *

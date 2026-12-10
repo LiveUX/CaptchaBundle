@@ -33,7 +33,6 @@ final class DoctorCommand extends Command
         private readonly bool $inlineChallenge = true,
         private readonly string $defaultMode = 'checkbox',
         private readonly string $defaultSkin = 'default',
-        private readonly bool $hasLockFactory = false,
         private readonly bool $hasRateLimiter = false,
         private readonly array $allowedHostnames = [],
     ) {
@@ -72,7 +71,7 @@ final class DoctorCommand extends Command
             ['ALTCHA Inline Challenge' => $this->inlineChallenge ? 'enabled (0 extra HTTP requests)' : 'disabled (endpoint mode)'],
             ['ALTCHA Difficulty' => (string) $settings->altchaDifficulty],
             ['ALTCHA Challenge Route' => $challengeRoute],
-            ['ALTCHA Replay Lock' => $this->hasLockFactory ? 'configured' : 'not configured (optional symfony/lock)'],
+            ['ALTCHA Replay Lock' => $this->altchaService->hasReplayLock() ? 'configured' : 'not configured (optional symfony/lock)'],
             ['Challenge Rate Limiter' => $this->hasRateLimiter ? 'configured' : 'not configured'],
             ['Turnstile Hostnames' => $this->allowedHostnames !== [] ? implode(', ', $this->allowedHostnames) : 'unrestricted'],
             ['Widget Default Mode / Skin' => sprintf('%s / %s', $this->defaultMode, $this->defaultSkin)],

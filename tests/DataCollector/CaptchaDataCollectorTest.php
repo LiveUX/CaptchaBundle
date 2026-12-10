@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace LiveUX\CaptchaBundle\Tests\DataCollector;
 
 use LiveUX\CaptchaBundle\DataCollector\CaptchaDataCollector;
+use LiveUX\CaptchaBundle\DataCollector\LiveUXHubDataCollector;
 use LiveUX\CaptchaBundle\Enum\CaptchaProvider;
 use LiveUX\CaptchaBundle\Model\CaptchaSettings;
 use LiveUX\CaptchaBundle\Profiler\CaptchaProfilerRecorder;
@@ -71,5 +72,43 @@ final class CaptchaDataCollectorTest extends TestCase
         self::assertTrue($collector->isLockoutFallback());
         self::assertSame('disabled', $collector->getEffectiveProvider());
         self::assertSame('warning', $collector->getLiveuxProfilerSummary()['status']);
+    }
+
+    public function testDisplaysWildcardFormsLabelAndWhitelistsHubMetricStatus(): void
+    {
+        $settings = new CaptchaSettings(
+            provider: CaptchaProvider::ALTCHA,
+            enabledForms: ['*'],
+        );
+        $collector = new CaptchaDataCollector(
+            new StaticCaptchaSettingsProvider($settings),
+            new CaptchaProfilerRecorder(),
+        );
+        $collector->collect(new Request(), new Response());
+
+        $summary = $collector->getLiveuxProfilerSummary();
+        self::assertSame('all (*)', $summary['metrics'][2]['value']);
+
+        $hub = new LiveUXHubDataCollector();
+        $fakeCollector = new class {
+            /**
+             * @return array<string, mixed>
+             */
+            public function getLiveuxProfilerSummary(): array
+            {
+                return [
+                    'label' => 'Custom',
+                    'status' => 'normal',
+                    'metrics' => [
+                        ['label' => 'Good', 'value' => 'ok', 'status' => 'green'],
+                        ['label' => 'Evil', 'value' => 'x', 'status' => 'evil" onclick="alert(1)'],
+                    ],
+                ];
+            }
+        };
+
+        $normalized = $hub->summarize($fakeCollector, 'Fallback');
+        self::assertSame('green', $normalized['metrics'][0]['status'] ?? null);
+        self::assertArrayNotHasKey('status', $normalized['metrics'][1]);
     }
 }
