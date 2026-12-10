@@ -29,7 +29,7 @@ enum CaptchaProvider: string
     }
 
     /**
-     * @return array<string, string>
+     * @return list<string>
      */
     public static function values(): array
     {

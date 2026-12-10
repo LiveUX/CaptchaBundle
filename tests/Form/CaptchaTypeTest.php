@@ -105,7 +105,7 @@ final class CaptchaTypeTest extends TestCase
      */
     private function solveChallenge(array $challenge): ?string
     {
-        for ($n = 0; $n <= $challenge['maxnumber']; $n++) {
+        for ($n = 0; $n <= $challenge['maxnumber']; ++$n) {
             if (hash('sha256', $challenge['salt'] . $n) === $challenge['challenge']) {
                 return base64_encode(json_encode([
                     'algorithm' => $challenge['algorithm'],

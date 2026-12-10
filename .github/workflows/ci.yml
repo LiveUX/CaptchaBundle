@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
+    branches: [main]
 
 jobs:
   qa:
@@ -30,14 +31,20 @@ jobs:
           tools: composer:v2
           coverage: none
 
-      - name: Configure Symfony version constraint
-        run: composer config extra.symfony.require "${{ matrix.symfony }}"
-
-      - name: Install dependencies
-        run: composer update --prefer-dist --no-interaction --no-progress
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
 
       - name: Validate composer.json
         run: composer validate --strict
+
+      - name: Install dependencies
+        env:
+          SYMFONY_REQUIRE: ${{ matrix.symfony }}
+        run: |
+          composer config extra.symfony.require "${SYMFONY_REQUIRE}"
+          composer update --prefer-dist --no-interaction --no-progress
 
       - name: Check coding standard
         run: composer cs:check
@@ -47,3 +54,6 @@ jobs:
 
       - name: Run PHPUnit
         run: composer test
+
+      - name: Check JS syntax
+        run: node --check assets/controllers/captcha_controller.js

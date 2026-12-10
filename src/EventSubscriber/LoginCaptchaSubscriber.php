@@ -16,7 +16,7 @@ use Symfony\Component\Security\Http\Event\CheckPassportEvent;
 final readonly class LoginCaptchaSubscriber implements EventSubscriberInterface
 {
     /**
-     * @param array<string, string> $routeFormMap Maps Symfony route names to CAPTCHA form codes.
+     * @param array<string, string> $routeFormMap maps Symfony route names to CAPTCHA form codes
      */
     public function __construct(
         private CaptchaVerifier $captchaVerifier,
