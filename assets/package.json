@@ -1,0 +1,24 @@
+{
+    "name": "@liveux/captcha-bundle",
+    "version": "0.0.1",
+    "private": true,
+    "type": "module",
+    "main": "controllers/captcha_controller.js",
+    "peerDependencies": {
+        "@hotwired/stimulus": "^3.0.0"
+    },
+    "symfony": {
+        "controllers": {
+            "captcha": {
+                "main": "controllers/captcha_controller.js",
+                "fetch": "lazy",
+                "enabled": true,
+                "name": "liveux/captcha",
+                "autoimport": {
+                    "@liveux/captcha-bundle/styles/captcha.css": true
+                }
+            }
+        },
+        "importmap": {}
+    }
+}

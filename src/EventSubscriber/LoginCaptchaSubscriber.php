@@ -17,15 +17,32 @@ use Symfony\Component\Security\Http\Event\CheckPassportEvent;
 final readonly class LoginCaptchaSubscriber implements EventSubscriberInterface
 {
     /**
-     * @param array<string, string> $routeFormMap maps Symfony route names to CAPTCHA form codes
+     * @var array<string, string>
+     */
+    private array $routeFormMap;
+
+    /**
+     * @param array<string, string> $routeFormMap maps Symfony route names or check_path URLs to CAPTCHA form codes
      */
     public function __construct(
         private CaptchaVerifier $captchaVerifier,
         private RequestStack $requestStack,
-        private array $routeFormMap = [],
+        array $routeFormMap = [],
         private string $tokenField = '_captcha_token',
         private string $honeypotField = '_hp_website',
     ) {
+        $normalized = [];
+        foreach ($routeFormMap as $routeOrPath => $formCode) {
+            $key = trim($routeOrPath);
+            if ($key === '') {
+                continue;
+            }
+            if (str_starts_with($key, '/')) {
+                $key = self::normalizePath($key);
+            }
+            $normalized[$key] = $formCode;
+        }
+        $this->routeFormMap = $normalized;
     }
 
     public static function getSubscribedEvents(): array
@@ -51,7 +68,7 @@ final readonly class LoginCaptchaSubscriber implements EventSubscriberInterface
         $rawRoute = $request->attributes->get('_route');
         $route = is_string($rawRoute) ? $rawRoute : '';
         $formCode = ($route !== '' ? ($this->routeFormMap[$route] ?? null) : null)
-            ?? ($this->routeFormMap[$request->getPathInfo()] ?? null);
+            ?? ($this->routeFormMap[self::normalizePath($request->getPathInfo())] ?? null);
         if ($formCode === null) {
             return;
         }
@@ -66,5 +83,13 @@ final readonly class LoginCaptchaSubscriber implements EventSubscriberInterface
         if ($error !== null) {
             throw new CustomUserMessageAuthenticationException($error);
         }
+    }
+
+    private static function normalizePath(string $path): string
+    {
+        $decoded = rawurldecode($path);
+        $collapsed = preg_replace('#/+#', '/', $decoded) ?? $decoded;
+
+        return $collapsed !== '/' ? rtrim($collapsed, '/') : '/';
     }
 }

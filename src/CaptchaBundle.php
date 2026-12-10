@@ -309,7 +309,7 @@ final class CaptchaBundle extends AbstractBundle
 
     private function prependAssetMapper(ContainerBuilder $builder): void
     {
-        if (!interface_exists(AssetMapperInterface::class) || !$builder->hasExtension('framework')) {
+        if (!$this->isAssetMapperAvailable($builder)) {
             return;
         }
 
@@ -326,13 +326,51 @@ final class CaptchaBundle extends AbstractBundle
             }
         }
 
-        if ($paths !== []) {
+        if ($paths === []) {
+            return;
+        }
+
+        // Symfony 8.2+ exposes a dedicated top-level "asset_mapper" extension; older versions use "framework.asset_mapper".
+        if ($builder->hasExtension('asset_mapper')) {
+            $builder->prependExtensionConfig('asset_mapper', [
+                'paths' => $paths,
+            ]);
+        } elseif ($builder->hasExtension('framework')) {
             $builder->prependExtensionConfig('framework', [
                 'asset_mapper' => [
                     'paths' => $paths,
                 ],
             ]);
         }
+    }
+
+    private function isAssetMapperAvailable(ContainerBuilder $builder): bool
+    {
+        if ($builder->hasExtension('asset_mapper')) {
+            return true;
+        }
+
+        if (!interface_exists(AssetMapperInterface::class) || !$builder->hasExtension('framework')) {
+            return false;
+        }
+
+        $bundlesMetadata = $builder->hasParameter('kernel.bundles_metadata')
+            ? $builder->getParameter('kernel.bundles_metadata')
+            : [];
+        if (!is_array($bundlesMetadata)) {
+            return false;
+        }
+
+        if (isset($bundlesMetadata['AssetMapperBundle'])) {
+            return true;
+        }
+
+        $frameworkMeta = $bundlesMetadata['FrameworkBundle'] ?? null;
+        $frameworkPath = is_array($frameworkMeta) && is_string($frameworkMeta['path'] ?? null)
+            ? $frameworkMeta['path']
+            : '';
+
+        return $frameworkPath !== '' && is_file($frameworkPath . '/Resources/config/asset_mapper.php');
     }
 
     private function prependTwig(ContainerBuilder $builder): void

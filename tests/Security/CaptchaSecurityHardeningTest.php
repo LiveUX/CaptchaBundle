@@ -491,10 +491,15 @@ final class CaptchaSecurityHardeningTest extends TestCase
         $rememberMe = (new \ReflectionClass(RememberMeAuthenticator::class))->newInstanceWithoutConstructor();
         $subscriber->onCheckPassport(new CheckPassportEvent($rememberMe, $passport));
 
-        // Form authenticator on path /login_check without _route attribute MUST enforce CAPTCHA
+        // Form authenticator on path /auth/login_check without _route attribute MUST enforce CAPTCHA (including URL-encoded / double-slash / trailing-slash bypass attempts)
+        $subscriberPath = new LoginCaptchaSubscriber($verifier, $requestStack, ['/auth/login_check' => 'login']);
         $formAuth = $this->createStub(AuthenticatorInterface::class);
+        $encodedRequest = Request::create('/auth//%6cogin_check/', 'POST', ['_captcha_token' => '']);
+        $requestStack->pop();
+        $requestStack->push($encodedRequest);
+
         $this->expectException(CustomUserMessageAuthenticationException::class);
-        $subscriber->onCheckPassport(new CheckPassportEvent($formAuth, $passport));
+        $subscriberPath->onCheckPassport(new CheckPassportEvent($formAuth, $passport));
     }
 
     /**

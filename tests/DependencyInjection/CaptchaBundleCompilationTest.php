@@ -1,0 +1,218 @@
+<?php
+
+declare(strict_types=1);
+
+namespace LiveUX\CaptchaBundle\Tests\DependencyInjection;
+
+use LiveUX\CaptchaBundle\CaptchaBundle;
+use LiveUX\CaptchaBundle\Command\DoctorCommand;
+use LiveUX\CaptchaBundle\Contract\CaptchaSettingsProviderInterface;
+use LiveUX\CaptchaBundle\Controller\AltchaChallengeController;
+use LiveUX\CaptchaBundle\DataCollector\CaptchaDataCollector;
+use LiveUX\CaptchaBundle\DataCollector\LiveUXHubDataCollector;
+use LiveUX\CaptchaBundle\DependencyInjection\Compiler\LiveUXProfilerHubPass;
+use LiveUX\CaptchaBundle\EventSubscriber\LoginCaptchaSubscriber;
+use LiveUX\CaptchaBundle\Form\CaptchaType;
+use LiveUX\CaptchaBundle\Service\AltchaService;
+use LiveUX\CaptchaBundle\Service\CaptchaVerifier;
+use LiveUX\CaptchaBundle\Service\TurnstileService;
+use LiveUX\CaptchaBundle\Twig\CaptchaExtension;
+use LiveUX\CaptchaBundle\Twig\Components\CaptchaWidget;
+use PHPUnit\Framework\TestCase;
+use Symfony\Component\Cache\Adapter\ArrayAdapter;
+use Symfony\Component\Config\Definition\Builder\TreeBuilder;
+use Symfony\Component\Config\Definition\ConfigurationInterface;
+use Symfony\Component\DependencyInjection\Compiler\CompilerPassInterface;
+use Symfony\Component\DependencyInjection\ContainerBuilder;
+use Symfony\Component\DependencyInjection\Extension\Extension;
+use Symfony\Component\DependencyInjection\Extension\PrependExtensionInterface;
+use Symfony\Component\HttpFoundation\RequestStack;
+
+final class CaptchaBundleCompilationTest extends TestCase
+{
+    public function testContainerCompilesAllServicesAndIdempotentProfilerHub(): void
+    {
+        $container = new ContainerBuilder();
+        $container->setParameter('kernel.secret', 'container-compile-test-secret');
+        $container->setParameter('kernel.bundles', [
+            'WebProfilerBundle' => 'Symfony\\Bundle\\WebProfilerBundle\\WebProfilerBundle',
+        ]);
+        $container->setParameter('kernel.bundles_metadata', []);
+
+        $container->register('cache.app', ArrayAdapter::class);
+        $container->register('request_stack', RequestStack::class);
+        $container->setAlias(RequestStack::class, 'request_stack');
+        $container->register('profiler', \stdClass::class);
+
+        $bundle = new CaptchaBundle();
+        $bundle->build($container);
+        // Second registration must remain idempotent
+        $container->addCompilerPass(new LiveUXProfilerHubPass());
+
+        $extension = $bundle->getContainerExtension();
+        self::assertNotNull($extension);
+
+        $extension->load([[
+            'provider' => 'altcha',
+            'enabled_forms' => ['login', 'contact'],
+            'login_routes' => [
+                'app_login' => 'login',
+            ],
+            'altcha' => [
+                'difficulty' => 5000,
+                'inline_challenge' => true,
+            ],
+            'widget' => [
+                'mode' => 'checkbox',
+                'skin' => 'shadcn',
+            ],
+        ]], $container);
+
+        $publicIds = [
+            CaptchaSettingsProviderInterface::class,
+            AltchaService::class,
+            TurnstileService::class,
+            CaptchaVerifier::class,
+            AltchaChallengeController::class,
+            CaptchaWidget::class,
+            CaptchaExtension::class,
+            CaptchaType::class,
+            LoginCaptchaSubscriber::class,
+            DoctorCommand::class,
+            CaptchaDataCollector::class,
+            LiveUXProfilerHubPass::HUB_SERVICE_ID,
+        ];
+
+        $container->addCompilerPass(new class($publicIds) implements CompilerPassInterface {
+            /**
+             * @param list<string> $ids
+             */
+            public function __construct(
+                private readonly array $ids,
+            ) {
+            }
+
+            public function process(ContainerBuilder $container): void
+            {
+                foreach ($this->ids as $id) {
+                    if ($container->hasDefinition($id)) {
+                        $container->getDefinition($id)->setPublic(true);
+                    }
+                    if ($container->hasAlias($id)) {
+                        $container->getAlias($id)->setPublic(true);
+                    }
+                }
+            }
+        });
+
+        $container->compile();
+
+        self::assertInstanceOf(CaptchaVerifier::class, $container->get(CaptchaVerifier::class));
+        self::assertInstanceOf(AltchaService::class, $container->get(AltchaService::class));
+        self::assertInstanceOf(TurnstileService::class, $container->get(TurnstileService::class));
+        self::assertInstanceOf(AltchaChallengeController::class, $container->get(AltchaChallengeController::class));
+        self::assertInstanceOf(CaptchaWidget::class, $container->get(CaptchaWidget::class));
+        self::assertInstanceOf(CaptchaExtension::class, $container->get(CaptchaExtension::class));
+        self::assertInstanceOf(CaptchaType::class, $container->get(CaptchaType::class));
+        self::assertInstanceOf(LoginCaptchaSubscriber::class, $container->get(LoginCaptchaSubscriber::class));
+        self::assertInstanceOf(DoctorCommand::class, $container->get(DoctorCommand::class));
+        self::assertInstanceOf(CaptchaDataCollector::class, $container->get(CaptchaDataCollector::class));
+
+        $hub = $container->get(LiveUXProfilerHubPass::HUB_SERVICE_ID);
+        self::assertInstanceOf(LiveUXHubDataCollector::class, $hub);
+        self::assertCount(1, $hub->getPanels());
+        self::assertSame('liveux_captcha', $hub->getPanels()[0]['id']);
+    }
+
+    public function testPrependSkipsDisabledAssetMapperAndTargetsTopLevelExtensionWhenPresent(): void
+    {
+        $bundle = new CaptchaBundle();
+        $extension = $bundle->getContainerExtension();
+        self::assertInstanceOf(PrependExtensionInterface::class, $extension);
+
+        // 1. Webpack Encore / Vite app without AssetMapperBundle enabled: must NOT prepend framework.asset_mapper
+        $encoreContainer = new ContainerBuilder();
+        $encoreContainer->setParameter('kernel.bundles_metadata', [
+            'FrameworkBundle' => ['path' => __DIR__],
+        ]);
+        $encoreContainer->registerExtension($this->dummyExtension('framework'));
+        $encoreContainer->registerExtension($this->dummyExtension('twig'));
+
+        $extension->prepend($encoreContainer);
+        self::assertSame([], $encoreContainer->getExtensionConfig('framework'));
+        self::assertNotEmpty($encoreContainer->getExtensionConfig('twig'));
+
+        // 2. Symfony 8.2+ app with top-level "asset_mapper" extension: prepends directly to "asset_mapper"
+        $amContainer = new ContainerBuilder();
+        $amContainer->setParameter('kernel.bundles_metadata', []);
+        $amContainer->registerExtension($this->dummyExtension('framework'));
+        $amContainer->registerExtension($this->dummyExtension('asset_mapper'));
+
+        $extension->prepend($amContainer);
+        self::assertSame([], $amContainer->getExtensionConfig('framework'));
+        $amConfigs = $amContainer->getExtensionConfig('asset_mapper');
+        self::assertCount(1, $amConfigs);
+        self::assertIsArray($amConfigs[0]);
+        self::assertArrayHasKey('paths', $amConfigs[0]);
+    }
+
+    public function testSymfonyUxAssetsPackageJsonMatchesControllerAndCssFiles(): void
+    {
+        $assetsDir = \dirname(__DIR__, 2) . '/assets';
+        $packageJsonPath = $assetsDir . '/package.json';
+        self::assertFileExists($packageJsonPath);
+
+        /** @var array<string, mixed> $data */
+        $data = json_decode((string) file_get_contents($packageJsonPath), true, 16, \JSON_THROW_ON_ERROR);
+        self::assertSame('@liveux/captcha-bundle', $data['name'] ?? null);
+
+        $symfony = is_array($data['symfony'] ?? null) ? $data['symfony'] : [];
+        $controllers = is_array($symfony['controllers'] ?? null) ? $symfony['controllers'] : [];
+        $captchaCtrl = is_array($controllers['captcha'] ?? null) ? $controllers['captcha'] : [];
+
+        self::assertSame('liveux/captcha', $captchaCtrl['name'] ?? null);
+        self::assertSame('controllers/captcha_controller.js', $captchaCtrl['main'] ?? null);
+        self::assertFileExists($assetsDir . '/' . $captchaCtrl['main']);
+        self::assertFileExists($assetsDir . '/styles/captcha.css');
+    }
+
+    private function dummyExtension(string $alias): Extension
+    {
+        return new class($alias) extends Extension {
+            public function __construct(
+                private readonly string $alias,
+            ) {
+            }
+
+            /**
+             * @param array<mixed> $configs
+             */
+            public function load(array $configs, ContainerBuilder $container): void
+            {
+            }
+
+            public function getAlias(): string
+            {
+                return $this->alias;
+            }
+
+            /**
+             * @param array<mixed> $config
+             */
+            public function getConfiguration(array $config, ContainerBuilder $container): ConfigurationInterface
+            {
+                return new class($this->alias) implements ConfigurationInterface {
+                    public function __construct(
+                        private readonly string $name,
+                    ) {
+                    }
+
+                    public function getConfigTreeBuilder(): TreeBuilder
+                    {
+                        return new TreeBuilder($this->name);
+                    }
+                };
+            }
+        };
+    }
+}
