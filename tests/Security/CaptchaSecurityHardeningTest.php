@@ -35,14 +35,12 @@ use Symfony\Component\Lock\Store\InMemoryStore;
 use Symfony\Component\OptionsResolver\Exception\InvalidOptionsException;
 use Symfony\Component\RateLimiter\RateLimiterFactory;
 use Symfony\Component\RateLimiter\Storage\InMemoryStorage;
-use Symfony\Component\Security\Core\Authentication\Token\Storage\TokenStorageInterface;
 use Symfony\Component\Security\Core\Exception\CustomUserMessageAuthenticationException;
 use Symfony\Component\Security\Http\Authenticator\AuthenticatorInterface;
 use Symfony\Component\Security\Http\Authenticator\Passport\Badge\UserBadge;
 use Symfony\Component\Security\Http\Authenticator\Passport\SelfValidatingPassport;
 use Symfony\Component\Security\Http\Authenticator\RememberMeAuthenticator;
 use Symfony\Component\Security\Http\Event\CheckPassportEvent;
-use Symfony\Component\Security\Http\RememberMe\RememberMeHandlerInterface;
 
 final class CaptchaSecurityHardeningTest extends TestCase
 {
@@ -489,12 +487,8 @@ final class CaptchaSecurityHardeningTest extends TestCase
         $subscriber = new LoginCaptchaSubscriber($verifier, $requestStack, ['/login_check' => 'login']);
         $passport = new SelfValidatingPassport(new UserBadge('user@example.com'));
 
-        // RememberMeAuthenticator re-auth must NOT be blocked by CAPTCHA
-        $rememberMe = new RememberMeAuthenticator(
-            $this->createStub(RememberMeHandlerInterface::class),
-            $this->createStub(TokenStorageInterface::class),
-            'REMEMBERME',
-        );
+        // RememberMeAuthenticator re-auth must NOT be blocked by CAPTCHA (constructor differs between Symfony 6.4 and 7+/8+)
+        $rememberMe = (new \ReflectionClass(RememberMeAuthenticator::class))->newInstanceWithoutConstructor();
         $subscriber->onCheckPassport(new CheckPassportEvent($rememberMe, $passport));
 
         // Form authenticator on path /login_check without _route attribute MUST enforce CAPTCHA
