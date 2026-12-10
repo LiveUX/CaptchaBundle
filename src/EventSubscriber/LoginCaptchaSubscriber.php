@@ -47,7 +47,8 @@ final readonly class LoginCaptchaSubscriber implements EventSubscriberInterface
             return;
         }
 
-        $route = (string) $request->attributes->get('_route', '');
+        $rawRoute = $request->attributes->get('_route');
+        $route = is_string($rawRoute) ? $rawRoute : '';
         $formCode = $this->routeFormMap[$route] ?? null;
         if ($formCode === null) {
             return;

@@ -6,7 +6,7 @@
 {% set widgetSkin = this.resolvedSkin %}
 {% set widgetTheme = this.resolvedTheme %}
 {% set widgetTurnstileSize = this.resolvedTurnstileSize %}
-{% set widgetLocale = this.locale ?? app.request.locale|default('en') %}
+{% set widgetLocale = this.locale ?? (app is defined and app.request is defined and app.request ? app.request.locale : 'en') %}
 
 {% if this.honeypotEnabled %}
     {% set hpInputId = this.honeypotInputId %}

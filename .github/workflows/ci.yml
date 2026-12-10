@@ -49,11 +49,13 @@ jobs:
       - name: Check coding standard
         run: composer cs:check
 
-      - name: Run PHPStan
+      - name: Run PHPStan (Level 9)
         run: composer stan
 
       - name: Run PHPUnit
         run: composer test
 
-      - name: Check JS syntax
-        run: node --check assets/controllers/captcha_controller.js
+      - name: Check JS syntax & unit tests
+        run: |
+          node --check assets/controllers/captcha_controller.js
+          composer test:js

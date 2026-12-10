@@ -87,6 +87,7 @@
     },
     "scripts": {
         "test": "phpunit",
+        "test:js": "node --test tests/Js/captcha_controller_test.mjs",
         "stan": "phpstan analyse --configuration=phpstan.dist.neon --memory-limit=512M",
         "cs:check": "php-cs-fixer fix --dry-run --diff --config=.php-cs-fixer.dist.php",
         "cs:fix": "php-cs-fixer fix --config=.php-cs-fixer.dist.php",
@@ -94,7 +95,8 @@
             "@composer validate --strict",
             "@cs:check",
             "@stan",
-            "@test"
+            "@test",
+            "@test:js"
         ]
     },
     "config": {

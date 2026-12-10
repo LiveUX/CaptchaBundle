@@ -74,6 +74,13 @@ final readonly class TurnstileService
 
             $data = $response->toArray(false);
             if (($data['success'] ?? false) !== true) {
+                $errorCodes = is_array($data['error-codes'] ?? null)
+                    ? array_values(array_filter($data['error-codes'], static fn (mixed $v): bool => is_string($v)))
+                    : [];
+                $this->logger?->debug('Cloudflare Turnstile verification rejected token.', [
+                    'error_codes' => $errorCodes,
+                ]);
+
                 return false;
             }
 

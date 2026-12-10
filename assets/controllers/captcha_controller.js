@@ -66,7 +66,7 @@ function bytesToHex(buffer) {
 }
 
 // Fast pure-JS SHA-256 fallback for non-secure HTTP contexts (e.g. local LAN testing)
-function sha256FallbackHex(ascii) {
+export function sha256FallbackHex(ascii) {
     const rightRotate = (value, amount) => (value >>> amount) | (value << (32 - amount));
     const maxWord = 4294967296;
     const words = [];
@@ -339,6 +339,11 @@ export default class extends Controller {
     reset() {
         this.#abortInFlight();
         this.#setToken('');
+        this.element.classList.remove(
+            'liveux-captcha--loading',
+            'liveux-captcha--verified',
+            'liveux-captcha--error'
+        );
 
         if (this.providerValue === 'turnstile' && this._widgetId !== null && window.turnstile) {
             try {
@@ -361,6 +366,11 @@ export default class extends Controller {
         this.#abortInFlight();
         this.#setToken('');
         this._solvePromise = null;
+        this.element.classList.remove(
+            'liveux-captcha--loading',
+            'liveux-captcha--verified',
+            'liveux-captcha--error'
+        );
 
         if (this.providerValue === 'turnstile' && this._widgetId !== null && window.turnstile) {
             try {
@@ -403,12 +413,6 @@ export default class extends Controller {
         }
         if (this.hasTokenInputTarget && this.tokenInputTarget.value !== '') {
             return true;
-        }
-        if (
-            (!this.hasChallengeValue || !this.challengeValue || this._inlineChallengeUsed)
-            && (!this.hasChallengeUrlValue || !this.challengeUrlValue)
-        ) {
-            return false;
         }
 
         this.#setAltchaState('loading', this.labelLoadingValue, this.statusLoadingValue);
