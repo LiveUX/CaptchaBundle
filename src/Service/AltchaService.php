@@ -75,7 +75,8 @@ final readonly class AltchaService
             return false;
         }
 
-        if (!$this->isNotExpired($decoded['salt'])) {
+        $expiresAt = $this->extractExpiresTimestamp($decoded['salt']);
+        if ($expiresAt === null || $expiresAt < $this->nowTimestamp()) {
             return false;
         }
 
@@ -96,7 +97,7 @@ final readonly class AltchaService
             return false;
         }
 
-        return $this->consumeSingleUseSignature($decoded['signature']);
+        return $this->consumeSingleUseSignature($decoded['signature'], $expiresAt);
     }
 
     /**
@@ -154,19 +155,19 @@ final readonly class AltchaService
         ];
     }
 
-    private function isNotExpired(string $salt): bool
+    private function extractExpiresTimestamp(string $salt): ?int
     {
         $parts = explode('?expires=', $salt, 2);
         if (count($parts) !== 2) {
-            return false;
+            return null;
         }
 
         $expiresRaw = explode('&', $parts[1], 2)[0];
         if (!ctype_digit($expiresRaw)) {
-            return false;
+            return null;
         }
 
-        return (int) $expiresRaw >= $this->nowTimestamp();
+        return (int) $expiresRaw;
     }
 
     private function nowTimestamp(): int
@@ -174,7 +175,7 @@ final readonly class AltchaService
         return $this->clock !== null ? $this->clock->now()->getTimestamp() : time();
     }
 
-    private function consumeSingleUseSignature(string $signature): bool
+    private function consumeSingleUseSignature(string $signature, int $expiresAt): bool
     {
         $sigHash = hash('sha256', $signature);
         $lock = $this->lockFactory?->createLock(self::LOCK_PREFIX . $sigHash, 5.0);
@@ -190,8 +191,10 @@ final readonly class AltchaService
                 return false;
             }
 
+            // Keep replay marker strictly until the challenge's own expiration + 60s skew buffer.
+            $cacheTtl = max(60, $expiresAt - $this->nowTimestamp() + 60);
             $item->set(true);
-            $item->expiresAfter(max(60, $this->ttl) + 60);
+            $item->expiresAfter($cacheTtl);
 
             return $this->cachePool->save($item);
         } finally {

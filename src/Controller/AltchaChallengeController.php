@@ -31,15 +31,7 @@ final readonly class AltchaChallengeController
 
     public function __invoke(Request $request): JsonResponse
     {
-        $settings = $this->settingsProvider->getSettings();
-        if ($settings->effectiveProvider() !== CaptchaProvider::ALTCHA) {
-            return new JsonResponse(
-                ['error' => 'ALTCHA provider is not active.'],
-                Response::HTTP_FORBIDDEN,
-                self::SECURITY_HEADERS,
-            );
-        }
-
+        // Enforce rate limit before querying the settings provider (avoids DB load during floods).
         if ($this->rateLimiter !== null) {
             $ip = $request->getClientIp() ?? 'unknown';
             $limit = $this->rateLimiter->create($ip)->consume(1);
@@ -62,10 +54,27 @@ final readonly class AltchaChallengeController
             }
         }
 
+        $settings = $this->settingsProvider->getSettings();
+        if ($settings->effectiveProvider() !== CaptchaProvider::ALTCHA) {
+            return new JsonResponse(
+                ['error' => 'ALTCHA provider is not active.'],
+                Response::HTTP_FORBIDDEN,
+                self::SECURITY_HEADERS,
+            );
+        }
+
         $rawForm = $request->query->all()['form'] ?? null;
         $scope = is_string($rawForm) && trim($rawForm) !== '' && strlen(trim($rawForm)) <= 64
             ? trim($rawForm)
             : null;
+
+        if ($scope !== null && !$settings->isFormEnabled($scope)) {
+            return new JsonResponse(
+                ['error' => 'CAPTCHA is not enabled for this form.'],
+                Response::HTTP_FORBIDDEN,
+                self::SECURITY_HEADERS,
+            );
+        }
 
         $challenge = $this->altchaService->createChallenge($settings->altchaDifficulty, $scope);
 

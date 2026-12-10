@@ -112,6 +112,11 @@ final class CaptchaType extends AbstractType
         $resolver->setAllowedTypes('inline_challenge', ['null', 'bool']);
         $resolver->setAllowedTypes('locale', ['null', 'string']);
         $resolver->setAllowedTypes('widget_class', 'string');
+
+        $resolver->setAllowedValues('mode', [null, 'checkbox', 'compact', 'auto', 'invisible']);
+        $resolver->setAllowedValues('skin', [null, 'default', 'shadcn', 'bootstrap', 'minimal', 'unstyled']);
+        $resolver->setAllowedValues('theme', [null, 'auto', 'light', 'dark']);
+        $resolver->setAllowedValues('turnstile_size', [null, 'normal', 'compact', 'flexible']);
     }
 
     public function getBlockPrefix(): string

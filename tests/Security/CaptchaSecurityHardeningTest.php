@@ -4,8 +4,11 @@ declare(strict_types=1);
 
 namespace LiveUX\CaptchaBundle\Tests\Security;
 
+use LiveUX\CaptchaBundle\Contract\CaptchaSettingsProviderInterface;
 use LiveUX\CaptchaBundle\Controller\AltchaChallengeController;
+use LiveUX\CaptchaBundle\DependencyInjection\Configuration;
 use LiveUX\CaptchaBundle\Enum\CaptchaProvider;
+use LiveUX\CaptchaBundle\Form\CaptchaType;
 use LiveUX\CaptchaBundle\Model\CaptchaSettings;
 use LiveUX\CaptchaBundle\Provider\StaticCaptchaSettingsProvider;
 use LiveUX\CaptchaBundle\Service\AltchaService;
@@ -15,11 +18,20 @@ use PHPUnit\Framework\TestCase;
 use Psr\Cache\CacheItemInterface;
 use Psr\Cache\CacheItemPoolInterface;
 use Symfony\Component\Cache\Adapter\ArrayAdapter;
+use Symfony\Component\Config\Definition\Exception\InvalidConfigurationException;
+use Symfony\Component\Config\Definition\Processor;
+use Symfony\Component\Form\Extension\Core\Type\FormType;
+use Symfony\Component\Form\Forms;
+use Symfony\Component\Form\PreloadedExtension;
 use Symfony\Component\HttpClient\MockHttpClient;
 use Symfony\Component\HttpClient\Response\MockResponse;
 use Symfony\Component\HttpFoundation\Request;
+use Symfony\Component\HttpFoundation\RequestStack;
 use Symfony\Component\Lock\LockFactory;
 use Symfony\Component\Lock\Store\InMemoryStore;
+use Symfony\Component\OptionsResolver\Exception\InvalidOptionsException;
+use Symfony\Component\RateLimiter\RateLimiterFactory;
+use Symfony\Component\RateLimiter\Storage\InMemoryStorage;
 
 final class CaptchaSecurityHardeningTest extends TestCase
 {
@@ -161,6 +173,84 @@ final class CaptchaSecurityHardeningTest extends TestCase
         self::assertSame(403, $response->getStatusCode());
         self::assertSame('noindex, nofollow', $response->headers->get('X-Robots-Tag'));
         self::assertStringContainsString('no-store', (string) $response->headers->get('Cache-Control'));
+    }
+
+    public function testChallengeEndpointRejectsUnenabledFormAndChecksRateLimitBeforeSettingsProvider(): void
+    {
+        $settingsCalls = 0;
+        $countingProvider = new class($settingsCalls) implements CaptchaSettingsProviderInterface {
+            public function __construct(
+                private int &$calls,
+            ) {
+            }
+
+            public function getSettings(): CaptchaSettings
+            {
+                ++$this->calls;
+
+                return new CaptchaSettings(
+                    provider: CaptchaProvider::ALTCHA,
+                    enabledForms: ['login'],
+                );
+            }
+
+            public function clearCache(): void
+            {
+            }
+        };
+
+        $limiter = new RateLimiterFactory([
+            'id' => 'test_captcha_flood',
+            'policy' => 'fixed_window',
+            'limit' => 1,
+            'interval' => '1 minute',
+        ], new InMemoryStorage());
+
+        $controller = new AltchaChallengeController(
+            new AltchaService('strong-secret', new ArrayAdapter()),
+            $countingProvider,
+            $limiter,
+        );
+
+        // 1st request: allowed by limiter, rejected as 403 because ?form=unknown is not enabled
+        $res1 = $controller(Request::create('/_captcha/altcha-challenge?form=unknown', 'GET'));
+        self::assertSame(403, $res1->getStatusCode());
+        self::assertSame(1, $settingsCalls);
+
+        // 2nd request: blocked by rate limiter with 429 + Retry-After WITHOUT calling settingsProvider again!
+        $res2 = $controller(Request::create('/_captcha/altcha-challenge?form=login', 'GET'));
+        self::assertSame(429, $res2->getStatusCode());
+        self::assertNotNull($res2->headers->get('Retry-After'));
+        self::assertSame(1, $settingsCalls, 'Rate-limited requests must not query the settings provider.');
+    }
+
+    public function testConfigurationRejectsIdenticalTokenAndHoneypotFields(): void
+    {
+        $processor = new Processor();
+        $configuration = new Configuration();
+
+        $this->expectException(InvalidConfigurationException::class);
+        $processor->processConfiguration($configuration, [[
+            'token_field' => '_same_field',
+            'honeypot_field' => '_same_field',
+        ]]);
+    }
+
+    public function testCaptchaTypeRejectsInvalidModeOption(): void
+    {
+        $verifier = new CaptchaVerifier(
+            new StaticCaptchaSettingsProvider(new CaptchaSettings()),
+            new AltchaService('strong-secret', new ArrayAdapter()),
+            new TurnstileService(new MockHttpClient()),
+        );
+        $factory = Forms::createFormFactoryBuilder()
+            ->addExtension(new PreloadedExtension([new CaptchaType($verifier, new RequestStack())], []))
+            ->getFormFactory();
+
+        $this->expectException(InvalidOptionsException::class);
+        $factory->createBuilder(FormType::class)
+            ->add('captcha', CaptchaType::class, ['mode' => 'invalid_mode'])
+            ->getForm();
     }
 
     /**

@@ -31,24 +31,44 @@ function loadTurnstileScript() {
     }
 
     window.__liveuxCaptchaTurnstilePromise = new Promise((resolve, reject) => {
-        const onError = () => {
+        let settled = false;
+        const finishResolve = () => {
+            if (settled) {
+                return;
+            }
+            settled = true;
+            clearTimeout(timer);
+            resolve(window.turnstile);
+        };
+        const finishReject = (scriptEl) => {
+            if (settled) {
+                return;
+            }
+            settled = true;
+            clearTimeout(timer);
             window.__liveuxCaptchaTurnstilePromise = null;
+            if (scriptEl && scriptEl.parentNode) {
+                scriptEl.parentNode.removeChild(scriptEl);
+            }
             reject(new Error('Failed to load Turnstile script.'));
         };
 
-        const existing = document.querySelector(`script[src="${TURNSTILE_SCRIPT_SRC}"]`);
-        if (existing) {
-            existing.addEventListener('load', () => resolve(window.turnstile), { once: true });
-            existing.addEventListener('error', onError, { once: true });
+        let targetScript = document.querySelector(`script[src="${TURNSTILE_SCRIPT_SRC}"]`);
+        const timer = setTimeout(() => finishReject(targetScript), 15000);
+
+        if (targetScript) {
+            targetScript.addEventListener('load', finishResolve, { once: true });
+            targetScript.addEventListener('error', () => finishReject(targetScript), { once: true });
             return;
         }
 
         const script = document.createElement('script');
+        targetScript = script;
         script.src = TURNSTILE_SCRIPT_SRC;
         script.async = true;
         script.defer = true;
-        script.onload = () => resolve(window.turnstile);
-        script.onerror = onError;
+        script.onload = finishResolve;
+        script.onerror = () => finishReject(script);
         document.head.appendChild(script);
     });
 
