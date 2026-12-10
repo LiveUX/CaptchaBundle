@@ -1,0 +1,322 @@
+<?php
+
+declare(strict_types=1);
+
+namespace LiveUX\CaptchaBundle;
+
+use LiveUX\CaptchaBundle\Command\DoctorCommand;
+use LiveUX\CaptchaBundle\Contract\CaptchaSettingsProviderInterface;
+use LiveUX\CaptchaBundle\Controller\AltchaChallengeController;
+use LiveUX\CaptchaBundle\DataCollector\CaptchaDataCollector;
+use LiveUX\CaptchaBundle\DependencyInjection\Compiler\LiveUXProfilerHubPass;
+use LiveUX\CaptchaBundle\DependencyInjection\Configuration;
+use LiveUX\CaptchaBundle\Enum\CaptchaProvider;
+use LiveUX\CaptchaBundle\EventSubscriber\LoginCaptchaSubscriber;
+use LiveUX\CaptchaBundle\Form\CaptchaType;
+use LiveUX\CaptchaBundle\Model\CaptchaSettings;
+use LiveUX\CaptchaBundle\Profiler\CaptchaProfilerRecorder;
+use LiveUX\CaptchaBundle\Provider\StaticCaptchaSettingsProvider;
+use LiveUX\CaptchaBundle\Service\AltchaService;
+use LiveUX\CaptchaBundle\Service\CaptchaVerifier;
+use LiveUX\CaptchaBundle\Service\TurnstileService;
+use LiveUX\CaptchaBundle\Twig\Components\CaptchaWidget;
+use Symfony\Component\AssetMapper\AssetMapperInterface;
+use Symfony\Component\Config\Definition\Configurator\DefinitionConfigurator;
+use Symfony\Component\Console\Command\Command;
+use Symfony\Component\DependencyInjection\Compiler\PassConfig;
+use Symfony\Component\DependencyInjection\ContainerBuilder;
+use Symfony\Component\DependencyInjection\Loader\Configurator\ContainerConfigurator;
+use Symfony\Component\Form\AbstractType;
+use Symfony\Component\HttpKernel\Bundle\AbstractBundle;
+use Symfony\Component\HttpKernel\DataCollector\DataCollector;
+use Symfony\Component\Security\Http\Event\CheckPassportEvent;
+
+use function Symfony\Component\DependencyInjection\Loader\Configurator\service;
+
+final class CaptchaBundle extends AbstractBundle
+{
+    public const string VERSION = '0.0.1';
+
+    protected string $extensionAlias = Configuration::ALIAS;
+
+    public function getPath(): string
+    {
+        return \dirname(__DIR__);
+    }
+
+    public function build(ContainerBuilder $container): void
+    {
+        parent::build($container);
+        $container->addCompilerPass(new LiveUXProfilerHubPass(), PassConfig::TYPE_BEFORE_OPTIMIZATION, 10);
+    }
+
+    public function configure(DefinitionConfigurator $definition): void
+    {
+        $configuration = new Configuration();
+        $rootNode = $configuration->getConfigTreeBuilder()->getRootNode();
+
+        foreach ($rootNode->getChildNodeDefinitions() as $childNode) {
+            $definition->rootNode()->append($childNode);
+        }
+    }
+
+    public function prependExtension(ContainerConfigurator $container, ContainerBuilder $builder): void
+    {
+        $this->prependAssetMapper($builder);
+        $this->prependTwig($builder);
+    }
+
+    /**
+     * @param array<string, mixed> $config
+     */
+    public function loadExtension(array $config, ContainerConfigurator $container, ContainerBuilder $builder): void
+    {
+        $container->import('../config/services.php');
+
+        $altchaCfg = is_array($config['altcha'] ?? null) ? $config['altcha'] : [];
+        $turnstileCfg = is_array($config['turnstile'] ?? null) ? $config['turnstile'] : [];
+
+        $providerValue = is_string($config['provider'] ?? null) ? $config['provider'] : CaptchaProvider::DISABLED->value;
+        $provider = CaptchaProvider::tryFrom($providerValue) ?? CaptchaProvider::DISABLED;
+        $altchaDifficulty = is_int($altchaCfg['difficulty'] ?? null) ? $altchaCfg['difficulty'] : 20000;
+        $altchaTtl = is_int($altchaCfg['ttl'] ?? null) ? $altchaCfg['ttl'] : 600;
+        $altchaHmacNamespace = is_string($altchaCfg['hmac_namespace'] ?? null) && trim($altchaCfg['hmac_namespace']) !== ''
+            ? trim($altchaCfg['hmac_namespace'])
+            : 'liveux_captcha_altcha_hmac_v1';
+        $altchaInlineChallenge = (bool) ($altchaCfg['inline_challenge'] ?? true);
+
+        $turnstileSiteKey = is_string($turnstileCfg['site_key'] ?? null) && trim($turnstileCfg['site_key']) !== ''
+            ? trim($turnstileCfg['site_key'])
+            : null;
+        $turnstileSecretKey = is_string($turnstileCfg['secret_key'] ?? null) && trim($turnstileCfg['secret_key']) !== ''
+            ? trim($turnstileCfg['secret_key'])
+            : null;
+        $turnstileTimeout = is_numeric($turnstileCfg['timeout'] ?? null) ? (float) $turnstileCfg['timeout'] : 5.0;
+
+        $cachePool = is_string($config['cache_pool'] ?? null) && trim($config['cache_pool']) !== ''
+            ? trim($config['cache_pool'])
+            : 'cache.app';
+        $rateLimiterId = is_string($config['rate_limiter'] ?? null) && trim($config['rate_limiter']) !== ''
+            ? trim($config['rate_limiter'])
+            : null;
+
+        $tokenField = is_string($config['token_field'] ?? null) && trim($config['token_field']) !== ''
+            ? trim($config['token_field'])
+            : '_captcha_token';
+        $honeypotField = is_string($config['honeypot_field'] ?? null) && trim($config['honeypot_field']) !== ''
+            ? trim($config['honeypot_field'])
+            : '_hp_website';
+
+        $enabledForms = [];
+        if (is_array($config['enabled_forms'] ?? null)) {
+            foreach ($config['enabled_forms'] as $formCode) {
+                if (is_string($formCode) && trim($formCode) !== '') {
+                    $enabledForms[] = trim($formCode);
+                }
+            }
+            $enabledForms = array_values(array_unique($enabledForms));
+        }
+
+        $honeypotEnabled = (bool) ($config['honeypot_enabled'] ?? true);
+
+        $services = $container->services();
+
+        $services->set('liveux_captcha.default_settings', CaptchaSettings::class)
+            ->args([
+                '$provider' => $provider,
+                '$turnstileSiteKey' => $turnstileSiteKey,
+                '$turnstileSecretKey' => $turnstileSecretKey,
+                '$altchaDifficulty' => $altchaDifficulty,
+                '$enabledForms' => $enabledForms,
+                '$honeypotEnabled' => $honeypotEnabled,
+            ]);
+
+        $services->get(StaticCaptchaSettingsProvider::class)
+            ->arg('$settings', service('liveux_captcha.default_settings'));
+
+        $customSettingsProvider = is_string($config['settings_provider'] ?? null) && trim($config['settings_provider']) !== ''
+            ? trim($config['settings_provider'])
+            : StaticCaptchaSettingsProvider::class;
+
+        $services->alias(CaptchaSettingsProviderInterface::class, $customSettingsProvider);
+
+        $builder->registerForAutoconfiguration(CaptchaSettingsProviderInterface::class)
+            ->addTag('kernel.reset', ['method' => 'clearCache']);
+
+        $services->get(AltchaService::class)
+            ->arg('$cachePool', service($cachePool))
+            ->arg('$ttl', $altchaTtl)
+            ->arg('$hmacNamespace', $altchaHmacNamespace);
+
+        $services->get(TurnstileService::class)
+            ->arg('$timeout', $turnstileTimeout);
+
+        $services->get(AltchaChallengeController::class)
+            ->arg('$rateLimiter', $rateLimiterId !== null ? service($rateLimiterId)->nullOnInvalid() : null);
+
+        $widgetCfg = is_array($config['widget'] ?? null) ? $config['widget'] : [];
+        $defaultMode = is_string($widgetCfg['mode'] ?? null) ? $widgetCfg['mode'] : 'checkbox';
+        $defaultSkin = is_string($widgetCfg['skin'] ?? null) ? $widgetCfg['skin'] : 'default';
+        $defaultTheme = is_string($widgetCfg['theme'] ?? null) ? $widgetCfg['theme'] : 'auto';
+        $defaultTurnstileSize = is_string($widgetCfg['turnstile_size'] ?? null) ? $widgetCfg['turnstile_size'] : 'normal';
+
+        $services->get(CaptchaWidget::class)
+            ->arg('$tokenField', $tokenField)
+            ->arg('$honeypotField', $honeypotField)
+            ->arg('$defaultMode', $defaultMode)
+            ->arg('$defaultSkin', $defaultSkin)
+            ->arg('$defaultTheme', $defaultTheme)
+            ->arg('$defaultTurnstileSize', $defaultTurnstileSize)
+            ->arg('$defaultInlineChallenge', $altchaInlineChallenge);
+
+        $loginRoutes = [];
+        if (is_array($config['login_routes'] ?? null)) {
+            foreach ($config['login_routes'] as $route => $formCode) {
+                if (is_string($route) && trim($route) !== '' && is_string($formCode) && trim($formCode) !== '') {
+                    $loginRoutes[trim($route)] = trim($formCode);
+                }
+            }
+        }
+
+        if ($loginRoutes !== [] && class_exists(CheckPassportEvent::class)) {
+            $services->set(LoginCaptchaSubscriber::class)
+                ->autowire()
+                ->autoconfigure()
+                ->args([
+                    '$routeFormMap' => $loginRoutes,
+                    '$tokenField' => $tokenField,
+                    '$honeypotField' => $honeypotField,
+                ]);
+        }
+
+        if (class_exists(AbstractType::class)) {
+            $services->set(CaptchaType::class)
+                ->autowire()
+                ->autoconfigure()
+                ->args([
+                    '$tokenField' => $tokenField,
+                    '$honeypotField' => $honeypotField,
+                ]);
+        }
+
+        if (class_exists(Command::class)) {
+            $services->set(DoctorCommand::class)
+                ->autowire()
+                ->autoconfigure()
+                ->args([
+                    '$urlGenerator' => service('router')->nullOnInvalid(),
+                    '$inlineChallenge' => $altchaInlineChallenge,
+                    '$defaultMode' => $defaultMode,
+                    '$defaultSkin' => $defaultSkin,
+                ]);
+        }
+
+        $this->registerOptionalProfilerCollector(
+            $container,
+            $builder,
+            $altchaInlineChallenge,
+            $defaultMode,
+            $defaultSkin,
+        );
+    }
+
+    private function isBundleActive(ContainerBuilder $builder, string $bundleName): bool
+    {
+        $bundles = $builder->hasParameter('kernel.bundles') ? $builder->getParameter('kernel.bundles') : [];
+
+        return is_array($bundles) && isset($bundles[$bundleName]);
+    }
+
+    private function registerOptionalProfilerCollector(
+        ContainerConfigurator $container,
+        ContainerBuilder $builder,
+        bool $inlineChallenge,
+        string $defaultMode,
+        string $defaultSkin,
+    ): void {
+        if (!class_exists(DataCollector::class) || !$this->isBundleActive($builder, 'WebProfilerBundle')) {
+            return;
+        }
+
+        $services = $container->services();
+
+        $services->set(CaptchaProfilerRecorder::class)
+            ->tag('kernel.reset', ['method' => 'reset']);
+
+        $services->get(CaptchaVerifier::class)
+            ->arg('$profilerRecorder', service(CaptchaProfilerRecorder::class));
+
+        $services->set(CaptchaDataCollector::class)
+            ->autowire()
+            ->args([
+                '$inlineChallenge' => $inlineChallenge,
+                '$defaultMode' => $defaultMode,
+                '$defaultSkin' => $defaultSkin,
+            ])
+            ->tag('data_collector', [
+                'id' => 'liveux_captcha',
+                'template' => '@LiveUXCaptcha/profiler/captcha.html.twig',
+                'priority' => 240,
+            ])
+            ->tag(LiveUXProfilerHubPass::PANEL_TAG, [
+                'id' => 'liveux_captcha',
+                'label' => 'Captcha',
+                'template' => '@LiveUXCaptcha/profiler/captcha.html.twig',
+                'priority' => 60,
+            ]);
+    }
+
+    private function prependAssetMapper(ContainerBuilder $builder): void
+    {
+        if (!interface_exists(AssetMapperInterface::class) || !$builder->hasExtension('framework')) {
+            return;
+        }
+
+        $assetsPath = $this->getPath() . '/assets';
+        if (!is_dir($assetsPath)) {
+            return;
+        }
+
+        $paths = [];
+        foreach (['controllers', 'styles'] as $subDir) {
+            $candidate = $assetsPath . '/' . $subDir;
+            if (is_dir($candidate)) {
+                $paths[$candidate] = '@liveux/captcha-bundle/' . $subDir;
+            }
+        }
+
+        if ($paths !== []) {
+            $builder->prependExtensionConfig('framework', [
+                'asset_mapper' => [
+                    'paths' => $paths,
+                ],
+            ]);
+        }
+    }
+
+    private function prependTwig(ContainerBuilder $builder): void
+    {
+        if (!$builder->hasExtension('twig')) {
+            return;
+        }
+
+        $templatesPath = $this->getPath() . '/templates';
+        if (!is_dir($templatesPath)) {
+            return;
+        }
+
+        $twigConfig = [
+            'paths' => [
+                $templatesPath => 'LiveUXCaptcha',
+            ],
+        ];
+
+        if (class_exists(AbstractType::class)) {
+            $twigConfig['form_themes'] = [
+                '@LiveUXCaptcha/form/captcha_widget.html.twig',
+            ];
+        }
+
+        $builder->prependExtensionConfig('twig', $twigConfig);
+    }
+}

@@ -1,0 +1,160 @@
+<?php
+
+declare(strict_types=1);
+
+namespace LiveUX\CaptchaBundle\Twig\Components;
+
+use LiveUX\CaptchaBundle\Contract\CaptchaSettingsProviderInterface;
+use LiveUX\CaptchaBundle\Enum\CaptchaProvider;
+use LiveUX\CaptchaBundle\Model\CaptchaSettings;
+use LiveUX\CaptchaBundle\Service\AltchaService;
+use Symfony\Component\Routing\Exception\RouteNotFoundException;
+use Symfony\Component\Routing\Generator\UrlGeneratorInterface;
+use Symfony\UX\TwigComponent\Attribute\AsTwigComponent;
+
+#[AsTwigComponent('LiveUX:CaptchaWidget', template: '@LiveUXCaptcha/components/captcha_widget.html.twig')]
+final class CaptchaWidget
+{
+    public string $form = '';
+
+    public ?string $liveModel = null;
+
+    public ?string $honeypotLiveModel = null;
+
+    /** @var 'checkbox'|'compact'|'auto'|'invisible'|null */
+    public ?string $mode = null;
+
+    /** @var 'default'|'shadcn'|'bootstrap'|'minimal'|'unstyled'|null */
+    public ?string $skin = null;
+
+    /** @var 'auto'|'light'|'dark'|null */
+    public ?string $theme = null;
+
+    /** @var 'normal'|'compact'|'flexible'|null */
+    public ?string $turnstileSize = null;
+
+    public ?bool $inlineChallenge = null;
+
+    public ?string $locale = null;
+
+    public string $class = '';
+
+    private ?string $cachedInlineChallengeJson = null;
+
+    private ?string $instanceSuffix = null;
+
+    public function __construct(
+        private readonly CaptchaSettingsProviderInterface $settingsProvider,
+        private readonly AltchaService $altchaService,
+        private readonly ?UrlGeneratorInterface $urlGenerator = null,
+        private readonly string $tokenField = '_captcha_token',
+        private readonly string $honeypotField = '_hp_website',
+        private readonly string $defaultMode = 'checkbox',
+        private readonly string $defaultSkin = 'default',
+        private readonly string $defaultTheme = 'auto',
+        private readonly string $defaultTurnstileSize = 'normal',
+        private readonly bool $defaultInlineChallenge = true,
+    ) {
+    }
+
+    public function getSettings(): CaptchaSettings
+    {
+        return $this->settingsProvider->getSettings();
+    }
+
+    public function isCaptchaEnabled(): bool
+    {
+        return $this->form !== '' && $this->settingsProvider->getSettings()->isFormEnabled($this->form);
+    }
+
+    public function getProvider(): CaptchaProvider
+    {
+        return $this->settingsProvider->getSettings()->effectiveProvider();
+    }
+
+    public function isHoneypotEnabled(): bool
+    {
+        return $this->settingsProvider->getSettings()->honeypotEnabled;
+    }
+
+    public function getTokenField(): string
+    {
+        return $this->tokenField;
+    }
+
+    public function getHoneypotField(): string
+    {
+        return $this->honeypotField;
+    }
+
+    public function getResolvedMode(): string
+    {
+        $candidate = $this->mode ?? $this->defaultMode;
+
+        return in_array($candidate, ['checkbox', 'compact', 'auto', 'invisible'], true) ? $candidate : 'checkbox';
+    }
+
+    public function getResolvedSkin(): string
+    {
+        $candidate = $this->skin ?? $this->defaultSkin;
+
+        return in_array($candidate, ['default', 'shadcn', 'bootstrap', 'minimal', 'unstyled'], true) ? $candidate : 'default';
+    }
+
+    public function getResolvedTheme(): string
+    {
+        $candidate = $this->theme ?? $this->defaultTheme;
+
+        return in_array($candidate, ['auto', 'light', 'dark'], true) ? $candidate : 'auto';
+    }
+
+    public function getResolvedTurnstileSize(): string
+    {
+        $candidate = $this->turnstileSize ?? $this->defaultTurnstileSize;
+
+        return in_array($candidate, ['normal', 'compact', 'flexible'], true) ? $candidate : 'normal';
+    }
+
+    public function isInlineChallengeEnabled(): bool
+    {
+        return $this->inlineChallenge ?? $this->defaultInlineChallenge;
+    }
+
+    public function getInlineChallengeJson(): ?string
+    {
+        if (!$this->isCaptchaEnabled() || $this->getProvider() !== CaptchaProvider::ALTCHA || !$this->isInlineChallengeEnabled()) {
+            return null;
+        }
+
+        if ($this->cachedInlineChallengeJson === null) {
+            $challenge = $this->altchaService->createChallenge($this->getSettings()->altchaDifficulty);
+            $this->cachedInlineChallengeJson = json_encode($challenge, \JSON_THROW_ON_ERROR);
+        }
+
+        return $this->cachedInlineChallengeJson;
+    }
+
+    public function getHoneypotInputId(): string
+    {
+        if ($this->instanceSuffix === null) {
+            $this->instanceSuffix = bin2hex(random_bytes(4));
+        }
+
+        $safeForm = preg_replace('/[^a-zA-Z0-9_-]/', '_', $this->form) ?: 'form';
+
+        return sprintf('liveux_hp_%s_%s', $safeForm, $this->instanceSuffix);
+    }
+
+    public function getChallengeUrl(): ?string
+    {
+        if ($this->urlGenerator === null) {
+            return null;
+        }
+
+        try {
+            return $this->urlGenerator->generate('liveux_captcha_altcha_challenge');
+        } catch (RouteNotFoundException) {
+            return null;
+        }
+    }
+}

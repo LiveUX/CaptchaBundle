@@ -1,0 +1,12 @@
+{% block liveux_captcha_widget %}
+    <twig:LiveUX:CaptchaWidget
+        :form="captcha_form_code"
+        :mode="captcha_mode"
+        :skin="captcha_skin"
+        :theme="captcha_theme"
+        :turnstileSize="captcha_turnstile_size"
+        :inlineChallenge="captcha_inline_challenge"
+        :locale="captcha_locale"
+        :class="captcha_widget_class"
+    />
+{% endblock %}

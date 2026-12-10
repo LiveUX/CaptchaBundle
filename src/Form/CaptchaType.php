@@ -1,0 +1,109 @@
+<?php
+
+declare(strict_types=1);
+
+namespace LiveUX\CaptchaBundle\Form;
+
+use LiveUX\CaptchaBundle\Service\CaptchaVerifier;
+use Symfony\Component\Form\AbstractType;
+use Symfony\Component\Form\FormBuilderInterface;
+use Symfony\Component\Form\FormError;
+use Symfony\Component\Form\FormEvent;
+use Symfony\Component\Form\FormEvents;
+use Symfony\Component\Form\FormInterface;
+use Symfony\Component\Form\FormView;
+use Symfony\Component\HttpFoundation\RequestStack;
+use Symfony\Component\OptionsResolver\OptionsResolver;
+
+/**
+ * Drop-in Symfony FormType for Hybrid CAPTCHA + Honeypot verification.
+ *
+ * Example:
+ *     $builder->add('captcha', CaptchaType::class, ['form_code' => 'contact']);
+ */
+final class CaptchaType extends AbstractType
+{
+    public function __construct(
+        private readonly CaptchaVerifier $captchaVerifier,
+        private readonly RequestStack $requestStack,
+        private readonly string $tokenField = '_captcha_token',
+        private readonly string $honeypotField = '_hp_website',
+    ) {
+    }
+
+    public function buildForm(FormBuilderInterface $builder, array $options): void
+    {
+        $formCode = is_string($options['form_code'] ?? null) ? $options['form_code'] : 'default';
+
+        $builder->addEventListener(FormEvents::POST_SUBMIT, function (FormEvent $event) use ($formCode): void {
+            $form = $event->getForm();
+            if (!$form->isSubmitted()) {
+                return;
+            }
+
+            $request = $this->requestStack->getCurrentRequest();
+            $submittedToken = $event->getData();
+            $token = is_string($submittedToken) && trim($submittedToken) !== ''
+                ? $submittedToken
+                : (string) ($request?->request->get($this->tokenField)
+                    ?? $request?->request->get('cf-turnstile-response')
+                    ?? '');
+            $honeypot = (string) ($request?->request->get($this->honeypotField, '') ?? '');
+
+            $error = $this->captchaVerifier->verify(
+                token: $token,
+                formCode: $formCode,
+                clientIp: $request?->getClientIp(),
+                honeypotValue: $honeypot,
+            );
+
+            if ($error !== null) {
+                $form->addError(new FormError($error));
+            }
+        });
+    }
+
+    public function buildView(FormView $view, FormInterface $form, array $options): void
+    {
+        $view->vars['captcha_form_code'] = $options['form_code'];
+        $view->vars['captcha_mode'] = $options['mode'];
+        $view->vars['captcha_skin'] = $options['skin'];
+        $view->vars['captcha_theme'] = $options['theme'];
+        $view->vars['captcha_turnstile_size'] = $options['turnstile_size'];
+        $view->vars['captcha_inline_challenge'] = $options['inline_challenge'];
+        $view->vars['captcha_locale'] = $options['locale'];
+        $view->vars['captcha_widget_class'] = $options['widget_class'];
+    }
+
+    public function configureOptions(OptionsResolver $resolver): void
+    {
+        $resolver->setDefaults([
+            'form_code' => 'default',
+            'mode' => null,
+            'skin' => null,
+            'theme' => null,
+            'turnstile_size' => null,
+            'inline_challenge' => null,
+            'locale' => null,
+            'widget_class' => '',
+            'mapped' => false,
+            'label' => false,
+            'required' => false,
+            'compound' => false,
+        ]);
+
+        $resolver->setAllowedTypes('form_code', 'string');
+        $resolver->setAllowedTypes('mode', ['null', 'string']);
+        $resolver->setAllowedTypes('skin', ['null', 'string']);
+        $resolver->setAllowedTypes('theme', ['null', 'string']);
+        $resolver->setAllowedTypes('turnstile_size', ['null', 'string']);
+        $resolver->setAllowedTypes('inline_challenge', ['null', 'bool']);
+        $resolver->setAllowedTypes('locale', ['null', 'string']);
+        $resolver->setAllowedTypes('widget_class', 'string');
+    }
+
+    public function getBlockPrefix(): string
+    {
+        return 'liveux_captcha';
+    }
+}

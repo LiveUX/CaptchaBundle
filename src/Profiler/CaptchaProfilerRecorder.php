@@ -1,0 +1,54 @@
+<?php
+
+declare(strict_types=1);
+
+namespace LiveUX\CaptchaBundle\Profiler;
+
+final class CaptchaProfilerRecorder
+{
+    /**
+     * @var list<array{
+     *     formCode: string,
+     *     provider: string,
+     *     passed: bool,
+     *     reason: string,
+     *     durationMs: float,
+     * }>
+     */
+    private array $verifications = [];
+
+    public function recordVerification(
+        string $formCode,
+        string $provider,
+        bool $passed,
+        string $reason,
+        float $durationMs,
+    ): void {
+        $this->verifications[] = [
+            'formCode' => $formCode,
+            'provider' => $provider,
+            'passed' => $passed,
+            'reason' => $reason,
+            'durationMs' => round($durationMs, 3),
+        ];
+    }
+
+    /**
+     * @return list<array{
+     *     formCode: string,
+     *     provider: string,
+     *     passed: bool,
+     *     reason: string,
+     *     durationMs: float,
+     * }>
+     */
+    public function getVerifications(): array
+    {
+        return $this->verifications;
+    }
+
+    public function reset(): void
+    {
+        $this->verifications = [];
+    }
+}

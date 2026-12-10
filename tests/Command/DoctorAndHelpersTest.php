@@ -1,0 +1,97 @@
+<?php
+
+declare(strict_types=1);
+
+namespace LiveUX\CaptchaBundle\Tests\Command;
+
+use LiveUX\CaptchaBundle\Command\DoctorCommand;
+use LiveUX\CaptchaBundle\Enum\CaptchaProvider;
+use LiveUX\CaptchaBundle\Model\CaptchaSettings;
+use LiveUX\CaptchaBundle\Provider\StaticCaptchaSettingsProvider;
+use LiveUX\CaptchaBundle\Service\AltchaService;
+use LiveUX\CaptchaBundle\Twig\CaptchaExtension;
+use PHPUnit\Framework\TestCase;
+use Symfony\Component\Cache\Adapter\ArrayAdapter;
+use Symfony\Component\Clock\MockClock;
+use Symfony\Component\Console\Command\Command;
+use Symfony\Component\Console\Tester\CommandTester;
+
+final class DoctorAndHelpersTest extends TestCase
+{
+    public function testDoctorCommandPassesAltchaSelfTest(): void
+    {
+        $settings = new CaptchaSettings(
+            provider: CaptchaProvider::ALTCHA,
+            altchaDifficulty: 5000,
+            enabledForms: ['login'],
+            honeypotEnabled: true,
+        );
+        $command = new DoctorCommand(
+            new StaticCaptchaSettingsProvider($settings),
+            new AltchaService('doctor-secret', new ArrayAdapter(), 600),
+            urlGenerator: null,
+            inlineChallenge: true,
+        );
+
+        $tester = new CommandTester($command);
+        $exitCode = $tester->execute([]);
+
+        self::assertSame(Command::SUCCESS, $exitCode);
+        self::assertStringContainsString('ALTCHA create + verify + replay protection passed', $tester->getDisplay());
+    }
+
+    public function testDoctorCommandFailsWhenInlineDisabledAndRouteMissing(): void
+    {
+        $settings = new CaptchaSettings(provider: CaptchaProvider::ALTCHA, enabledForms: ['login']);
+        $command = new DoctorCommand(
+            new StaticCaptchaSettingsProvider($settings),
+            new AltchaService('doctor-secret', new ArrayAdapter(), 600),
+            urlGenerator: null,
+            inlineChallenge: false,
+        );
+
+        $tester = new CommandTester($command);
+        $exitCode = $tester->execute(['--skip-self-test' => true]);
+
+        self::assertSame(Command::FAILURE, $exitCode);
+        self::assertStringContainsString('route is not mounted', $tester->getDisplay());
+    }
+
+    public function testTwigExtensionExposesHelperFunctions(): void
+    {
+        $settings = new CaptchaSettings(
+            provider: CaptchaProvider::ALTCHA,
+            enabledForms: ['login'],
+        );
+        $extension = new CaptchaExtension(new StaticCaptchaSettingsProvider($settings));
+
+        self::assertTrue($extension->isCaptchaEnabled('login'));
+        self::assertFalse($extension->isCaptchaEnabled('contact'));
+        self::assertSame('altcha', $extension->getEffectiveProvider());
+    }
+
+    public function testAltchaChallengeExpiresDeterministicallyWithClock(): void
+    {
+        $clock = new MockClock('2026-12-10 12:00:00');
+        $altcha = new AltchaService('clock-secret', new ArrayAdapter(), 60, clock: $clock);
+
+        $challenge = $altcha->createChallenge(5000);
+        $payload = null;
+        for ($n = 0; $n <= $challenge['maxnumber']; ++$n) {
+            if (hash('sha256', $challenge['salt'] . $n) === $challenge['challenge']) {
+                $payload = base64_encode(json_encode([
+                    'algorithm' => $challenge['algorithm'],
+                    'challenge' => $challenge['challenge'],
+                    'number' => $n,
+                    'salt' => $challenge['salt'],
+                    'signature' => $challenge['signature'],
+                ], \JSON_THROW_ON_ERROR));
+                break;
+            }
+        }
+        self::assertNotNull($payload);
+
+        $clock->sleep(65);
+        self::assertFalse($altcha->verify($payload), 'Expired ALTCHA payload must be rejected.');
+    }
+}

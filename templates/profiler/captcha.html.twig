@@ -1,0 +1,149 @@
+{% extends '@WebProfiler/Profiler/layout.html.twig' %}
+
+{% block toolbar %}
+    {% set liveux_hub_active = (profile is defined and profile and profile.hasCollector('liveux')) or (templates is defined and templates.liveux is defined) %}
+    {% if not liveux_hub_active %}
+        {% set status_color = collector.failedCount > 0 ? 'red' : (collector.lockoutFallback ? 'yellow' : (collector.passedCount > 0 ? 'green' : '')) %}
+
+        {% set icon %}
+            <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/><path d="m9 12 2 2 4-4"/></svg>
+            <span class="sf-toolbar-value">{{ collector.effectiveProvider|upper }}</span>
+            <span class="sf-toolbar-label">captcha</span>
+        {% endset %}
+
+        {% set text %}
+            <div class="sf-toolbar-info-piece">
+                <b>Effective Provider</b>
+                <span class="sf-toolbar-status">{{ collector.effectiveProvider }}</span>
+            </div>
+            <div class="sf-toolbar-info-piece">
+                <b>Honeypot</b>
+                <span>{{ collector.honeypotEnabled ? 'enabled' : 'disabled' }}</span>
+            </div>
+            <div class="sf-toolbar-info-piece">
+                <b>Verifications</b>
+                <span>{{ collector.passedCount }} pass / {{ collector.failedCount }} fail</span>
+            </div>
+        {% endset %}
+
+        {{ include('@WebProfiler/Profiler/toolbar_item.html.twig', { link: profiler_url, status: status_color }) }}
+    {% endif %}
+{% endblock %}
+
+{% block menu %}
+    {% set liveux_hub_active = (profile is defined and profile and profile.hasCollector('liveux')) or (templates is defined and templates.liveux is defined) %}
+    {% if not liveux_hub_active %}
+        <span class="label {{ collector.failedCount > 0 ? 'label-status-error' : (collector.lockoutFallback ? 'label-status-warning' : '') }}">
+            <span class="icon">
+                <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/><path d="m9 12 2 2 4-4"/></svg>
+            </span>
+            <strong>LiveUX Captcha</strong>
+            {% if collector.verificationCount > 0 %}
+                <span class="count"><span>{{ collector.verificationCount }}</span></span>
+            {% endif %}
+        </span>
+    {% endif %}
+{% endblock %}
+
+{% block panel %}
+    <h2>LiveUX CaptchaBundle</h2>
+
+    {% if collector.lockoutFallback %}
+        <div class="card-block" style="border-left: 4px solid #f59e0b; padding: 10px 14px; margin-bottom: 16px; background: rgba(245, 158, 11, 0.08);">
+            <strong>Lockout Protection Active:</strong> Provider is set to <code>turnstile</code>, but Turnstile Site Key or Secret Key is missing. Effective provider has automatically fallen back to <code>disabled</code>.
+        </div>
+    {% endif %}
+
+    <div class="metrics">
+        <div class="metric">
+            <span class="value">{{ collector.effectiveProvider|upper }}</span>
+            <span class="label">Effective Provider{% if collector.configuredProvider != collector.effectiveProvider %} (configured: {{ collector.configuredProvider }}){% endif %}</span>
+        </div>
+        <div class="metric">
+            <span class="value">{{ collector.honeypotEnabled ? 'ON' : 'OFF' }}</span>
+            <span class="label">Honeypot Trap</span>
+        </div>
+        <div class="metric">
+            <span class="value">{{ collector.passedCount }} / {{ collector.failedCount }}</span>
+            <span class="label">Pass / Fail</span>
+        </div>
+        <div class="metric">
+            <span class="value">{{ collector.totalDurationMs|number_format(2) }} <span class="unit">ms</span></span>
+            <span class="label">Verification Time</span>
+        </div>
+    </div>
+
+    <h3>Configuration Snapshot</h3>
+    <table>
+        <tbody>
+            <tr>
+                <th>Configured Provider</th>
+                <td><code>{{ collector.configuredProvider }}</code></td>
+            </tr>
+            <tr>
+                <th>Effective Provider</th>
+                <td><code>{{ collector.effectiveProvider }}</code></td>
+            </tr>
+            <tr>
+                <th>ALTCHA Inline Challenge</th>
+                <td>{{ collector.inlineChallenge ? 'Enabled (0 extra HTTP requests)' : 'Disabled (endpoint mode)' }}</td>
+            </tr>
+            <tr>
+                <th>ALTCHA Difficulty</th>
+                <td><code>{{ collector.altchaDifficulty }}</code></td>
+            </tr>
+            <tr>
+                <th>Default Widget Mode / Skin</th>
+                <td><code>{{ collector.defaultMode }}</code> / <code>{{ collector.defaultSkin }}</code></td>
+            </tr>
+            <tr>
+                <th>Protected Forms ({{ collector.enabledForms|length }})</th>
+                <td>
+                    {% if collector.enabledForms is empty %}
+                        <span class="text-muted">None</span>
+                    {% else %}
+                        {% for formCode in collector.enabledForms %}
+                            <code style="margin-right: 6px;">{{ formCode }}</code>
+                        {% endfor %}
+                    {% endif %}
+                </td>
+            </tr>
+        </tbody>
+    </table>
+
+    <h3>Verifications During This Request</h3>
+    {% if collector.verifications is empty %}
+        <div class="empty">
+            <p>No CAPTCHA verifications were executed during this request.</p>
+        </div>
+    {% else %}
+        <table>
+            <thead>
+                <tr>
+                    <th>Form Code</th>
+                    <th>Provider</th>
+                    <th>Result</th>
+                    <th>Reason</th>
+                    <th>Duration</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for entry in collector.verifications %}
+                    <tr>
+                        <td><code>{{ entry.formCode }}</code></td>
+                        <td><code>{{ entry.provider }}</code></td>
+                        <td>
+                            {% if entry.passed %}
+                                <span class="badge status-success">PASS</span>
+                            {% else %}
+                                <span class="badge status-error">FAIL</span>
+                            {% endif %}
+                        </td>
+                        <td><code>{{ entry.reason }}</code></td>
+                        <td>{{ entry.durationMs|number_format(2) }} ms</td>
+                    </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    {% endif %}
+{% endblock %}

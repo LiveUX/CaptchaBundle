@@ -1,0 +1,229 @@
+<?php
+
+declare(strict_types=1);
+
+namespace LiveUX\CaptchaBundle\DataCollector;
+
+use LiveUX\CaptchaBundle\CaptchaBundle;
+use LiveUX\CaptchaBundle\Contract\CaptchaSettingsProviderInterface;
+use LiveUX\CaptchaBundle\Enum\CaptchaProvider;
+use LiveUX\CaptchaBundle\Profiler\CaptchaProfilerRecorder;
+use Symfony\Component\HttpFoundation\Request;
+use Symfony\Component\HttpFoundation\Response;
+use Symfony\Component\HttpKernel\DataCollector\DataCollector;
+
+final class CaptchaDataCollector extends DataCollector
+{
+    public function __construct(
+        private readonly CaptchaSettingsProviderInterface $settingsProvider,
+        private readonly CaptchaProfilerRecorder $recorder,
+        private readonly bool $inlineChallenge = true,
+        private readonly string $defaultMode = 'checkbox',
+        private readonly string $defaultSkin = 'default',
+    ) {
+        $this->data = $this->emptyData();
+    }
+
+    public function collect(Request $request, Response $response, ?\Throwable $exception = null): void
+    {
+        $settings = $this->settingsProvider->getSettings();
+        $effective = $settings->effectiveProvider();
+        $verifications = $this->recorder->getVerifications();
+
+        $passedCount = 0;
+        $failedCount = 0;
+        $totalDurationMs = 0.0;
+        foreach ($verifications as $entry) {
+            if ($entry['passed']) {
+                ++$passedCount;
+            } else {
+                ++$failedCount;
+            }
+            $totalDurationMs += $entry['durationMs'];
+        }
+
+        $this->data = [
+            'configured_provider' => $settings->provider->value,
+            'effective_provider' => $effective->value,
+            'lockout_fallback' => $settings->provider === CaptchaProvider::TURNSTILE && !$settings->hasTurnstileKeys(),
+            'honeypot_enabled' => $settings->honeypotEnabled,
+            'altcha_difficulty' => $settings->altchaDifficulty,
+            'inline_challenge' => $this->inlineChallenge,
+            'default_mode' => $this->defaultMode,
+            'default_skin' => $this->defaultSkin,
+            'enabled_forms' => $settings->enabledForms,
+            'verifications' => $verifications,
+            'passed_count' => $passedCount,
+            'failed_count' => $failedCount,
+            'total_duration_ms' => round($totalDurationMs, 3),
+        ];
+    }
+
+    public function getName(): string
+    {
+        return 'liveux_captcha';
+    }
+
+    public function reset(): void
+    {
+        $this->recorder->reset();
+        $this->data = $this->emptyData();
+    }
+
+    public function getConfiguredProvider(): string
+    {
+        return is_string($this->data['configured_provider'] ?? null) ? $this->data['configured_provider'] : 'disabled';
+    }
+
+    public function getEffectiveProvider(): string
+    {
+        return is_string($this->data['effective_provider'] ?? null) ? $this->data['effective_provider'] : 'disabled';
+    }
+
+    public function isLockoutFallback(): bool
+    {
+        return (bool) ($this->data['lockout_fallback'] ?? false);
+    }
+
+    public function isHoneypotEnabled(): bool
+    {
+        return (bool) ($this->data['honeypot_enabled'] ?? true);
+    }
+
+    public function getAltchaDifficulty(): int
+    {
+        return is_int($this->data['altcha_difficulty'] ?? null) ? $this->data['altcha_difficulty'] : 20000;
+    }
+
+    public function isInlineChallenge(): bool
+    {
+        return (bool) ($this->data['inline_challenge'] ?? true);
+    }
+
+    public function getDefaultMode(): string
+    {
+        return is_string($this->data['default_mode'] ?? null) ? $this->data['default_mode'] : 'checkbox';
+    }
+
+    public function getDefaultSkin(): string
+    {
+        return is_string($this->data['default_skin'] ?? null) ? $this->data['default_skin'] : 'default';
+    }
+
+    /**
+     * @return list<string>
+     */
+    public function getEnabledForms(): array
+    {
+        /** @var list<string> $forms */
+        $forms = is_array($this->data['enabled_forms'] ?? null) ? array_values($this->data['enabled_forms']) : [];
+
+        return $forms;
+    }
+
+    /**
+     * @return list<array{formCode: string, provider: string, passed: bool, reason: string, durationMs: float}>
+     */
+    public function getVerifications(): array
+    {
+        /** @var list<array{formCode: string, provider: string, passed: bool, reason: string, durationMs: float}> $list */
+        $list = is_array($this->data['verifications'] ?? null) ? array_values($this->data['verifications']) : [];
+
+        return $list;
+    }
+
+    public function getVerificationCount(): int
+    {
+        return count($this->getVerifications());
+    }
+
+    public function getPassedCount(): int
+    {
+        return is_int($this->data['passed_count'] ?? null) ? $this->data['passed_count'] : 0;
+    }
+
+    public function getFailedCount(): int
+    {
+        return is_int($this->data['failed_count'] ?? null) ? $this->data['failed_count'] : 0;
+    }
+
+    public function getTotalDurationMs(): float
+    {
+        return is_float($this->data['total_duration_ms'] ?? null) || is_int($this->data['total_duration_ms'] ?? null)
+            ? (float) $this->data['total_duration_ms']
+            : 0.0;
+    }
+
+    /**
+     * @return array{
+     *     label: string,
+     *     shortLabel: string,
+     *     version: string,
+     *     count: int,
+     *     badge: ?string,
+     *     status: string,
+     *     metrics: list<array{label: string, value: string, status?: string}>,
+     * }
+     */
+    public function getLiveuxProfilerSummary(): array
+    {
+        $failed = $this->getFailedCount();
+        $passed = $this->getPassedCount();
+        $total = $this->getVerificationCount();
+        $effective = $this->getEffectiveProvider();
+        $fallback = $this->isLockoutFallback();
+
+        $status = 'normal';
+        if ($failed > 0) {
+            $status = 'error';
+        } elseif ($fallback) {
+            $status = 'warning';
+        } elseif ($passed > 0) {
+            $status = 'success';
+        }
+
+        $badge = strtoupper($effective);
+        if ($failed > 0) {
+            $badge = sprintf('%d failed', $failed);
+        } elseif ($total > 0) {
+            $badge = sprintf('%d ok', $passed);
+        }
+
+        return [
+            'label' => 'Captcha',
+            'shortLabel' => 'Captcha',
+            'version' => CaptchaBundle::VERSION,
+            'count' => $total,
+            'badge' => $badge,
+            'status' => $status,
+            'metrics' => [
+                ['label' => 'Effective Provider', 'value' => $effective . ($fallback ? ' (fallback)' : ''), 'status' => $fallback ? 'yellow' : ''],
+                ['label' => 'Honeypot', 'value' => $this->isHoneypotEnabled() ? 'enabled' : 'disabled'],
+                ['label' => 'Protected Forms', 'value' => (string) count($this->getEnabledForms())],
+                ['label' => 'Verifications', 'value' => sprintf('%d pass / %d fail', $passed, $failed)],
+            ],
+        ];
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function emptyData(): array
+    {
+        return [
+            'configured_provider' => 'disabled',
+            'effective_provider' => 'disabled',
+            'lockout_fallback' => false,
+            'honeypot_enabled' => true,
+            'altcha_difficulty' => 20000,
+            'inline_challenge' => $this->inlineChallenge,
+            'default_mode' => $this->defaultMode,
+            'default_skin' => $this->defaultSkin,
+            'enabled_forms' => [],
+            'verifications' => [],
+            'passed_count' => 0,
+            'failed_count' => 0,
+            'total_duration_ms' => 0.0,
+        ];
+    }
+}

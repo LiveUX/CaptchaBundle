@@ -1,0 +1,115 @@
+{% trans_default_domain 'LiveUXCaptchaBundle' %}
+{% set settings = this.settings %}
+{% set active = this.captchaEnabled %}
+{% set provider = this.provider %}
+{% set widgetMode = this.resolvedMode %}
+{% set widgetSkin = this.resolvedSkin %}
+{% set widgetTheme = this.resolvedTheme %}
+{% set widgetTurnstileSize = this.resolvedTurnstileSize %}
+{% set widgetLocale = this.locale ?? app.request.locale|default('en') %}
+
+{% if this.honeypotEnabled %}
+    {% set hpInputId = this.honeypotInputId %}
+    <div aria-hidden="true" style="position:absolute;left:-10000px;top:auto;width:1px;height:1px;overflow:hidden;">
+        <label for="{{ hpInputId }}">{{ 'widget.honeypot.label'|trans }}</label>
+        <input
+            id="{{ hpInputId }}"
+            type="text"
+            name="{{ this.honeypotField }}"
+            value=""
+            tabindex="-1"
+            autocomplete="off"
+            {% if this.honeypotLiveModel %}data-model="norender|{{ this.honeypotLiveModel }}"{% endif %}
+        />
+    </div>
+{% endif %}
+
+{% if active %}
+    {% set rootClasses = widgetSkin == 'unstyled'
+        ? this.class
+        : ('liveux-captcha liveux-captcha--skin-' ~ widgetSkin ~ ' liveux-captcha--mode-' ~ widgetMode ~ (this.class ? ' ' ~ this.class : ''))
+    %}
+    <div
+        data-controller="liveux--captcha"
+        data-liveux-theme="{{ widgetTheme }}"
+        data-liveux--captcha-provider-value="{{ provider.value }}"
+        data-liveux--captcha-form-value="{{ this.form }}"
+        data-liveux--captcha-mode-value="{{ widgetMode }}"
+        data-liveux--captcha-theme-value="{{ widgetTheme }}"
+        data-liveux--captcha-turnstile-size-value="{{ widgetTurnstileSize }}"
+        data-liveux--captcha-locale-value="{{ widgetLocale }}"
+        data-liveux--captcha-label-idle-value="{{ 'widget.altcha.label_idle'|trans }}"
+        data-liveux--captcha-status-idle-value="{{ 'widget.altcha.status_idle'|trans }}"
+        data-liveux--captcha-label-loading-value="{{ 'widget.altcha.label_loading'|trans }}"
+        data-liveux--captcha-status-loading-value="{{ 'widget.altcha.status_loading'|trans }}"
+        data-liveux--captcha-label-verified-value="{{ 'widget.altcha.label_verified'|trans }}"
+        data-liveux--captcha-status-verified-value="{{ 'widget.altcha.status_verified'|trans }}"
+        data-liveux--captcha-label-error-value="{{ 'widget.altcha.label_error'|trans }}"
+        data-liveux--captcha-status-error-value="{{ 'widget.altcha.status_error'|trans }}"
+        data-liveux--captcha-error-missing-value="{{ 'error.token_missing'|trans }}"
+        data-liveux--captcha-turnstile-error-value="{{ 'widget.turnstile.load_error'|trans }}"
+        {% if provider.value == 'turnstile' %}
+            data-liveux--captcha-site-key-value="{{ settings.turnstileSiteKey }}"
+        {% elseif provider.value == 'altcha' %}
+            {% set inlineChallenge = this.inlineChallengeJson %}
+            {% set challengeUrl = this.challengeUrl %}
+            {% if inlineChallenge %}
+                data-liveux--captcha-challenge-value="{{ inlineChallenge }}"
+            {% endif %}
+            {% if challengeUrl %}
+                data-liveux--captcha-challenge-url-value="{{ challengeUrl }}"
+            {% endif %}
+        {% endif %}
+        class="{{ rootClasses|trim }}"
+    >
+        <input
+            type="hidden"
+            name="{{ this.tokenField }}"
+            value=""
+            data-liveux--captcha-target="tokenInput"
+            {% if this.liveModel %}data-model="norender|{{ this.liveModel }}"{% endif %}
+        />
+
+        <div data-live-ignore>
+            {% if provider.value == 'turnstile' %}
+                <div data-liveux--captcha-target="turnstileBox" class="liveux-captcha__turnstile">
+                    <span class="liveux-captcha__turnstile-loading">{{ 'widget.turnstile.loading'|trans }}</span>
+                </div>
+            {% elseif provider.value == 'altcha' %}
+                <button
+                    type="button"
+                    data-liveux--captcha-target="altchaButton"
+                    data-action="click->liveux--captcha#solveAltcha"
+                    class="liveux-captcha__altcha"
+                >
+                    <span class="liveux-captcha__altcha-main">
+                        <span
+                            data-liveux--captcha-target="altchaIconIdle"
+                            class="liveux-captcha__icon liveux-captcha__icon--idle"
+                        ></span>
+                        <span
+                            data-liveux--captcha-target="altchaIconSpin"
+                            class="liveux-captcha__icon liveux-captcha__icon--spin liveux-captcha__hidden"
+                        >
+                            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-6.219-8.56"/></svg>
+                        </span>
+                        <span
+                            data-liveux--captcha-target="altchaIconOk"
+                            class="liveux-captcha__icon liveux-captcha__icon--ok liveux-captcha__hidden"
+                        >
+                            <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>
+                        </span>
+                        <span class="liveux-captcha__text">
+                            <span data-liveux--captcha-target="altchaLabel" class="liveux-captcha__label">{{ 'widget.altcha.label_idle'|trans }}</span>
+                            <span data-liveux--captcha-target="altchaStatus" class="liveux-captcha__status">{{ 'widget.altcha.status_idle'|trans }}</span>
+                        </span>
+                    </span>
+                    <span class="liveux-captcha__badge">
+                        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/><path d="m9 12 2 2 4-4"/></svg>
+                        <span>ALTCHA</span>
+                    </span>
+                </button>
+            {% endif %}
+        </div>
+    </div>
+{% endif %}

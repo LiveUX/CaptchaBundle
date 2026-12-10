@@ -1,0 +1,16 @@
+# Contributing to LiveUX CaptchaBundle
+
+Contributions are welcome. Before opening a pull request, please run the QA suite locally:
+
+```bash
+composer qa
+```
+
+This checks `composer.json` validity, PHP-CS-Fixer formatting, PHPStan level 8 static analysis, and PHPUnit tests.
+
+## Guidelines
+
+- Target PHP 8.3+ and Symfony 6.4, 7.x, and 8.x.
+- Keep `assets/styles/captcha.css` framework-agnostic (no hard dependency on Tailwind or Bootstrap).
+- Add unit tests for every bug fix or new feature.
+- Update both `README.md` (English) and `docs/tr/README.md` (Turkish) when adding configuration options or public APIs.

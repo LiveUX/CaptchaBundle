@@ -1,0 +1,131 @@
+{% extends '@WebProfiler/Profiler/layout.html.twig' %}
+
+{% block liveux_hub_svg %}<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83Z"/><path d="m22 17.65-9.17 4.16a2 2 0 0 1-1.66 0L2 17.65"/><path d="m22 12.65-9.17 4.16a2 2 0 0 1-1.66 0L2 12.65"/></svg>{% endblock %}
+
+{% block toolbar %}
+    {% set active_panels = [] %}
+    {% set has_error = false %}
+    {% set has_warning = false %}
+    {% set has_success = false %}
+
+    {% if profile is defined and profile %}
+        {% for panel_meta in collector.panels %}
+            {% if profile.hasCollector(panel_meta.id) %}
+                {% set sub_collector = profile.getCollector(panel_meta.id) %}
+                {% set summary = collector.summarize(sub_collector, panel_meta.label) %}
+                {% if summary.status == 'error' %}{% set has_error = true %}{% endif %}
+                {% if summary.status == 'warning' %}{% set has_warning = true %}{% endif %}
+                {% if summary.status == 'success' %}{% set has_success = true %}{% endif %}
+                {% set active_panels = active_panels|merge([{ panel: panel_meta, collector: sub_collector, summary: summary }]) %}
+            {% endif %}
+        {% endfor %}
+    {% endif %}
+
+    {% set status_color = has_error ? 'red' : (has_warning ? 'yellow' : (has_success ? 'green' : '')) %}
+
+    {% set icon %}
+        {{ block('liveux_hub_svg') }}
+        <span class="sf-toolbar-value">{{ active_panels|length }}</span>
+        <span class="sf-toolbar-label">LiveUX</span>
+    {% endset %}
+
+    {% set text %}
+        <div class="sf-toolbar-info-piece">
+            <b>LiveUX Ecosystem</b>
+            <span class="sf-toolbar-status">{{ active_panels|length }} {{ active_panels|length == 1 ? 'bundle' : 'bundles' }}</span>
+        </div>
+
+        {% for item in active_panels %}
+            <div class="sf-toolbar-info-group">
+                <div class="sf-toolbar-info-piece">
+                    <b>
+                        <a href="{{ url('_profiler', { token: token, panel: 'liveux', liveux_tab: item.panel.id }) }}">
+                            {{ item.summary.label }}{% if item.summary.version %} <small>v{{ item.summary.version }}</small>{% endif %}
+                        </a>
+                    </b>
+                    <span>
+                        {% if item.summary.badge is not null %}
+                            <span class="sf-toolbar-status {{ item.summary.status == 'error' ? 'sf-toolbar-status-red' : (item.summary.status == 'warning' ? 'sf-toolbar-status-yellow' : (item.summary.status == 'success' ? 'sf-toolbar-status-green' : '')) }}">{{ item.summary.badge }}</span>
+                        {% else %}
+                            <span class="sf-toolbar-status">OK</span>
+                        {% endif %}
+                    </span>
+                </div>
+                {% for metric in item.summary.metrics %}
+                    <div class="sf-toolbar-info-piece">
+                        <b>{{ metric.label }}</b>
+                        <span class="{{ metric.status is defined and metric.status ? 'sf-toolbar-status sf-toolbar-status-' ~ metric.status : '' }}">{{ metric.value }}</span>
+                    </div>
+                {% endfor %}
+            </div>
+        {% endfor %}
+    {% endset %}
+
+    {{ include('@WebProfiler/Profiler/toolbar_item.html.twig', { link: true, status: status_color }) }}
+{% endblock %}
+
+{% block menu %}
+    {% set active_count = 0 %}
+    {% set has_error = false %}
+    {% set has_warning = false %}
+
+    {% if profile is defined and profile %}
+        {% for panel_meta in collector.panels %}
+            {% if profile.hasCollector(panel_meta.id) %}
+                {% set active_count = active_count + 1 %}
+                {% set summary = collector.summarize(profile.getCollector(panel_meta.id), panel_meta.label) %}
+                {% if summary.status == 'error' %}{% set has_error = true %}{% endif %}
+                {% if summary.status == 'warning' %}{% set has_warning = true %}{% endif %}
+            {% endif %}
+        {% endfor %}
+    {% endif %}
+
+    <span class="label {{ has_error ? 'label-status-error' : (has_warning ? 'label-status-warning' : '') }}">
+        <span class="icon">
+            {{ block('liveux_hub_svg') }}
+        </span>
+        <strong>LiveUX</strong>
+        <span class="count"><span>{{ active_count }}</span></span>
+    </span>
+{% endblock %}
+
+{% block panel %}
+    {% set active_panels = [] %}
+    {% if profile is defined and profile %}
+        {% for panel_meta in collector.panels %}
+            {% if profile.hasCollector(panel_meta.id) %}
+                {% set sub_collector = profile.getCollector(panel_meta.id) %}
+                {% set summary = collector.summarize(sub_collector, panel_meta.label) %}
+                {% set active_panels = active_panels|merge([{ panel: panel_meta, collector: sub_collector, summary: summary }]) %}
+            {% endif %}
+        {% endfor %}
+    {% endif %}
+
+    {% set requested_tab = request is defined and request ? request.query.get('liveux_tab') : null %}
+
+    <h2>LiveUX Ecosystem ({{ active_panels|length }} {{ active_panels|length == 1 ? 'bundle' : 'bundles' }})</h2>
+
+    {% if active_panels is empty %}
+        <div class="empty empty-panel">
+            <p>No LiveUX bundle collectors were active for this request.</p>
+        </div>
+    {% else %}
+        <div class="sf-tabs">
+            {% for item in active_panels %}
+                <div class="tab {{ requested_tab == item.panel.id ? 'active' : '' }}">
+                    <h3 class="tab-title">
+                        {{ item.summary.label }}
+                        {% if item.summary.badge is not null %}
+                            <span class="badge {{ item.summary.status == 'error' ? 'status-error' : (item.summary.status == 'warning' ? 'status-warning' : (item.summary.status == 'success' ? 'status-success' : '')) }}">{{ item.summary.badge }}</span>
+                        {% endif %}
+                    </h3>
+                    <div class="tab-content">
+                        {% with { collector: item.collector } %}
+                            {{ block('panel', item.panel.template) }}
+                        {% endwith %}
+                    </div>
+                </div>
+            {% endfor %}
+        </div>
+    {% endif %}
+{% endblock %}

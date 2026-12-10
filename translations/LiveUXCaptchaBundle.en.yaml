@@ -1,0 +1,32 @@
+provider:
+    disabled:
+        label: 'Disabled'
+        short: 'Disabled'
+    altcha:
+        label: 'ALTCHA (Self-Hosted, No External Dependency)'
+        short: 'ALTCHA (Local)'
+    turnstile:
+        label: 'Cloudflare Turnstile (Cloud, Managed / Invisible)'
+        short: 'Cloudflare Turnstile'
+
+error:
+    honeypot_triggered: 'Security verification failed. Please refresh the page and try again.'
+    token_missing: 'Please complete the security verification.'
+    token_invalid: 'Security verification is invalid or expired. Please verify again.'
+    rate_limited: 'Too many verification requests. Please wait a moment.'
+
+widget:
+    honeypot:
+        label: 'Website'
+    turnstile:
+        loading: 'Loading security verification...'
+        load_error: 'Security verification could not be loaded. Please refresh the page.'
+    altcha:
+        label_idle: "I'm not a robot"
+        status_idle: 'Click to verify'
+        label_loading: 'Verifying...'
+        status_loading: 'Running security check'
+        label_verified: 'Verified'
+        status_verified: 'Security check complete'
+        label_error: 'Verification failed - Try again'
+        status_error: 'Connection or verification error'

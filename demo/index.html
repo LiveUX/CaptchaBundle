@@ -1,0 +1,399 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>LiveUX CaptchaBundle — Visual Showcase</title>
+    <link rel="stylesheet" href="../assets/styles/captcha.css" />
+    <style>
+        * { box-sizing: border-box; }
+        body {
+            margin: 0;
+            padding: 32px;
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+            background: #f1f5f9;
+            color: #0f172a;
+        }
+        .showcase-grid {
+            max-width: 980px;
+            margin: 0 auto;
+            display: grid;
+            gap: 28px;
+        }
+        .panel {
+            background: #ffffff;
+            border: 1px solid #e2e8f0;
+            border-radius: 16px;
+            padding: 28px;
+            box-shadow: 0 4px 24px rgba(15, 23, 42, 0.05);
+        }
+        .panel--dark {
+            background: #0b1120;
+            border-color: #1e293b;
+            color: #f8fafc;
+        }
+        .panel-header {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            margin-bottom: 20px;
+            padding-bottom: 14px;
+            border-bottom: 1px solid #e2e8f0;
+        }
+        .panel--dark .panel-header {
+            border-bottom-color: #1e293b;
+        }
+        .panel-title {
+            margin: 0;
+            font-size: 18px;
+            font-weight: 700;
+            letter-spacing: -0.01em;
+        }
+        .panel-subtitle {
+            margin: 4px 0 0;
+            font-size: 13px;
+            color: #64748b;
+        }
+        .panel--dark .panel-subtitle {
+            color: #94a3b8;
+        }
+        .pill {
+            font-size: 11px;
+            font-weight: 600;
+            padding: 4px 10px;
+            border-radius: 999px;
+            background: #eff6ff;
+            color: #1d4ed8;
+            border: 1px solid #bfdbfe;
+        }
+        .panel--dark .pill {
+            background: rgba(59, 130, 246, 0.14);
+            color: #93c5fd;
+            border-color: rgba(59, 130, 246, 0.3);
+        }
+        .two-col {
+            display: grid;
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+            gap: 20px;
+        }
+        .card {
+            border: 1px solid #e2e8f0;
+            border-radius: 12px;
+            padding: 16px;
+            background: #ffffff;
+        }
+        .panel--dark .card {
+            border-color: #1e293b;
+            background: #0f172a;
+        }
+        .card-label {
+            font-size: 11px;
+            font-weight: 600;
+            text-transform: uppercase;
+            letter-spacing: 0.05em;
+            color: #64748b;
+            margin: 0 0 10px;
+        }
+        .panel--dark .card-label {
+            color: #94a3b8;
+        }
+        .stack {
+            display: flex;
+            flex-direction: column;
+            gap: 12px;
+        }
+        /* Simulated Bootstrap 5 Horizontal Form */
+        .bs-row {
+            display: grid;
+            grid-template-columns: 110px 1fr;
+            align-items: center;
+            gap: 12px;
+            margin-bottom: 10px;
+        }
+        .bs-label {
+            font-size: 12.5px;
+            font-weight: 500;
+            color: #334155;
+            text-align: right;
+        }
+        .bs-input {
+            width: 100%;
+            padding: 7px 11px;
+            font-size: 13px;
+            border: 1px solid #dee2e6;
+            border-radius: 0.375rem;
+            background: #ffffff;
+            color: #212529;
+        }
+        .bs-btn {
+            padding: 8px 16px;
+            font-size: 13px;
+            font-weight: 600;
+            color: #ffffff;
+            background: #0d6efd;
+            border: none;
+            border-radius: 0.375rem;
+            cursor: pointer;
+        }
+        .panel--dark .bs-label { color: #cbd5e1; }
+        .panel--dark .bs-input {
+            background: #1e293b;
+            border-color: #334155;
+            color: #f8fafc;
+        }
+    </style>
+</head>
+<body>
+    <div class="showcase-grid">
+        <!-- LIGHT MODE SHOWCASE -->
+        <section id="showcase-light" class="panel">
+            <div class="panel-header">
+                <div>
+                    <h1 class="panel-title">LiveUX CaptchaBundle — Light Mode &amp; Modes</h1>
+                    <p class="panel-subtitle">Self-hosted ALTCHA (Inline PoW), Cloudflare Turnstile &amp; Honeypot — Zero Framework Lock-in</p>
+                </div>
+                <span class="pill">v0.0.1 · Symfony 6.4 / 7.x / 8.x</span>
+            </div>
+
+            <div class="two-col">
+                <div class="card">
+                    <p class="card-label">ALTCHA Checkbox States (Default Skin)</p>
+                    <div class="stack">
+                        <!-- Idle -->
+                        <div class="liveux-captcha liveux-captcha--skin-default liveux-captcha--mode-checkbox" data-liveux-theme="light">
+                            <button type="button" class="liveux-captcha__altcha">
+                                <span class="liveux-captcha__altcha-main">
+                                    <span class="liveux-captcha__icon liveux-captcha__icon--idle"></span>
+                                    <span class="liveux-captcha__text">
+                                        <span class="liveux-captcha__label">I'm not a robot</span>
+                                        <span class="liveux-captcha__status">Click to verify</span>
+                                    </span>
+                                </span>
+                                <span class="liveux-captcha__badge">
+                                    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/><path d="m9 12 2 2 4-4"/></svg>
+                                    <span>ALTCHA</span>
+                                </span>
+                            </button>
+                        </div>
+
+                        <!-- Verified -->
+                        <div class="liveux-captcha liveux-captcha--skin-default liveux-captcha--mode-checkbox liveux-captcha--verified" data-liveux-theme="light">
+                            <button type="button" class="liveux-captcha__altcha">
+                                <span class="liveux-captcha__altcha-main">
+                                    <span class="liveux-captcha__icon liveux-captcha__icon--ok">
+                                        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>
+                                    </span>
+                                    <span class="liveux-captcha__text">
+                                        <span class="liveux-captcha__label">Verified</span>
+                                        <span class="liveux-captcha__status">Security check complete</span>
+                                    </span>
+                                </span>
+                                <span class="liveux-captcha__badge">
+                                    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/><path d="m9 12 2 2 4-4"/></svg>
+                                    <span>ALTCHA</span>
+                                </span>
+                            </button>
+                        </div>
+
+                        <!-- Error -->
+                        <div class="liveux-captcha liveux-captcha--skin-default liveux-captcha--mode-checkbox liveux-captcha--error" data-liveux-theme="light">
+                            <button type="button" class="liveux-captcha__altcha">
+                                <span class="liveux-captcha__altcha-main">
+                                    <span class="liveux-captcha__icon liveux-captcha__icon--idle"></span>
+                                    <span class="liveux-captcha__text">
+                                        <span class="liveux-captcha__label">I'm not a robot</span>
+                                        <span class="liveux-captcha__status">Please complete the security verification.</span>
+                                    </span>
+                                </span>
+                                <span class="liveux-captcha__badge">
+                                    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/><path d="m9 12 2 2 4-4"/></svg>
+                                    <span>ALTCHA</span>
+                                </span>
+                            </button>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="card">
+                    <p class="card-label">Bootstrap 5 Horizontal Form (Compact Mode)</p>
+                    <div class="bs-row">
+                        <label class="bs-label">Email</label>
+                        <input class="bs-input" type="email" value="developer@example.com" readonly />
+                    </div>
+                    <div class="bs-row">
+                        <label class="bs-label">Password</label>
+                        <input class="bs-input" type="password" value="••••••••••••" readonly />
+                    </div>
+                    <div class="bs-row">
+                        <span class="bs-label">Security</span>
+                        <div class="liveux-captcha liveux-captcha--skin-bootstrap liveux-captcha--mode-compact" data-liveux-theme="light">
+                            <button type="button" class="liveux-captcha__altcha">
+                                <span class="liveux-captcha__altcha-main">
+                                    <span class="liveux-captcha__icon liveux-captcha__icon--idle"></span>
+                                    <span class="liveux-captcha__text">
+                                        <span class="liveux-captcha__label">I'm not a robot</span>
+                                        <span class="liveux-captcha__status">Click to verify</span>
+                                    </span>
+                                </span>
+                                <span class="liveux-captcha__badge">
+                                    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/><path d="m9 12 2 2 4-4"/></svg>
+                                    <span>ALTCHA</span>
+                                </span>
+                            </button>
+                        </div>
+                    </div>
+                    <div class="bs-row" style="margin-bottom:0;">
+                        <span></span>
+                        <div><button type="button" class="bs-btn">Sign In</button></div>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+        <!-- DARK MODE SHOWCASE -->
+        <section id="showcase-dark" class="panel panel--dark" data-theme="dark">
+            <div class="panel-header">
+                <div>
+                    <h2 class="panel-title">LiveUX CaptchaBundle — Dark Mode</h2>
+                    <p class="panel-subtitle">Automatic dark palette for Tailwind .dark, Bootstrap data-bs-theme="dark", and OS preference</p>
+                </div>
+                <span class="pill">Dark Theme</span>
+            </div>
+
+            <div class="two-col">
+                <div class="card">
+                    <p class="card-label">Checkbox Mode (Idle &amp; Verified)</p>
+                    <div class="stack">
+                        <div class="liveux-captcha liveux-captcha--skin-default liveux-captcha--mode-checkbox" data-liveux-theme="dark">
+                            <button type="button" class="liveux-captcha__altcha">
+                                <span class="liveux-captcha__altcha-main">
+                                    <span class="liveux-captcha__icon liveux-captcha__icon--idle"></span>
+                                    <span class="liveux-captcha__text">
+                                        <span class="liveux-captcha__label">I'm not a robot</span>
+                                        <span class="liveux-captcha__status">Click to verify</span>
+                                    </span>
+                                </span>
+                                <span class="liveux-captcha__badge">
+                                    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/><path d="m9 12 2 2 4-4"/></svg>
+                                    <span>ALTCHA</span>
+                                </span>
+                            </button>
+                        </div>
+
+                        <div class="liveux-captcha liveux-captcha--skin-default liveux-captcha--mode-checkbox liveux-captcha--verified" data-liveux-theme="dark">
+                            <button type="button" class="liveux-captcha__altcha">
+                                <span class="liveux-captcha__altcha-main">
+                                    <span class="liveux-captcha__icon liveux-captcha__icon--ok">
+                                        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>
+                                    </span>
+                                    <span class="liveux-captcha__text">
+                                        <span class="liveux-captcha__label">Verified</span>
+                                        <span class="liveux-captcha__status">Security check complete</span>
+                                    </span>
+                                </span>
+                                <span class="liveux-captcha__badge">
+                                    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/><path d="m9 12 2 2 4-4"/></svg>
+                                    <span>ALTCHA</span>
+                                </span>
+                            </button>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="card">
+                    <p class="card-label">Compact &amp; Minimal Skins</p>
+                    <div class="stack">
+                        <div class="liveux-captcha liveux-captcha--skin-default liveux-captcha--mode-compact liveux-captcha--verified" data-liveux-theme="dark">
+                            <button type="button" class="liveux-captcha__altcha">
+                                <span class="liveux-captcha__altcha-main">
+                                    <span class="liveux-captcha__icon liveux-captcha__icon--ok">
+                                        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>
+                                    </span>
+                                    <span class="liveux-captcha__text">
+                                        <span class="liveux-captcha__label">Verified</span>
+                                        <span class="liveux-captcha__status">Security check complete</span>
+                                    </span>
+                                </span>
+                                <span class="liveux-captcha__badge">
+                                    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/><path d="m9 12 2 2 4-4"/></svg>
+                                    <span>ALTCHA</span>
+                                </span>
+                            </button>
+                        </div>
+
+                        <div class="liveux-captcha liveux-captcha--skin-minimal liveux-captcha--mode-checkbox" data-liveux-theme="dark">
+                            <button type="button" class="liveux-captcha__altcha">
+                                <span class="liveux-captcha__altcha-main">
+                                    <span class="liveux-captcha__icon liveux-captcha__icon--idle"></span>
+                                    <span class="liveux-captcha__text">
+                                        <span class="liveux-captcha__label">I'm not a robot</span>
+                                        <span class="liveux-captcha__status">Minimal skin · Dark mode</span>
+                                    </span>
+                                </span>
+                                <span class="liveux-captcha__badge">
+                                    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/><path d="m9 12 2 2 4-4"/></svg>
+                                    <span>ALTCHA</span>
+                                </span>
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+        <!-- CLOUDFLARE TURNSTILE SHOWCASE (Official Cloudflare Dummy Test Sitekeys) -->
+        <section id="showcase-turnstile" class="panel">
+            <div class="panel-header">
+                <div>
+                    <h2 class="panel-title">LiveUX CaptchaBundle — Cloudflare Turnstile</h2>
+                    <p class="panel-subtitle">Rendered with official Cloudflare Turnstile testing sitekeys (Light &amp; Dark themes)</p>
+                </div>
+                <span class="pill">Cloudflare Turnstile · Test Keys</span>
+            </div>
+
+            <div class="two-col">
+                <div class="card">
+                    <p class="card-label">Light Theme · Always Passes (1x00000000000000000000AA)</p>
+                    <div class="liveux-captcha liveux-captcha--skin-default" data-liveux-theme="light">
+                        <div id="ts-light-pass" class="liveux-captcha__turnstile">
+                            <span class="liveux-captcha__turnstile-loading">Loading security verification...</span>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="card" style="background:#0f172a; border-color:#1e293b;">
+                    <p class="card-label" style="color:#94a3b8;">Dark Theme · Interactive (3x00000000000000000000FF)</p>
+                    <div class="liveux-captcha liveux-captcha--skin-default" data-liveux-theme="dark">
+                        <div id="ts-dark-interactive" class="liveux-captcha__turnstile">
+                            <span class="liveux-captcha__turnstile-loading">Loading security verification...</span>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </section>
+    </div>
+
+    <script src="https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit" async defer onload="
+        if (window.turnstile) {
+            const box1 = document.getElementById('ts-light-pass');
+            const box2 = document.getElementById('ts-dark-interactive');
+            if (box1) {
+                box1.innerHTML = '';
+                window.turnstile.render(box1, {
+                    sitekey: '1x00000000000000000000AA',
+                    theme: 'light',
+                    language: 'en'
+                });
+            }
+            if (box2) {
+                box2.innerHTML = '';
+                window.turnstile.render(box2, {
+                    sitekey: '3x00000000000000000000FF',
+                    theme: 'dark',
+                    language: 'en'
+                });
+            }
+        }
+    "></script>
+</body>
+</html>

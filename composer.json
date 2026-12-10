@@ -1,0 +1,102 @@
+{
+    "name": "liveux/captcha-bundle",
+    "description": "Hybrid CAPTCHA Symfony bundle supporting self-hosted ALTCHA (SHA-256 Proof-of-Work), Cloudflare Turnstile, and Honeypot protection with TwigComponent, Stimulus, and form_login integration.",
+    "type": "symfony-bundle",
+    "license": "MIT",
+    "homepage": "https://github.com/LiveUX/CaptchaBundle",
+    "support": {
+        "issues": "https://github.com/LiveUX/CaptchaBundle/issues",
+        "source": "https://github.com/LiveUX/CaptchaBundle"
+    },
+    "authors": [
+        {
+            "name": "LiveUX Contributors",
+            "homepage": "https://github.com/LiveUX"
+        }
+    ],
+    "keywords": [
+        "symfony",
+        "symfony-bundle",
+        "symfony-ux",
+        "captcha",
+        "altcha",
+        "turnstile",
+        "cloudflare-turnstile",
+        "honeypot",
+        "proof-of-work",
+        "stimulus",
+        "twig-component",
+        "asset-mapper",
+        "liveux"
+    ],
+    "require": {
+        "php": ">=8.3",
+        "psr/cache": "^3.0",
+        "psr/clock": "^1.0",
+        "psr/log": "^3.0",
+        "symfony/config": "^6.4|^7.0|^8.0",
+        "symfony/dependency-injection": "^6.4|^7.0|^8.0",
+        "symfony/event-dispatcher": "^6.4|^7.0|^8.0",
+        "symfony/framework-bundle": "^6.4|^7.0|^8.0",
+        "symfony/http-client-contracts": "^3.5",
+        "symfony/http-foundation": "^6.4|^7.0|^8.0",
+        "symfony/http-kernel": "^6.4|^7.0|^8.0",
+        "symfony/routing": "^6.4|^7.0|^8.0",
+        "symfony/service-contracts": "^3.0",
+        "symfony/stimulus-bundle": "^2.20|^3.0",
+        "symfony/translation-contracts": "^3.5",
+        "symfony/twig-bundle": "^6.4|^7.0|^8.0",
+        "symfony/ux-twig-component": "^2.20|^3.0"
+    },
+    "suggest": {
+        "symfony/asset-mapper": "Recommended for zero-build Stimulus controller asset delivery",
+        "symfony/clock": "Recommended for deterministic ALTCHA expiration handling and testing",
+        "symfony/console": "Recommended for the liveux:captcha:doctor CLI diagnostics command",
+        "symfony/form": "Required to use the drop-in CaptchaType Symfony FormType",
+        "symfony/http-client": "Required when using Cloudflare Turnstile server-side verification",
+        "symfony/rate-limiter": "Recommended to rate-limit the ALTCHA challenge endpoint",
+        "symfony/security-http": "Required for automatic form_login CAPTCHA verification via CheckPassportEvent",
+        "symfony/translation": "Recommended for built-in UI and error message translations (en, tr)",
+        "symfony/web-profiler-bundle": "Optional Symfony Debug Toolbar & LiveUX Web Profiler Hub panel"
+    },
+    "require-dev": {
+        "friendsofphp/php-cs-fixer": "^3.64",
+        "phpstan/phpstan": "^2.0",
+        "phpunit/phpunit": "^11.0|^12.0|^13.0",
+        "symfony/cache": "^6.4|^7.0|^8.0",
+        "symfony/clock": "^6.4|^7.0|^8.0",
+        "symfony/console": "^6.4|^7.0|^8.0",
+        "symfony/form": "^6.4|^7.0|^8.0",
+        "symfony/http-client": "^6.4|^7.0|^8.0",
+        "symfony/rate-limiter": "^6.4|^7.0|^8.0",
+        "symfony/security-http": "^6.4|^7.0|^8.0",
+        "symfony/translation": "^6.4|^7.0|^8.0",
+        "symfony/web-profiler-bundle": "^6.4|^7.0|^8.0"
+    },
+    "autoload": {
+        "psr-4": {
+            "LiveUX\\CaptchaBundle\\": "src/"
+        }
+    },
+    "autoload-dev": {
+        "psr-4": {
+            "LiveUX\\CaptchaBundle\\Tests\\": "tests/"
+        }
+    },
+    "scripts": {
+        "test": "phpunit",
+        "stan": "phpstan analyse --configuration=phpstan.dist.neon --memory-limit=512M",
+        "cs:check": "php-cs-fixer fix --dry-run --diff --config=.php-cs-fixer.dist.php",
+        "cs:fix": "php-cs-fixer fix --config=.php-cs-fixer.dist.php",
+        "qa": [
+            "@composer validate --strict",
+            "@cs:check",
+            "@stan",
+            "@test"
+        ]
+    },
+    "config": {
+        "sort-packages": true
+    },
+    "minimum-stability": "stable"
+}

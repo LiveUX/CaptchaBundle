@@ -1,0 +1,32 @@
+provider:
+    disabled:
+        label: 'Kapalı (Devre Dışı)'
+        short: 'Kapalı'
+    altcha:
+        label: 'ALTCHA (Yerel / Sunucu İçi - Dış Bağımlılıksız)'
+        short: 'ALTCHA (Yerel)'
+    turnstile:
+        label: 'Cloudflare Turnstile (Bulut - Görünmez / Tek Tık)'
+        short: 'Cloudflare Turnstile'
+
+error:
+    honeypot_triggered: 'Güvenlik doğrulaması başarısız oldu. Lütfen sayfayı yenileyip tekrar deneyiniz.'
+    token_missing: 'Lütfen güvenlik doğrulamasını tamamlayınız.'
+    token_invalid: 'Güvenlik doğrulaması geçersiz veya süresi dolmuş. Lütfen tekrar doğrulayınız.'
+    rate_limited: 'Çok fazla doğrulama isteği. Lütfen biraz bekleyiniz.'
+
+widget:
+    honeypot:
+        label: 'Web Sitesi'
+    turnstile:
+        loading: 'Güvenlik doğrulaması yükleniyor...'
+        load_error: 'Güvenlik doğrulaması yüklenemedi. Sayfayı yenileyin.'
+    altcha:
+        label_idle: 'Robot değilim'
+        status_idle: 'Doğrulamak için tıklayın'
+        label_loading: 'Doğrulanıyor...'
+        status_loading: 'Güvenlik kontrolü yapılıyor'
+        label_verified: 'Doğrulandı'
+        status_verified: 'Güvenlik kontrolü tamam'
+        label_error: 'Doğrulama başarısız - Tekrar dene'
+        status_error: 'Bağlantı veya doğrulama hatası'

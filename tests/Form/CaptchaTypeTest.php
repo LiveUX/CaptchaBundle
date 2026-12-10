@@ -1,0 +1,122 @@
+<?php
+
+declare(strict_types=1);
+
+namespace LiveUX\CaptchaBundle\Tests\Form;
+
+use LiveUX\CaptchaBundle\Enum\CaptchaProvider;
+use LiveUX\CaptchaBundle\Form\CaptchaType;
+use LiveUX\CaptchaBundle\Model\CaptchaSettings;
+use LiveUX\CaptchaBundle\Provider\StaticCaptchaSettingsProvider;
+use LiveUX\CaptchaBundle\Service\AltchaService;
+use LiveUX\CaptchaBundle\Service\CaptchaVerifier;
+use LiveUX\CaptchaBundle\Service\TurnstileService;
+use PHPUnit\Framework\TestCase;
+use Symfony\Component\Cache\Adapter\ArrayAdapter;
+use Symfony\Component\Form\Extension\Core\Type\FormType;
+use Symfony\Component\Form\Extension\Core\Type\TextType;
+use Symfony\Component\Form\Forms;
+use Symfony\Component\Form\PreloadedExtension;
+use Symfony\Component\HttpClient\MockHttpClient;
+use Symfony\Component\HttpFoundation\Request;
+use Symfony\Component\HttpFoundation\RequestStack;
+
+final class CaptchaTypeTest extends TestCase
+{
+    public function testFormRejectsMissingTokenAndAcceptsSolvedAltcha(): void
+    {
+        $altcha = new AltchaService('form-test-secret', new ArrayAdapter(), 600);
+        $settings = new CaptchaSettings(
+            provider: CaptchaProvider::ALTCHA,
+            altchaDifficulty: 5000,
+            enabledForms: ['contact'],
+            honeypotEnabled: true,
+        );
+        $verifier = new CaptchaVerifier(
+            new StaticCaptchaSettingsProvider($settings),
+            $altcha,
+            new TurnstileService(new MockHttpClient()),
+        );
+
+        $requestStack = new RequestStack();
+        $captchaType = new CaptchaType($verifier, $requestStack);
+
+        $factory = Forms::createFormFactoryBuilder()
+            ->addExtension(new PreloadedExtension([$captchaType], []))
+            ->getFormFactory();
+
+        // 1. Missing token => invalid form
+        $requestStack->push(Request::create('/contact', 'POST', [
+            '_captcha_token' => '',
+            '_hp_website' => '',
+        ]));
+
+        $form1 = $factory->createBuilder(FormType::class)
+            ->add('name', TextType::class)
+            ->add('captcha', CaptchaType::class, ['form_code' => 'contact'])
+            ->getForm();
+        $form1->submit(['name' => 'Jane Doe']);
+
+        self::assertFalse($form1->isValid());
+        self::assertCount(1, $form1->get('captcha')->getErrors());
+        $requestStack->pop();
+
+        // 2. Valid solved ALTCHA token => valid form
+        $challenge = $altcha->createChallenge(5000);
+        $payload = $this->solveChallenge($challenge);
+        self::assertNotNull($payload);
+
+        $requestStack->push(Request::create('/contact', 'POST', [
+            '_captcha_token' => $payload,
+            '_hp_website' => '',
+        ]));
+
+        $form2 = $factory->createBuilder(FormType::class)
+            ->add('name', TextType::class)
+            ->add('captcha', CaptchaType::class, ['form_code' => 'contact'])
+            ->getForm();
+        $form2->submit(['name' => 'Jane Doe']);
+
+        self::assertTrue($form2->isValid());
+        $requestStack->pop();
+
+        // 3. Honeypot filled => invalid form
+        $challenge2 = $altcha->createChallenge(5000);
+        $payload2 = $this->solveChallenge($challenge2);
+        self::assertNotNull($payload2);
+
+        $requestStack->push(Request::create('/contact', 'POST', [
+            '_captcha_token' => $payload2,
+            '_hp_website' => 'https://bot-spam.example',
+        ]));
+
+        $form3 = $factory->createBuilder(FormType::class)
+            ->add('name', TextType::class)
+            ->add('captcha', CaptchaType::class, ['form_code' => 'contact'])
+            ->getForm();
+        $form3->submit(['name' => 'Bot']);
+
+        self::assertFalse($form3->isValid());
+        self::assertCount(1, $form3->get('captcha')->getErrors());
+    }
+
+    /**
+     * @param array{algorithm: string, challenge: string, maxnumber: int, salt: string, signature: string} $challenge
+     */
+    private function solveChallenge(array $challenge): ?string
+    {
+        for ($n = 0; $n <= $challenge['maxnumber']; $n++) {
+            if (hash('sha256', $challenge['salt'] . $n) === $challenge['challenge']) {
+                return base64_encode(json_encode([
+                    'algorithm' => $challenge['algorithm'],
+                    'challenge' => $challenge['challenge'],
+                    'number' => $n,
+                    'salt' => $challenge['salt'],
+                    'signature' => $challenge['signature'],
+                ], \JSON_THROW_ON_ERROR));
+            }
+        }
+
+        return null;
+    }
+}
