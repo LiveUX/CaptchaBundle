@@ -29,6 +29,8 @@ use Symfony\Component\DependencyInjection\Loader\Configurator\ContainerConfigura
 use Symfony\Component\Form\AbstractType;
 use Symfony\Component\HttpKernel\Bundle\AbstractBundle;
 use Symfony\Component\HttpKernel\DataCollector\DataCollector;
+use Symfony\Component\Lock\LockFactory;
+use Symfony\Component\RateLimiter\RateLimiterFactory;
 use Symfony\Component\Security\Http\Event\CheckPassportEvent;
 
 use function Symfony\Component\DependencyInjection\Loader\Configurator\service;
@@ -159,7 +161,7 @@ final class CaptchaBundle extends AbstractBundle
             ->arg('$cachePool', service($cachePool))
             ->arg('$ttl', $altchaTtl)
             ->arg('$hmacNamespace', $altchaHmacNamespace)
-            ->arg('$lockFactory', $lockFactoryId !== null ? service($lockFactoryId)->nullOnInvalid() : null);
+            ->arg('$lockFactory', $lockFactoryId !== null && class_exists(LockFactory::class) ? service($lockFactoryId)->nullOnInvalid() : null);
 
         $services->get(TurnstileService::class)
             ->arg('$timeout', $turnstileTimeout)
@@ -170,7 +172,7 @@ final class CaptchaBundle extends AbstractBundle
             ->arg('$honeypotField', $honeypotField);
 
         $services->get(AltchaChallengeController::class)
-            ->arg('$rateLimiter', $rateLimiterId !== null ? service($rateLimiterId)->nullOnInvalid() : null);
+            ->arg('$rateLimiter', $rateLimiterId !== null && class_exists(RateLimiterFactory::class) ? service($rateLimiterId)->nullOnInvalid() : null);
 
         $widgetCfg = is_array($config['widget'] ?? null) ? $config['widget'] : [];
         $defaultMode = is_string($widgetCfg['mode'] ?? null) ? $widgetCfg['mode'] : 'checkbox';

@@ -63,6 +63,7 @@ test('Controller cleans up all event listeners, workers, and abort controllers o
     assert.match(sourceCode, /removeEventListener\('submit'/);
     assert.match(sourceCode, /#abortInFlight\(\)/);
     assert.match(sourceCode, /worker\.terminate\(\)/);
+    assert.match(sourceCode, /this\._pendingAutoSubmit/);
 });
 
 test('CSS exposes compact error message, Turnstile state borders, and reduced-motion rule', () => {

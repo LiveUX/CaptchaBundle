@@ -267,6 +267,7 @@ export default class extends Controller {
 
     connect() {
         this._disconnected = false;
+        this._pendingAutoSubmit = false;
         this._widgetId = null;
         this._solvePromise = null;
         this._activeWorker = null;
@@ -292,17 +293,25 @@ export default class extends Controller {
             }
 
             if (this.providerValue === 'altcha' && (this.modeValue === 'invisible' || this.modeValue === 'auto')) {
-                const submitter = event.submitter || null;
                 event.preventDefault();
                 event.stopImmediatePropagation();
-                this.solveAltcha().then((ok) => {
-                    if (ok && !this._disconnected && this._form) {
-                        const validSubmitter = submitter && submitter.isConnected && this._form.contains(submitter)
-                            ? submitter
-                            : undefined;
-                        this._form.requestSubmit(validSubmitter);
-                    }
-                });
+                if (this._pendingAutoSubmit) {
+                    return;
+                }
+                const submitter = event.submitter || null;
+                this._pendingAutoSubmit = true;
+                this.solveAltcha()
+                    .then((ok) => {
+                        if (ok && !this._disconnected && this._form) {
+                            const validSubmitter = submitter && submitter.isConnected && this._form.contains(submitter)
+                                ? submitter
+                                : undefined;
+                            this._form.requestSubmit(validSubmitter);
+                        }
+                    })
+                    .finally(() => {
+                        this._pendingAutoSubmit = false;
+                    });
                 return;
             }
 
@@ -343,6 +352,7 @@ export default class extends Controller {
 
     disconnect() {
         this._disconnected = true;
+        this._pendingAutoSubmit = false;
         this.#abortInFlight();
         window.removeEventListener('liveux:captcha:reset', this._onReset);
         window.removeEventListener('captcha:reset', this._onReset);
@@ -363,6 +373,7 @@ export default class extends Controller {
     }
 
     reset() {
+        this._pendingAutoSubmit = false;
         this.#abortInFlight();
         this.#setToken('');
         this.element.classList.remove(
@@ -389,6 +400,7 @@ export default class extends Controller {
     }
 
     #resetForCache() {
+        this._pendingAutoSubmit = false;
         this.#abortInFlight();
         this.#setToken('');
         this._solvePromise = null;
