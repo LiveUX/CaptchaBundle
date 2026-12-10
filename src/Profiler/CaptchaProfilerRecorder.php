@@ -6,6 +6,8 @@ namespace LiveUX\CaptchaBundle\Profiler;
 
 final class CaptchaProfilerRecorder
 {
+    private const int MAX_ENTRIES = 100;
+
     /**
      * @var list<array{
      *     formCode: string,
@@ -24,6 +26,10 @@ final class CaptchaProfilerRecorder
         string $reason,
         float $durationMs,
     ): void {
+        if (count($this->verifications) >= self::MAX_ENTRIES) {
+            return;
+        }
+
         $this->verifications[] = [
             'formCode' => $formCode,
             'provider' => $provider,

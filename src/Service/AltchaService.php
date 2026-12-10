@@ -47,7 +47,7 @@ final readonly class AltchaService
 
         $safeMax = max(5000, min(200000, $maxNumber));
         $secretNumber = random_int(100, $safeMax);
-        $expires = $this->nowTimestamp() + max(60, $this->ttl);
+        $expires = $this->nowTimestamp() + max(60, min(3600, $this->ttl));
         $cleanScope = $scope !== null ? trim($scope) : '';
         $salt = bin2hex(random_bytes(12)) . '?expires=' . $expires . ($cleanScope !== '' ? '&s=1' : '');
 
@@ -163,7 +163,7 @@ final readonly class AltchaService
         }
 
         $expiresRaw = explode('&', $parts[1], 2)[0];
-        if (!ctype_digit($expiresRaw)) {
+        if ($expiresRaw === '' || strlen($expiresRaw) > 12 || !ctype_digit($expiresRaw)) {
             return null;
         }
 

@@ -10,6 +10,7 @@ use LiveUX\CaptchaBundle\DependencyInjection\Configuration;
 use LiveUX\CaptchaBundle\Enum\CaptchaProvider;
 use LiveUX\CaptchaBundle\Form\CaptchaType;
 use LiveUX\CaptchaBundle\Model\CaptchaSettings;
+use LiveUX\CaptchaBundle\Profiler\CaptchaProfilerRecorder;
 use LiveUX\CaptchaBundle\Provider\StaticCaptchaSettingsProvider;
 use LiveUX\CaptchaBundle\Service\AltchaService;
 use LiveUX\CaptchaBundle\Service\CaptchaVerifier;
@@ -251,6 +252,33 @@ final class CaptchaSecurityHardeningTest extends TestCase
         $factory->createBuilder(FormType::class)
             ->add('captcha', CaptchaType::class, ['mode' => 'invalid_mode'])
             ->getForm();
+    }
+
+    public function testTurnstileOmitsInvalidRemoteIpAndRecorderCapsEntries(): void
+    {
+        $capturedBodies = [];
+        $httpClient = new MockHttpClient(static function (string $method, string $url, array $options) use (&$capturedBodies): MockResponse {
+            $capturedBodies[] = $options['body'] ?? '';
+
+            return new MockResponse(json_encode(['success' => true], \JSON_THROW_ON_ERROR));
+        });
+
+        $turnstile = new TurnstileService($httpClient);
+        self::assertTrue($turnstile->verify('secret', 'tok-1', "127.0.0.1\r\nInjected: yes"));
+        self::assertTrue($turnstile->verify('secret', 'tok-2', '203.0.113.10'));
+
+        self::assertStringNotContainsString('remoteip', (string) $capturedBodies[0]);
+        self::assertStringContainsString('remoteip=203.0.113.10', (string) $capturedBodies[1]);
+
+        $recorder = new CaptchaProfilerRecorder();
+        for ($i = 0; $i < 150; ++$i) {
+            $recorder->recordVerification('login', 'altcha', true, 'verified', 1.0);
+        }
+        self::assertCount(100, $recorder->getVerifications());
+
+        $settings = new CaptchaSettings(provider: CaptchaProvider::ALTCHA, enabledForms: ['login']);
+        self::assertTrue($settings->isFormEnabled('  login  '));
+        self::assertFalse($settings->isFormEnabled('   '));
     }
 
     /**

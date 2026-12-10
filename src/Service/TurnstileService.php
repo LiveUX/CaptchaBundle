@@ -54,8 +54,11 @@ final readonly class TurnstileService
             'response' => $cleanToken,
         ];
 
-        if ($clientIp !== null && trim($clientIp) !== '') {
-            $body['remoteip'] = trim($clientIp);
+        if ($clientIp !== null) {
+            $cleanIp = trim($clientIp);
+            if ($cleanIp !== '' && filter_var($cleanIp, \FILTER_VALIDATE_IP) !== false) {
+                $body['remoteip'] = $cleanIp;
+            }
         }
 
         try {

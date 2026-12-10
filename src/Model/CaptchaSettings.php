@@ -48,6 +48,11 @@ final readonly class CaptchaSettings
             return false;
         }
 
-        return in_array('*', $this->enabledForms, true) || in_array($formCode, $this->enabledForms, true);
+        $cleanCode = trim($formCode);
+        if ($cleanCode === '') {
+            return false;
+        }
+
+        return in_array('*', $this->enabledForms, true) || in_array($cleanCode, $this->enabledForms, true);
     }
 }

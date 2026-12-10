@@ -38,6 +38,9 @@ function loadTurnstileScript() {
             }
             settled = true;
             clearTimeout(timer);
+            if (targetScript) {
+                targetScript.dataset.liveuxLoaded = '1';
+            }
             resolve(window.turnstile);
         };
         const finishReject = (scriptEl) => {
@@ -294,7 +297,10 @@ export default class extends Controller {
                 event.stopImmediatePropagation();
                 this.solveAltcha().then((ok) => {
                     if (ok && !this._disconnected && this._form) {
-                        this._form.requestSubmit(submitter || undefined);
+                        const validSubmitter = submitter && submitter.isConnected && this._form.contains(submitter)
+                            ? submitter
+                            : undefined;
+                        this._form.requestSubmit(validSubmitter);
                     }
                 });
                 return;
