@@ -53,7 +53,7 @@
         data-liveux--captcha-error-missing-value="{{ 'error.token_missing'|trans }}"
         data-liveux--captcha-turnstile-error-value="{{ 'widget.turnstile.load_error'|trans }}"
         {% if provider.value == 'turnstile' %}
-            data-liveux--captcha-site-key-value="{{ settings.turnstileSiteKey }}"
+            data-liveux--captcha-site-key-value="{{ settings.turnstileSiteKey|default('')|trim }}"
         {% elseif provider.value == 'altcha' %}
             {% set inlineChallenge = this.inlineChallengeJson %}
             {% set challengeUrl = this.challengeUrl %}

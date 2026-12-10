@@ -64,7 +64,7 @@ final readonly class TurnstileService
         try {
             $response = $this->httpClient->request('POST', self::VERIFY_URL, [
                 'body' => $body,
-                'timeout' => $this->timeout,
+                'timeout' => max(1.0, min(30.0, $this->timeout)),
             ]);
 
             if ($response->getStatusCode() !== 200) {

@@ -548,6 +548,10 @@ export default class extends Controller {
                         cleanup();
                         resolve(null);
                     };
+                    worker.onmessageerror = () => {
+                        cleanup();
+                        resolve(null);
+                    };
 
                     if (signal) {
                         signal.addEventListener('abort', () => {
@@ -633,7 +637,8 @@ export default class extends Controller {
     }
 
     async #mountTurnstile() {
-        if (!this.hasTurnstileBoxTarget || !this.siteKeyValue) {
+        const cleanSiteKey = this.hasSiteKeyValue ? this.siteKeyValue.trim() : '';
+        if (!this.hasTurnstileBoxTarget || !cleanSiteKey) {
             return;
         }
 
@@ -645,7 +650,7 @@ export default class extends Controller {
 
             this.turnstileBoxTarget.replaceChildren();
             this._widgetId = turnstile.render(this.turnstileBoxTarget, {
-                sitekey: this.siteKeyValue,
+                sitekey: cleanSiteKey,
                 theme: this.#resolveTurnstileTheme(),
                 size: this.turnstileSizeValue || 'normal',
                 language: this.localeValue || 'auto',
