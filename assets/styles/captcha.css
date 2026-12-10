@@ -1,5 +1,10 @@
 /* LiveUX CaptchaBundle — Framework-agnostic styles (Tailwind, Shadcn, Bootstrap 5, Vanilla CSS) */
 
+/* The honeypot wrapper uses the HTML hidden attribute so it stays hidden without this stylesheet; this rule guards against CSS resets that override [hidden]. */
+.liveux-captcha__honeypot[hidden] {
+    display: none !important;
+}
+
 .liveux-captcha {
     --liveux-captcha-bg: #f8fafc;
     --liveux-captcha-bg-hover: #f1f5f9;

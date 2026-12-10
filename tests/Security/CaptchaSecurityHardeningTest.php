@@ -502,6 +502,38 @@ final class CaptchaSecurityHardeningTest extends TestCase
         $subscriberPath->onCheckPassport(new CheckPassportEvent($formAuth, $passport));
     }
 
+    public function testWidgetTemplateHidesHoneypotWithoutStylesheetAndHasNoInlineStyles(): void
+    {
+        $template = (string) file_get_contents(\dirname(__DIR__, 2) . '/templates/components/captcha_widget.html.twig');
+
+        // captcha.css is optional and may load late, so the honeypot must be hidden by HTML alone.
+        self::assertMatchesRegularExpression('/<div[^>]*\bhidden\b[^>]*class="liveux-captcha__honeypot"/', $template);
+        // Inline style attributes are blocked by a strict style-src CSP.
+        self::assertStringNotContainsString('style="', $template);
+    }
+
+    public function testWidgetInlineChallengeDegradesGracefullyWithoutSecretOrOnOversizedForm(): void
+    {
+        $settings = new CaptchaSettings(
+            provider: CaptchaProvider::ALTCHA,
+            altchaDifficulty: 5000,
+            enabledForms: ['*'],
+        );
+        $provider = new StaticCaptchaSettingsProvider($settings);
+
+        // Empty secret must not throw an uncaught LogicException during Twig template rendering.
+        $emptySecretAltcha = new AltchaService('', new ArrayAdapter(), 600);
+        $widget = new CaptchaWidget($provider, $emptySecretAltcha);
+        $widget->form = 'login';
+        self::assertNull($widget->getInlineChallengeJson());
+
+        // Oversized form code (> 64 chars) must also degrade cleanly to null.
+        $validAltcha = new AltchaService('strong-secret', new ArrayAdapter(), 600);
+        $oversizedWidget = new CaptchaWidget($provider, $validAltcha);
+        $oversizedWidget->form = str_repeat('a', 65);
+        self::assertNull($oversizedWidget->getInlineChallengeJson());
+    }
+
     /**
      * @param array{algorithm: string, challenge: string, maxnumber: int, salt: string, signature: string} $challenge
      */

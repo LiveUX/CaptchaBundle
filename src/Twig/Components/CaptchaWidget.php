@@ -131,10 +131,18 @@ final class CaptchaWidget
         }
 
         $cleanForm = trim($this->form);
+        if (strlen($cleanForm) > 64) {
+            return null;
+        }
+
         if ($this->cachedInlineChallengeJson === null || $this->cachedInlineChallengeForm !== $cleanForm) {
-            $challenge = $this->altchaService->createChallenge($this->getSettings()->altchaDifficulty, $cleanForm);
-            $this->cachedInlineChallengeJson = json_encode($challenge, \JSON_THROW_ON_ERROR);
-            $this->cachedInlineChallengeForm = $cleanForm;
+            try {
+                $challenge = $this->altchaService->createChallenge($this->getSettings()->altchaDifficulty, $cleanForm);
+                $this->cachedInlineChallengeJson = json_encode($challenge, \JSON_THROW_ON_ERROR);
+                $this->cachedInlineChallengeForm = $cleanForm;
+            } catch (\LogicException) {
+                return null;
+            }
         }
 
         return $this->cachedInlineChallengeJson;

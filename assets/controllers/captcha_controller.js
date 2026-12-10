@@ -112,7 +112,6 @@ export function sha256FallbackHex(ascii) {
     const maxWord = 4294967296;
     const words = [];
     const asciiBitLength = ascii.length * 8;
-    const hash = SHA256_INIT_HASH.slice(0);
 
     ascii += '\x80';
     while ((ascii.length % 64) - 56) {
@@ -125,44 +124,71 @@ export function sha256FallbackHex(ascii) {
     words[words.length] = (asciiBitLength / maxWord) | 0;
     words[words.length] = asciiBitLength | 0;
 
-    const w = new Array(64);
-    for (let j = 0; j < words.length;) {
-        const oldHash = hash.slice(0);
-        for (let i = 0; i < 64; i++) {
-            const w15 = w[i - 15];
-            const w2 = w[i - 2];
-            const a = hash[0];
-            const e = hash[4];
-            const wi = i < 16
-                ? (words[j++] | 0)
-                : (w[i - 16] +
-                      (rightRotate(w15, 7) ^ rightRotate(w15, 18) ^ (w15 >>> 3)) +
-                      w[i - 7] +
-                      (rightRotate(w2, 17) ^ rightRotate(w2, 19) ^ (w2 >>> 10))) | 0;
-            w[i] = wi;
-            const temp1 =
-                hash[7] +
-                (rightRotate(e, 6) ^ rightRotate(e, 11) ^ rightRotate(e, 25)) +
-                ((e & hash[5]) ^ (~e & hash[6])) +
-                SHA256_K[i] +
-                wi;
-            const temp2 =
-                (rightRotate(a, 2) ^ rightRotate(a, 13) ^ rightRotate(a, 22)) +
-                ((a & hash[1]) ^ (a & hash[2]) ^ (hash[1] & hash[2]));
+    const w = new Int32Array(64);
+    let h0 = SHA256_INIT_HASH[0];
+    let h1 = SHA256_INIT_HASH[1];
+    let h2 = SHA256_INIT_HASH[2];
+    let h3 = SHA256_INIT_HASH[3];
+    let h4 = SHA256_INIT_HASH[4];
+    let h5 = SHA256_INIT_HASH[5];
+    let h6 = SHA256_INIT_HASH[6];
+    let h7 = SHA256_INIT_HASH[7];
 
-            hash.unshift((temp1 + temp2) | 0);
-            hash[4] = (hash[4] + temp1) | 0;
-            hash.pop();
+    for (let j = 0; j < words.length;) {
+        let a = h0;
+        let b = h1;
+        let c = h2;
+        let d = h3;
+        let e = h4;
+        let f = h5;
+        let g = h6;
+        let h = h7;
+
+        for (let i = 0; i < 64; i++) {
+            let wi;
+            if (i < 16) {
+                wi = words[j++] | 0;
+            } else {
+                const w15 = w[i - 15];
+                const w2 = w[i - 2];
+                const s0 = rightRotate(w15, 7) ^ rightRotate(w15, 18) ^ (w15 >>> 3);
+                const s1 = rightRotate(w2, 17) ^ rightRotate(w2, 19) ^ (w2 >>> 10);
+                wi = (w[i - 16] + s0 + w[i - 7] + s1) | 0;
+            }
+            w[i] = wi;
+
+            const S1 = rightRotate(e, 6) ^ rightRotate(e, 11) ^ rightRotate(e, 25);
+            const ch = (e & f) ^ (~e & g);
+            const temp1 = (h + S1 + ch + SHA256_K[i] + wi) | 0;
+            const S0 = rightRotate(a, 2) ^ rightRotate(a, 13) ^ rightRotate(a, 22);
+            const maj = (a & b) ^ (a & c) ^ (b & c);
+            const temp2 = (S0 + maj) | 0;
+
+            h = g;
+            g = f;
+            f = e;
+            e = (d + temp1) | 0;
+            d = c;
+            c = b;
+            b = a;
+            a = (temp1 + temp2) | 0;
         }
-        for (let i = 0; i < 8; i++) {
-            hash[i] = (hash[i] + oldHash[i]) | 0;
-        }
+
+        h0 = (h0 + a) | 0;
+        h1 = (h1 + b) | 0;
+        h2 = (h2 + c) | 0;
+        h3 = (h3 + d) | 0;
+        h4 = (h4 + e) | 0;
+        h5 = (h5 + f) | 0;
+        h6 = (h6 + g) | 0;
+        h7 = (h7 + h) | 0;
     }
 
+    const finalHash = [h0, h1, h2, h3, h4, h5, h6, h7];
     let result = '';
     for (let i = 0; i < 8; i++) {
         for (let j = 3; j + 1; j--) {
-            const b = (hash[i] >> (j * 8)) & 255;
+            const b = (finalHash[i] >> (j * 8)) & 255;
             result += (b < 16 ? '0' : '') + b.toString(16);
         }
     }
@@ -720,18 +746,38 @@ export default class extends Controller {
             throw new Error('No fresh ALTCHA challenge available.');
         }
 
-        const response = await fetch(this.challengeUrlValue, {
-            method: 'GET',
-            credentials: 'same-origin',
-            headers: { Accept: 'application/json' },
-            signal,
-        });
-
-        if (!response.ok) {
-            throw new Error('Challenge request failed.');
+        const fetchController = new AbortController();
+        const onParentAbort = () => fetchController.abort();
+        if (signal) {
+            if (signal.aborted) {
+                fetchController.abort();
+            } else {
+                signal.addEventListener('abort', onParentAbort, { once: true });
+            }
         }
+        const fetchTimer = setTimeout(() => fetchController.abort(), 15000);
 
-        return response.json();
+        let response;
+        try {
+            response = await fetch(this.challengeUrlValue, {
+                method: 'GET',
+                credentials: 'same-origin',
+                headers: { Accept: 'application/json' },
+                signal: fetchController.signal,
+            });
+
+            if (!response.ok) {
+                throw new Error('Challenge request failed.');
+            }
+
+            // Read the body inside the timeout window so a stalled response stream cannot hang the widget.
+            return await response.json();
+        } finally {
+            clearTimeout(fetchTimer);
+            if (signal) {
+                signal.removeEventListener('abort', onParentAbort);
+            }
+        }
     }
 
     #extractExpiresAt(salt) {

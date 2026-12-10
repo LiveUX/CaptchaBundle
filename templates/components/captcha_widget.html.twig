@@ -10,7 +10,7 @@
 
 {% if this.honeypotEnabled %}
     {% set hpInputId = this.honeypotInputId %}
-    <div aria-hidden="true" style="position:absolute;left:-10000px;top:auto;width:1px;height:1px;overflow:hidden;">
+    <div aria-hidden="true" hidden class="liveux-captcha__honeypot">
         <label for="{{ hpInputId }}">{{ 'widget.honeypot.label'|trans }}</label>
         <input
             id="{{ hpInputId }}"
