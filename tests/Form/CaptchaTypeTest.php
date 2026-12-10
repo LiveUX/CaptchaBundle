@@ -144,6 +144,41 @@ final class CaptchaTypeTest extends TestCase
         self::assertFalse($replayForm->isValid());
     }
 
+    public function testTokenSubmittedUnderFieldNameIsVerifiedAndThemeBindsFieldName(): void
+    {
+        $altcha = new AltchaService('form-test-secret', new ArrayAdapter(), 600);
+        $verifier = new CaptchaVerifier(
+            new StaticCaptchaSettingsProvider(new CaptchaSettings(
+                provider: CaptchaProvider::ALTCHA,
+                altchaDifficulty: 5000,
+                enabledForms: ['contact'],
+            )),
+            $altcha,
+            new TurnstileService(new MockHttpClient()),
+        );
+        $requestStack = new RequestStack();
+        $factory = Forms::createFormFactoryBuilder()
+            ->addExtension(new PreloadedExtension([new CaptchaType($verifier, $requestStack)], []))
+            ->getFormFactory();
+
+        $payload = $this->solveChallenge($altcha->createChallenge(5000, 'contact'));
+        self::assertNotNull($payload);
+
+        // A LiveComponent save sends only the bound form values, never a top-level _captcha_token.
+        $requestStack->push(Request::create('/_components/ContactForm/save', 'POST'));
+        $form = $factory->createNamedBuilder('contact', FormType::class)
+            ->add('name', TextType::class)
+            ->add('captcha', CaptchaType::class, ['form_code' => 'contact'])
+            ->getForm();
+        $form->submit(['name' => 'Jane Doe', 'captcha' => $payload]);
+        self::assertTrue($form->isValid());
+        self::assertSame('contact[captcha]', $form->createView()['captcha']->vars['full_name']);
+
+        $root = \dirname(__DIR__, 2);
+        self::assertStringContainsString(':tokenName="full_name"', (string) file_get_contents($root . '/templates/form/captcha_widget.html.twig'));
+        self::assertStringContainsString('name="{{ this.tokenInputName }}"', (string) file_get_contents($root . '/templates/components/captcha_widget.html.twig'));
+    }
+
     /**
      * @param array{algorithm: string, challenge: string, maxnumber: int, salt: string, signature: string} $challenge
      */

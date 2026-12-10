@@ -490,7 +490,7 @@ public function contact(Request $request, CaptchaVerifier $captchaVerifier): Res
 
 The Stimulus controller handles Turbo Drive (`turbo:before-cache` cleanup and `form.requestSubmit()`) and LiveComponent re-renders (`challengeValueChanged` automatically picks up new inline challenges after validation errors).
 
-If you use `CaptchaType` in a form with `ComponentWithFormTrait`, the token is checked only when a `#[LiveAction]` submits the form. `ComponentWithFormTrait` submits the form on every plain re-render, and checking the single-use token there would use it up before the user saves.
+If you use `CaptchaType` in a form with `ComponentWithFormTrait`, the token is checked only when a `#[LiveAction]` submits the form. `ComponentWithFormTrait` submits the form on every plain re-render, and checking the single-use token there would use it up before the user saves. The form theme names the hidden token input after the field (for example `contact[captcha]`), so `<form data-model="*">` binds it like any other field. The honeypot is not checked in LiveComponent forms, because LiveComponent sends only the bound form values.
 
 Add two writable `#[LiveProp]` fields and one error property to your LiveComponent:
 

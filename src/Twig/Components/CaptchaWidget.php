@@ -19,6 +19,12 @@ final class CaptchaWidget
 
     public ?string $liveModel = null;
 
+    /**
+     * Overrides the name of the hidden token input. CaptchaType passes the field full_name (e.g. "contact[captcha]")
+     * so the token is submitted with the form and LiveComponent forms (data-model="*") can bind it.
+     */
+    public ?string $tokenName = null;
+
     public ?string $honeypotLiveModel = null;
 
     /** @var 'checkbox'|'compact'|'auto'|'invisible'|null */
@@ -84,6 +90,13 @@ final class CaptchaWidget
     public function getTokenField(): string
     {
         return $this->tokenField;
+    }
+
+    public function getTokenInputName(): string
+    {
+        $custom = $this->tokenName !== null ? trim($this->tokenName) : '';
+
+        return $custom !== '' ? $custom : $this->tokenField;
     }
 
     public function getHoneypotField(): string

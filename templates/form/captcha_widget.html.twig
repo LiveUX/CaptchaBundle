@@ -1,6 +1,7 @@
 {% block liveux_captcha_widget %}
     <twig:LiveUX:CaptchaWidget
         :form="captcha_form_code"
+        :tokenName="full_name"
         :mode="captcha_mode"
         :skin="captcha_skin"
         :theme="captcha_theme"

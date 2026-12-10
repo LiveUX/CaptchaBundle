@@ -504,6 +504,15 @@ final class CaptchaSecurityHardeningTest extends TestCase
 
     public function testWidgetTemplateHidesHoneypotWithoutStylesheetAndHasNoInlineStyles(): void
     {
+        $widget = new CaptchaWidget(
+            new StaticCaptchaSettingsProvider(new CaptchaSettings()),
+            new AltchaService('strong-secret', new ArrayAdapter(), 600),
+        );
+        self::assertSame('_captcha_token', $widget->getTokenInputName());
+        $widget->tokenName = '  contact[captcha] ';
+        self::assertSame('contact[captcha]', $widget->getTokenInputName());
+        $widget->tokenName = '   ';
+        self::assertSame('_captcha_token', $widget->getTokenInputName());
         $template = (string) file_get_contents(\dirname(__DIR__, 2) . '/templates/components/captcha_widget.html.twig');
 
         // captcha.css is optional and may load late, so the honeypot must be hidden by HTML alone.
