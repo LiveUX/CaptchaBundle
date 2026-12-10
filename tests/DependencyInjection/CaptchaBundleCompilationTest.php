@@ -152,8 +152,9 @@ final class CaptchaBundleCompilationTest extends TestCase
         self::assertSame([], $amContainer->getExtensionConfig('framework'));
         $amConfigs = $amContainer->getExtensionConfig('asset_mapper');
         self::assertCount(1, $amConfigs);
-        self::assertIsArray($amConfigs[0]);
-        self::assertArrayHasKey('paths', $amConfigs[0]);
+        /** @var array<string, mixed> $firstAmConfig */
+        $firstAmConfig = $amConfigs[0];
+        self::assertArrayHasKey('paths', $firstAmConfig);
     }
 
     public function testSymfonyUxAssetsPackageJsonMatchesControllerAndCssFiles(): void
