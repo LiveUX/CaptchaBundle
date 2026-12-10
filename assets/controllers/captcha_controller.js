@@ -2,6 +2,24 @@
 import { Controller } from '@hotwired/stimulus';
 
 const TURNSTILE_SCRIPT_SRC = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit';
+const TEXT_ENCODER = typeof TextEncoder !== 'undefined' ? new TextEncoder() : null;
+const BATCH_SIZE = 64;
+
+// Precomputed SHA-256 initial hash values and round constants (avoids recomputing primes per iteration).
+const SHA256_INIT_HASH = [
+    0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
+    0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
+];
+const SHA256_K = [
+    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+    0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+    0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+    0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+    0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+    0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+    0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+    0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+];
 
 function loadTurnstileScript() {
     if (window.turnstile) {
@@ -37,42 +55,23 @@ function loadTurnstileScript() {
     return window.__liveuxCaptchaTurnstilePromise;
 }
 
-async function sha256Hex(text) {
-    if (window.crypto && window.crypto.subtle) {
-        const data = new TextEncoder().encode(text);
-        const hashBuffer = await window.crypto.subtle.digest('SHA-256', data);
-        const bytes = new Uint8Array(hashBuffer);
-        let hex = '';
-        for (let i = 0; i < bytes.length; i++) {
-            hex += bytes[i].toString(16).padStart(2, '0');
-        }
-        return hex;
+function bytesToHex(buffer) {
+    const bytes = new Uint8Array(buffer);
+    let hex = '';
+    for (let i = 0; i < bytes.length; i++) {
+        const b = bytes[i];
+        hex += (b < 16 ? '0' : '') + b.toString(16);
     }
-
-    return sha256FallbackHex(text);
+    return hex;
 }
 
-// Compact pure-JS SHA-256 fallback for non-secure HTTP contexts (e.g. local LAN testing)
+// Fast pure-JS SHA-256 fallback for non-secure HTTP contexts (e.g. local LAN testing)
 function sha256FallbackHex(ascii) {
     const rightRotate = (value, amount) => (value >>> amount) | (value << (32 - amount));
-    const mathPow = Math.pow;
-    const maxWord = mathPow(2, 32);
+    const maxWord = 4294967296;
     const words = [];
     const asciiBitLength = ascii.length * 8;
-    const hash = [];
-    const k = [];
-    let primeCounter = 0;
-    const isComposite = {};
-
-    for (let candidate = 2; primeCounter < 64; candidate++) {
-        if (!isComposite[candidate]) {
-            for (let i = 0; i < 313; i += candidate) {
-                isComposite[i] = candidate;
-            }
-            hash[primeCounter] = (mathPow(candidate, 0.5) * maxWord) | 0;
-            k[primeCounter++] = (mathPow(candidate, 1 / 3) * maxWord) | 0;
-        }
-    }
+    const hash = SHA256_INIT_HASH.slice(0);
 
     ascii += '\x80';
     while ((ascii.length % 64) - 56) {
@@ -85,27 +84,27 @@ function sha256FallbackHex(ascii) {
     words[words.length] = (asciiBitLength / maxWord) | 0;
     words[words.length] = asciiBitLength;
 
+    const w = new Array(64);
     for (let j = 0; j < words.length;) {
-        const w = words.slice(j, (j += 16));
         const oldHash = hash.slice(0);
         for (let i = 0; i < 64; i++) {
             const w15 = w[i - 15];
             const w2 = w[i - 2];
             const a = hash[0];
             const e = hash[4];
+            const wi = i < 16
+                ? (words[j++] | 0)
+                : (w[i - 16] +
+                      (rightRotate(w15, 7) ^ rightRotate(w15, 18) ^ (w15 >>> 3)) +
+                      w[i - 7] +
+                      (rightRotate(w2, 17) ^ rightRotate(w2, 19) ^ (w2 >>> 10))) | 0;
+            w[i] = wi;
             const temp1 =
                 hash[7] +
                 (rightRotate(e, 6) ^ rightRotate(e, 11) ^ rightRotate(e, 25)) +
                 ((e & hash[5]) ^ (~e & hash[6])) +
-                k[i] +
-                (w[i] =
-                    i < 16
-                        ? w[i]
-                        : (w[i - 16] +
-                              (rightRotate(w15, 7) ^ rightRotate(w15, 18) ^ (w15 >>> 3)) +
-                              w[i - 7] +
-                              (rightRotate(w2, 17) ^ rightRotate(w2, 19) ^ (w2 >>> 10))) |
-                          0);
+                SHA256_K[i] +
+                wi;
             const temp2 =
                 (rightRotate(a, 2) ^ rightRotate(a, 13) ^ rightRotate(a, 22)) +
                 ((a & hash[1]) ^ (a & hash[2]) ^ (hash[1] & hash[2]));
@@ -127,6 +126,82 @@ function sha256FallbackHex(ascii) {
         }
     }
     return result;
+}
+
+// Inline Web Worker source for off-main-thread batched SHA-256 Proof-of-Work solving.
+const WORKER_SOURCE = `
+const enc = new TextEncoder();
+const toHex = (buf) => {
+    const b = new Uint8Array(buf);
+    let h = '';
+    for (let i = 0; i < b.length; i++) h += (b[i] < 16 ? '0' : '') + b[i].toString(16);
+    return h;
+};
+self.onmessage = async (e) => {
+    const { salt, challenge, max } = e.data;
+    if (!self.crypto || !self.crypto.subtle) {
+        self.postMessage({ fallback: true });
+        return;
+    }
+    try {
+        const batch = ${BATCH_SIZE};
+        for (let start = 0; start <= max; start += batch) {
+            const end = Math.min(max, start + batch - 1);
+            const promises = [];
+            for (let n = start; n <= end; n++) {
+                promises.push(self.crypto.subtle.digest('SHA-256', enc.encode(salt + n)));
+            }
+            const results = await Promise.all(promises);
+            for (let i = 0; i < results.length; i++) {
+                if (toHex(results[i]) === challenge) {
+                    self.postMessage({ found: start + i });
+                    return;
+                }
+            }
+        }
+        self.postMessage({ found: -1 });
+    } catch {
+        self.postMessage({ fallback: true });
+    }
+};
+`;
+
+async function solvePowInMainThread(salt, targetChallenge, max, signal) {
+    if (typeof crypto !== 'undefined' && crypto.subtle && TEXT_ENCODER) {
+        for (let start = 0; start <= max; start += BATCH_SIZE) {
+            if (signal?.aborted) {
+                return -1;
+            }
+            const end = Math.min(max, start + BATCH_SIZE - 1);
+            const promises = [];
+            for (let n = start; n <= end; n++) {
+                promises.push(crypto.subtle.digest('SHA-256', TEXT_ENCODER.encode(salt + n)));
+            }
+            const buffers = await Promise.all(promises);
+            for (let i = 0; i < buffers.length; i++) {
+                if (bytesToHex(buffers[i]) === targetChallenge) {
+                    return start + i;
+                }
+            }
+            if ((start / BATCH_SIZE) % 8 === 0) {
+                await new Promise((r) => setTimeout(r, 0));
+            }
+        }
+        return -1;
+    }
+
+    for (let n = 0; n <= max; n++) {
+        if (signal?.aborted) {
+            return -1;
+        }
+        if (sha256FallbackHex(salt + n) === targetChallenge) {
+            return n;
+        }
+        if (n % 500 === 0) {
+            await new Promise((r) => setTimeout(r, 0));
+        }
+    }
+    return -1;
 }
 
 export default class extends Controller {
@@ -168,9 +243,11 @@ export default class extends Controller {
     }
 
     connect() {
+        this._disconnected = false;
         this._widgetId = null;
-        this._solving = false;
         this._solvePromise = null;
+        this._activeWorker = null;
+        this._abortController = null;
         this._inlineChallengeUsed = false;
         this._form = this.element.closest('form');
         this._onReset = (event) => {
@@ -196,7 +273,7 @@ export default class extends Controller {
                 event.preventDefault();
                 event.stopImmediatePropagation();
                 this.solveAltcha().then((ok) => {
-                    if (ok && this._form) {
+                    if (ok && !this._disconnected && this._form) {
                         this._form.requestSubmit(submitter || undefined);
                     }
                 });
@@ -239,6 +316,8 @@ export default class extends Controller {
     }
 
     disconnect() {
+        this._disconnected = true;
+        this.#abortInFlight();
         window.removeEventListener('liveux:captcha:reset', this._onReset);
         window.removeEventListener('captcha:reset', this._onReset);
         document.removeEventListener('turbo:before-cache', this._onTurboBeforeCache);
@@ -258,6 +337,7 @@ export default class extends Controller {
     }
 
     reset() {
+        this.#abortInFlight();
         this.#setToken('');
 
         if (this.providerValue === 'turnstile' && this._widgetId !== null && window.turnstile) {
@@ -269,18 +349,17 @@ export default class extends Controller {
         }
 
         if (this.providerValue === 'altcha') {
-            this._solving = false;
             this._solvePromise = null;
             this.#setAltchaState('idle', this.labelIdleValue, this.statusIdleValue);
-            if (this.modeValue === 'auto' || this.modeValue === 'invisible') {
+            if (!this._disconnected && (this.modeValue === 'auto' || this.modeValue === 'invisible')) {
                 void this.solveAltcha();
             }
         }
     }
 
     #resetForCache() {
+        this.#abortInFlight();
         this.#setToken('');
-        this._solving = false;
         this._solvePromise = null;
 
         if (this.providerValue === 'turnstile' && this._widgetId !== null && window.turnstile) {
@@ -297,9 +376,27 @@ export default class extends Controller {
         }
     }
 
+    #abortInFlight() {
+        if (this._abortController) {
+            this._abortController.abort();
+            this._abortController = null;
+        }
+        if (this._activeWorker) {
+            try {
+                this._activeWorker.terminate();
+            } catch {
+                // ignore worker cleanup errors
+            }
+            this._activeWorker = null;
+        }
+    }
+
     async solveAltcha(event) {
         if (event) {
             event.preventDefault();
+        }
+        if (this._disconnected) {
+            return false;
         }
         if (this._solvePromise) {
             return this._solvePromise;
@@ -314,26 +411,24 @@ export default class extends Controller {
             return false;
         }
 
-        this._solving = true;
         this.#setAltchaState('loading', this.labelLoadingValue, this.statusLoadingValue);
+        const controller = new AbortController();
+        this._abortController = controller;
 
         this._solvePromise = (async () => {
             try {
-                const data = await this.#acquireAltchaChallenge();
-                const max = Number(data.maxnumber) || 20000;
+                const data = await this.#acquireAltchaChallenge(controller.signal);
+                if (this._disconnected || controller.signal.aborted) {
+                    return false;
+                }
+
+                const max = Math.min(200000, Math.max(100, Number(data.maxnumber) || 20000));
                 const salt = String(data.salt || '');
                 const targetChallenge = String(data.challenge || '');
-                let foundNumber = -1;
+                const foundNumber = await this.#solvePow(salt, targetChallenge, max, controller.signal);
 
-                for (let n = 0; n <= max; n++) {
-                    const candidate = await sha256Hex(salt + n);
-                    if (candidate === targetChallenge) {
-                        foundNumber = n;
-                        break;
-                    }
-                    if (n % 400 === 0) {
-                        await new Promise((r) => setTimeout(r, 0));
-                    }
+                if (this._disconnected || controller.signal.aborted) {
+                    return false;
                 }
 
                 if (foundNumber < 0) {
@@ -355,12 +450,16 @@ export default class extends Controller {
 
                 return true;
             } catch {
-                this.#setToken('');
-                this.#setAltchaState('error', this.labelErrorValue, this.statusErrorValue);
+                if (!this._disconnected && !controller.signal.aborted) {
+                    this.#setToken('');
+                    this.#setAltchaState('error', this.labelErrorValue, this.statusErrorValue);
+                }
 
                 return false;
             } finally {
-                this._solving = false;
+                if (this._abortController === controller) {
+                    this._abortController = null;
+                }
                 this._solvePromise = null;
             }
         })();
@@ -368,7 +467,69 @@ export default class extends Controller {
         return this._solvePromise;
     }
 
-    async #acquireAltchaChallenge() {
+    async #solvePow(salt, targetChallenge, max, signal) {
+        // Prefer an inline Web Worker when crypto.subtle and Blob Workers are available (0 ms UI jank).
+        if (typeof Worker !== 'undefined' && typeof Blob !== 'undefined' && typeof URL !== 'undefined' && typeof crypto !== 'undefined' && crypto.subtle) {
+            const workerResult = await new Promise((resolve) => {
+                let blobUrl = null;
+                let worker = null;
+                const cleanup = () => {
+                    if (worker) {
+                        try {
+                            worker.terminate();
+                        } catch {
+                            // ignore
+                        }
+                        if (this._activeWorker === worker) {
+                            this._activeWorker = null;
+                        }
+                        worker = null;
+                    }
+                    if (blobUrl) {
+                        URL.revokeObjectURL(blobUrl);
+                        blobUrl = null;
+                    }
+                };
+
+                try {
+                    const blob = new Blob([WORKER_SOURCE], { type: 'application/javascript' });
+                    blobUrl = URL.createObjectURL(blob);
+                    worker = new Worker(blobUrl);
+                    this._activeWorker = worker;
+
+                    worker.onmessage = (e) => {
+                        const msg = e.data || {};
+                        cleanup();
+                        resolve(msg.fallback ? null : (typeof msg.found === 'number' ? msg.found : -1));
+                    };
+                    worker.onerror = () => {
+                        cleanup();
+                        resolve(null);
+                    };
+
+                    if (signal) {
+                        signal.addEventListener('abort', () => {
+                            cleanup();
+                            resolve(-1);
+                        }, { once: true });
+                    }
+
+                    worker.postMessage({ salt, challenge: targetChallenge, max });
+                } catch {
+                    cleanup();
+                    resolve(null);
+                }
+            });
+
+            if (workerResult !== null) {
+                return workerResult;
+            }
+        }
+
+        return solvePowInMainThread(salt, targetChallenge, max, signal);
+    }
+
+    async #acquireAltchaChallenge(signal) {
         if (!this._inlineChallengeUsed && this.hasChallengeValue && this.challengeValue) {
             try {
                 const parsed = JSON.parse(this.challengeValue);
@@ -390,6 +551,7 @@ export default class extends Controller {
             method: 'GET',
             credentials: 'same-origin',
             headers: { Accept: 'application/json' },
+            signal,
         });
 
         if (!response.ok) {
@@ -419,11 +581,11 @@ export default class extends Controller {
 
         try {
             const turnstile = await loadTurnstileScript();
-            if (!turnstile || !this.hasTurnstileBoxTarget) {
+            if (this._disconnected || !turnstile || !this.hasTurnstileBoxTarget) {
                 return;
             }
 
-            this.turnstileBoxTarget.innerHTML = '';
+            this.turnstileBoxTarget.replaceChildren();
             this._widgetId = turnstile.render(this.turnstileBoxTarget, {
                 sitekey: this.siteKeyValue,
                 theme: this.themeValue || 'auto',
@@ -434,7 +596,7 @@ export default class extends Controller {
                 'error-callback': () => this.#setToken(''),
             });
         } catch {
-            if (this.hasTurnstileBoxTarget) {
+            if (!this._disconnected && this.hasTurnstileBoxTarget) {
                 const p = document.createElement('p');
                 p.className = 'liveux-captcha__turnstile-error';
                 p.textContent = this.turnstileErrorValue;

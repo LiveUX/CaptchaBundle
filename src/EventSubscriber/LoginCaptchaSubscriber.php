@@ -53,16 +53,11 @@ final readonly class LoginCaptchaSubscriber implements EventSubscriberInterface
             return;
         }
 
-        $token = (string) ($request->request->get($this->tokenField)
-            ?? $request->request->get('cf-turnstile-response')
-            ?? '');
-        $honeypot = (string) $request->request->get($this->honeypotField, '');
-
-        $error = $this->captchaVerifier->verify(
-            token: $token,
+        $error = $this->captchaVerifier->verifyRequest(
+            request: $request,
             formCode: $formCode,
-            clientIp: $request->getClientIp(),
-            honeypotValue: $honeypot,
+            tokenField: $this->tokenField,
+            honeypotField: $this->honeypotField,
         );
 
         if ($error !== null) {

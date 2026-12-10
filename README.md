@@ -155,6 +155,9 @@ liveux_captcha:
     # Cache pool used to store single-use ALTCHA signatures (replay protection)
     cache_pool: cache.app
 
+    # Optional Symfony LockFactory service ID to prevent concurrent ALTCHA replay race conditions
+    lock_factory: lock.default.factory
+
     # Optional Symfony RateLimiterFactory service ID for /_captcha/altcha-challenge
     rate_limiter: limiter.captcha_challenge
 
@@ -196,6 +199,7 @@ liveux_captcha:
         site_key: '%env(default::TURNSTILE_SITE_KEY)%'
         secret_key: '%env(default::TURNSTILE_SECRET_KEY)%'
         timeout: 5.0           # HTTP timeout in seconds (1.0..30.0)
+        allowed_hostnames: []  # Optional hostname allowlist verified against siteverify response
 ```
 
 ### Understanding `enabled_forms`
@@ -409,7 +413,7 @@ liveux_captcha:
 
 ### Scenario C: Manual Controller Verification (HTML Forms without FormType)
 
-Inject `LiveUX\CaptchaBundle\Service\CaptchaVerifier` into your controller action:
+Inject `LiveUX\CaptchaBundle\Service\CaptchaVerifier` into your controller action and call `verifyRequest()` (handles array-injection safety and `cf-turnstile-response` fallback automatically):
 
 ```php
 use LiveUX\CaptchaBundle\Service\CaptchaVerifier;
@@ -419,17 +423,7 @@ use Symfony\Component\HttpFoundation\Response;
 public function contact(Request $request, CaptchaVerifier $captchaVerifier): Response
 {
     if ($request->isMethod('POST')) {
-        $token = (string) ($request->request->get('_captcha_token')
-            ?? $request->request->get('cf-turnstile-response')
-            ?? '');
-        $honeypot = (string) $request->request->get('_hp_website', '');
-
-        $error = $captchaVerifier->verify(
-            token: $token,
-            formCode: 'contact',
-            clientIp: $request->getClientIp(),
-            honeypotValue: $honeypot,
-        );
+        $error = $captchaVerifier->verifyRequest($request, 'contact');
 
         if ($error !== null) {
             $this->addFlash('error', $error);
@@ -444,7 +438,7 @@ public function contact(Request $request, CaptchaVerifier $captchaVerifier): Res
 }
 ```
 
-`verify()` returns `null` when verification succeeds, or a translated error string when it fails.
+`verifyRequest()` and `verify()` return `null` when verification succeeds, or a translated error string when it fails.
 
 ### Scenario D: Symfony UX LiveComponent and Turbo Compatibility
 

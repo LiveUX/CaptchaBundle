@@ -155,6 +155,9 @@ liveux_captcha:
     # Tek kullanımlık ALTCHA imzalarının saklanacağı önbellek havuzu
     cache_pool: cache.app
 
+    # Opsiyonel: Eşzamanlı ALTCHA tekrar saldırısı (race condition) kilidi için Symfony LockFactory
+    lock_factory: lock.default.factory
+
     # Opsiyonel: /_captcha/altcha-challenge için Symfony RateLimiterFactory servisi
     rate_limiter: limiter.captcha_challenge
 
@@ -196,6 +199,7 @@ liveux_captcha:
         site_key: '%env(default::TURNSTILE_SITE_KEY)%'
         secret_key: '%env(default::TURNSTILE_SECRET_KEY)%'
         timeout: 5.0           # HTTP zaman aşımı (saniye, 1.0..30.0)
+        allowed_hostnames: []  # Opsiyonel: siteverify yanıtındaki hostname doğrulama listesi
 ```
 
 ### `enabled_forms` Nasıl Çalışır?
@@ -409,7 +413,7 @@ liveux_captcha:
 
 ### Senaryo C: Klasik Symfony Controller Formu (FormType Olmadan)
 
-Controller metodunuza `LiveUX\CaptchaBundle\Service\CaptchaVerifier` servisini enjekte edin:
+Controller metodunuza `LiveUX\CaptchaBundle\Service\CaptchaVerifier` servisini enjekte edip tek satırda `verifyRequest()` çağırın (dizi enjeksiyonu koruması ve `cf-turnstile-response` yedeğini otomatik uygular):
 
 ```php
 use LiveUX\CaptchaBundle\Service\CaptchaVerifier;
@@ -419,17 +423,7 @@ use Symfony\Component\HttpFoundation\Response;
 public function iletisim(Request $request, CaptchaVerifier $captchaVerifier): Response
 {
     if ($request->isMethod('POST')) {
-        $token = (string) ($request->request->get('_captcha_token')
-            ?? $request->request->get('cf-turnstile-response')
-            ?? '');
-        $honeypot = (string) $request->request->get('_hp_website', '');
-
-        $hata = $captchaVerifier->verify(
-            token: $token,
-            formCode: 'contact',
-            clientIp: $request->getClientIp(),
-            honeypotValue: $honeypot,
-        );
+        $hata = $captchaVerifier->verifyRequest($request, 'contact');
 
         if ($hata !== null) {
             $this->addFlash('error', $hata);
@@ -444,7 +438,7 @@ public function iletisim(Request $request, CaptchaVerifier $captchaVerifier): Re
 }
 ```
 
-`verify()` metodu doğrulama başarılıysa `null`, başarısızsa kullanıcıya gösterilmeye hazır çevrilmiş hata metnini döndürür.
+`verifyRequest()` ve `verify()` metotları doğrulama başarılıysa `null`, başarısızsa kullanıcıya gösterilmeye hazır çevrilmiş hata metnini döndürür.
 
 ### Senaryo D: Symfony UX LiveComponent ve Turbo Uyumluluğu
 

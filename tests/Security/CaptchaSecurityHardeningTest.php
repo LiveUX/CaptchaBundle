@@ -1,0 +1,169 @@
+<?php
+
+declare(strict_types=1);
+
+namespace LiveUX\CaptchaBundle\Tests\Security;
+
+use LiveUX\CaptchaBundle\Controller\AltchaChallengeController;
+use LiveUX\CaptchaBundle\Enum\CaptchaProvider;
+use LiveUX\CaptchaBundle\Model\CaptchaSettings;
+use LiveUX\CaptchaBundle\Provider\StaticCaptchaSettingsProvider;
+use LiveUX\CaptchaBundle\Service\AltchaService;
+use LiveUX\CaptchaBundle\Service\CaptchaVerifier;
+use LiveUX\CaptchaBundle\Service\TurnstileService;
+use PHPUnit\Framework\TestCase;
+use Psr\Cache\CacheItemInterface;
+use Psr\Cache\CacheItemPoolInterface;
+use Symfony\Component\Cache\Adapter\ArrayAdapter;
+use Symfony\Component\HttpClient\MockHttpClient;
+use Symfony\Component\HttpClient\Response\MockResponse;
+use Symfony\Component\HttpFoundation\Request;
+use Symfony\Component\Lock\LockFactory;
+use Symfony\Component\Lock\Store\InMemoryStore;
+
+final class CaptchaSecurityHardeningTest extends TestCase
+{
+    public function testAltchaRejectsEmptySecretKey(): void
+    {
+        $altcha = new AltchaService('   ', new ArrayAdapter(), 600);
+
+        self::assertFalse($altcha->verify('anything'));
+
+        $this->expectException(\LogicException::class);
+        $altcha->createChallenge(5000);
+    }
+
+    public function testAltchaWithLockFactoryPreventsReplayAndFailsClosedOnCacheSaveError(): void
+    {
+        $lockFactory = new LockFactory(new InMemoryStore());
+        $altcha = new AltchaService('strong-secret', new ArrayAdapter(), 600, lockFactory: $lockFactory);
+
+        $challenge = $altcha->createChallenge(5000);
+        $payload = $this->solve($challenge);
+        self::assertNotNull($payload);
+
+        self::assertTrue($altcha->verify($payload));
+        self::assertFalse($altcha->verify($payload));
+
+        // Fail closed when cache save returns false
+        $failingItem = $this->createStub(CacheItemInterface::class);
+        $failingItem->method('isHit')->willReturn(false);
+        $failingPool = $this->createStub(CacheItemPoolInterface::class);
+        $failingPool->method('getItem')->willReturn($failingItem);
+        $failingPool->method('save')->willReturn(false);
+
+        $altchaFailingCache = new AltchaService('strong-secret', $failingPool, 600);
+        $challenge2 = $altchaFailingCache->createChallenge(5000);
+        $payload2 = $this->solve($challenge2);
+        self::assertNotNull($payload2);
+
+        self::assertFalse($altchaFailingCache->verify($payload2));
+    }
+
+    public function testTurnstileEnforcesTokenLengthHttpStatusAndAllowedHostnames(): void
+    {
+        $requestCount = 0;
+        $httpClient = new MockHttpClient(static function () use (&$requestCount): MockResponse {
+            ++$requestCount;
+
+            return match ($requestCount) {
+                1 => new MockResponse(json_encode(['success' => true, 'hostname' => 'evil.example'], \JSON_THROW_ON_ERROR)),
+                2 => new MockResponse(json_encode(['success' => true, 'hostname' => 'app.example'], \JSON_THROW_ON_ERROR)),
+                default => new MockResponse('Server Error', ['http_code' => 502]),
+            };
+        });
+
+        $turnstile = new TurnstileService(
+            httpClient: $httpClient,
+            allowedHostnames: ['APP.EXAMPLE'],
+        );
+
+        // Oversized token must be rejected without making an outbound HTTP request
+        self::assertFalse($turnstile->verify('secret', str_repeat('a', 5000)));
+        self::assertSame(0, $requestCount);
+
+        // Mismatched hostname rejected
+        self::assertFalse($turnstile->verify('secret', 'token-1'));
+        // Matching hostname (case-insensitive) accepted
+        self::assertTrue($turnstile->verify('secret', 'token-2'));
+        // Non-200 response rejected
+        self::assertFalse($turnstile->verify('secret', 'token-3'));
+    }
+
+    public function testVerifyRequestHandlesArrayInjectionAndEmptyStringTurnstileFallback(): void
+    {
+        $settings = new CaptchaSettings(
+            provider: CaptchaProvider::TURNSTILE,
+            turnstileSiteKey: 'site-key',
+            turnstileSecretKey: 'secret-key',
+            enabledForms: ['login'],
+            honeypotEnabled: true,
+        );
+
+        $httpClient = new MockHttpClient([
+            new MockResponse(json_encode(['success' => true], \JSON_THROW_ON_ERROR)),
+        ]);
+
+        $verifier = new CaptchaVerifier(
+            new StaticCaptchaSettingsProvider($settings),
+            new AltchaService('strong-secret', new ArrayAdapter()),
+            new TurnstileService($httpClient),
+        );
+
+        // 1. Array injection on _captcha_token must NOT throw BadRequestException
+        $arrayTokenRequest = Request::create('/login', 'POST', [
+            '_captcha_token' => ['injected'],
+            '_hp_website' => '',
+        ]);
+        self::assertNotNull($verifier->verifyRequest($arrayTokenRequest, 'login'));
+
+        // 2. Array injection on _hp_website must trigger honeypot rejection without throwing
+        $arrayHoneypotRequest = Request::create('/login', 'POST', [
+            '_captcha_token' => 'token',
+            '_hp_website' => ['bot-value'],
+        ]);
+        self::assertNotNull($verifier->verifyRequest($arrayHoneypotRequest, 'login'));
+
+        // 3. Empty string _captcha_token must fall back to cf-turnstile-response
+        $fallbackRequest = Request::create('/login', 'POST', [
+            '_captcha_token' => '',
+            'cf-turnstile-response' => 'real-turnstile-token',
+            '_hp_website' => '',
+        ]);
+        self::assertNull($verifier->verifyRequest($fallbackRequest, 'login'));
+    }
+
+    public function testChallengeEndpointRejectsRequestsWhenAltchaNotActive(): void
+    {
+        $settings = new CaptchaSettings(provider: CaptchaProvider::DISABLED);
+        $controller = new AltchaChallengeController(
+            new AltchaService('strong-secret', new ArrayAdapter()),
+            new StaticCaptchaSettingsProvider($settings),
+        );
+
+        $response = $controller(Request::create('/_captcha/altcha-challenge', 'GET'));
+        self::assertSame(403, $response->getStatusCode());
+        self::assertSame('noindex, nofollow', $response->headers->get('X-Robots-Tag'));
+        self::assertStringContainsString('no-store', (string) $response->headers->get('Cache-Control'));
+    }
+
+    /**
+     * @param array{algorithm: string, challenge: string, maxnumber: int, salt: string, signature: string} $challenge
+     */
+    private function solve(array $challenge): ?string
+    {
+        for ($n = 0; $n <= $challenge['maxnumber']; ++$n) {
+            if (hash('sha256', $challenge['salt'] . $n) === $challenge['challenge']) {
+                return base64_encode(json_encode([
+                    'algorithm' => $challenge['algorithm'],
+                    'challenge' => $challenge['challenge'],
+                    'number' => $n,
+                    'salt' => $challenge['salt'],
+                    'signature' => $challenge['signature'],
+                ], \JSON_THROW_ON_ERROR));
+            }
+        }
+
+        return null;
+    }
+}

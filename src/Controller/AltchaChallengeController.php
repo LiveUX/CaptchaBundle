@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace LiveUX\CaptchaBundle\Controller;
 
 use LiveUX\CaptchaBundle\Contract\CaptchaSettingsProviderInterface;
+use LiveUX\CaptchaBundle\Enum\CaptchaProvider;
 use LiveUX\CaptchaBundle\Service\AltchaService;
 use LiveUX\CaptchaBundle\Service\CaptchaVerifier;
 use Symfony\Component\HttpFoundation\JsonResponse;
@@ -15,6 +16,11 @@ use Symfony\Contracts\Translation\TranslatorInterface;
 
 final readonly class AltchaChallengeController
 {
+    private const array SECURITY_HEADERS = [
+        'Cache-Control' => 'no-store, private',
+        'X-Robots-Tag' => 'noindex, nofollow',
+    ];
+
     public function __construct(
         private AltchaService $altchaService,
         private CaptchaSettingsProviderInterface $settingsProvider,
@@ -25,6 +31,15 @@ final readonly class AltchaChallengeController
 
     public function __invoke(Request $request): JsonResponse
     {
+        $settings = $this->settingsProvider->getSettings();
+        if ($settings->effectiveProvider() !== CaptchaProvider::ALTCHA) {
+            return new JsonResponse(
+                ['error' => 'ALTCHA provider is not active.'],
+                Response::HTTP_FORBIDDEN,
+                self::SECURITY_HEADERS,
+            );
+        }
+
         if ($this->rateLimiter !== null) {
             $ip = $request->getClientIp() ?? 'unknown';
             $limit = $this->rateLimiter->create($ip)->consume(1);
@@ -37,19 +52,18 @@ final readonly class AltchaChallengeController
                     $message = 'Too many verification requests. Please wait a moment.';
                 }
 
+                $retryAfter = max(1, $limit->getRetryAfter()->getTimestamp() - time());
+
                 return new JsonResponse(
                     ['error' => $message],
                     Response::HTTP_TOO_MANY_REQUESTS,
-                    ['Cache-Control' => 'no-store, private'],
+                    self::SECURITY_HEADERS + ['Retry-After' => (string) $retryAfter],
                 );
             }
         }
 
-        $settings = $this->settingsProvider->getSettings();
         $challenge = $this->altchaService->createChallenge($settings->altchaDifficulty);
 
-        return new JsonResponse($challenge, Response::HTTP_OK, [
-            'Cache-Control' => 'no-store, private',
-        ]);
+        return new JsonResponse($challenge, Response::HTTP_OK, self::SECURITY_HEADERS);
     }
 }

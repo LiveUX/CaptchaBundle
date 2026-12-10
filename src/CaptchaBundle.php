@@ -92,10 +92,22 @@ final class CaptchaBundle extends AbstractBundle
             ? trim($turnstileCfg['secret_key'])
             : null;
         $turnstileTimeout = is_numeric($turnstileCfg['timeout'] ?? null) ? (float) $turnstileCfg['timeout'] : 5.0;
+        $turnstileAllowedHostnames = [];
+        if (is_array($turnstileCfg['allowed_hostnames'] ?? null)) {
+            foreach ($turnstileCfg['allowed_hostnames'] as $host) {
+                if (is_string($host) && trim($host) !== '') {
+                    $turnstileAllowedHostnames[] = trim($host);
+                }
+            }
+            $turnstileAllowedHostnames = array_values(array_unique($turnstileAllowedHostnames));
+        }
 
         $cachePool = is_string($config['cache_pool'] ?? null) && trim($config['cache_pool']) !== ''
             ? trim($config['cache_pool'])
             : 'cache.app';
+        $lockFactoryId = is_string($config['lock_factory'] ?? null) && trim($config['lock_factory']) !== ''
+            ? trim($config['lock_factory'])
+            : null;
         $rateLimiterId = is_string($config['rate_limiter'] ?? null) && trim($config['rate_limiter']) !== ''
             ? trim($config['rate_limiter'])
             : null;
@@ -146,10 +158,16 @@ final class CaptchaBundle extends AbstractBundle
         $services->get(AltchaService::class)
             ->arg('$cachePool', service($cachePool))
             ->arg('$ttl', $altchaTtl)
-            ->arg('$hmacNamespace', $altchaHmacNamespace);
+            ->arg('$hmacNamespace', $altchaHmacNamespace)
+            ->arg('$lockFactory', $lockFactoryId !== null ? service($lockFactoryId)->nullOnInvalid() : null);
 
         $services->get(TurnstileService::class)
-            ->arg('$timeout', $turnstileTimeout);
+            ->arg('$timeout', $turnstileTimeout)
+            ->arg('$allowedHostnames', $turnstileAllowedHostnames);
+
+        $services->get(CaptchaVerifier::class)
+            ->arg('$tokenField', $tokenField)
+            ->arg('$honeypotField', $honeypotField);
 
         $services->get(AltchaChallengeController::class)
             ->arg('$rateLimiter', $rateLimiterId !== null ? service($rateLimiterId)->nullOnInvalid() : null);

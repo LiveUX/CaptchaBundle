@@ -8,6 +8,7 @@ use LiveUX\CaptchaBundle\Contract\CaptchaSettingsProviderInterface;
 use LiveUX\CaptchaBundle\Enum\CaptchaProvider;
 use LiveUX\CaptchaBundle\Model\CaptchaSettings;
 use LiveUX\CaptchaBundle\Profiler\CaptchaProfilerRecorder;
+use Symfony\Component\HttpFoundation\Request;
 use Symfony\Contracts\Translation\TranslatorInterface;
 
 final readonly class CaptchaVerifier
@@ -20,6 +21,8 @@ final readonly class CaptchaVerifier
         private TurnstileService $turnstileService,
         private ?TranslatorInterface $translator = null,
         private ?CaptchaProfilerRecorder $profilerRecorder = null,
+        private string $tokenField = '_captcha_token',
+        private string $honeypotField = '_hp_website',
     ) {
     }
 
@@ -31,6 +34,44 @@ final readonly class CaptchaVerifier
     public function isRequiredForForm(string $formCode): bool
     {
         return $this->settingsProvider->getSettings()->isFormEnabled($formCode);
+    }
+
+    /**
+     * Safely extracts CAPTCHA token and honeypot values from an HTTP request without throwing
+     * BadRequestException on non-scalar array payloads, and verifies them.
+     */
+    public function verifyRequest(
+        Request $request,
+        string $formCode,
+        ?string $tokenField = null,
+        ?string $honeypotField = null,
+    ): ?string {
+        $payload = $request->request->all();
+        $primaryKey = $tokenField ?? $this->tokenField;
+        $honeypotKey = $honeypotField ?? $this->honeypotField;
+
+        $primaryToken = $this->extractString($payload[$primaryKey] ?? null);
+        $token = $primaryToken !== ''
+            ? $primaryToken
+            : $this->extractString($payload['cf-turnstile-response'] ?? null);
+
+        $rawHoneypot = $payload[$honeypotKey] ?? null;
+        // Treat non-empty array injection on the honeypot field as a bot signal instead of crashing.
+        $honeypot = is_string($rawHoneypot)
+            ? $rawHoneypot
+            : ((is_array($rawHoneypot) && $rawHoneypot !== []) ? '__non_scalar_honeypot__' : '');
+
+        return $this->verify(
+            token: $token,
+            formCode: $formCode,
+            clientIp: $request->getClientIp(),
+            honeypotValue: $honeypot,
+        );
+    }
+
+    private function extractString(mixed $value): string
+    {
+        return is_string($value) ? trim($value) : '';
     }
 
     /**

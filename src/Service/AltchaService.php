@@ -6,21 +6,32 @@ namespace LiveUX\CaptchaBundle\Service;
 
 use Psr\Cache\CacheItemPoolInterface;
 use Psr\Clock\ClockInterface;
+use Symfony\Component\Lock\LockFactory;
 
 /**
- * Self-hosted ALTCHA (SHA-256 Proof-of-Work + HMAC-SHA256 + single-use replay protection).
+ * Self-hosted ALTCHA (SHA-256 Proof-of-Work + HMAC-SHA256 + lock-safe single-use replay protection).
  */
 final readonly class AltchaService
 {
     private const string CACHE_PREFIX = 'liveux_captcha_altcha_used_sig_';
+    private const string LOCK_PREFIX = 'liveux_captcha_altcha_lock_';
+
+    private string $derivedHmacKey;
+    private bool $hasValidSecret;
 
     public function __construct(
-        private string $secret,
+        string $secret,
         private CacheItemPoolInterface $cachePool,
         private int $ttl = 600,
-        private string $hmacNamespace = 'liveux_captcha_altcha_hmac_v1',
+        string $hmacNamespace = 'liveux_captcha_altcha_hmac_v1',
         private ?ClockInterface $clock = null,
+        private ?LockFactory $lockFactory = null,
     ) {
+        $cleanSecret = trim($secret);
+        $this->hasValidSecret = $cleanSecret !== '';
+        $this->derivedHmacKey = $this->hasValidSecret
+            ? hash('sha256', $hmacNamespace . '|' . $cleanSecret)
+            : '';
     }
 
     /**
@@ -28,13 +39,17 @@ final readonly class AltchaService
      */
     public function createChallenge(int $maxNumber = 20000): array
     {
+        if (!$this->hasValidSecret) {
+            throw new \LogicException('LiveUX CaptchaBundle requires a non-empty secret (APP_SECRET / kernel.secret) to sign ALTCHA challenges.');
+        }
+
         $safeMax = max(5000, min(200000, $maxNumber));
         $secretNumber = random_int(100, $safeMax);
         $expires = $this->nowTimestamp() + max(60, $this->ttl);
         $salt = bin2hex(random_bytes(12)) . '?expires=' . $expires;
 
         $challenge = hash('sha256', $salt . $secretNumber);
-        $signature = hash_hmac('sha256', $challenge, $this->hmacKey());
+        $signature = hash_hmac('sha256', $challenge, $this->derivedHmacKey);
 
         return [
             'algorithm' => 'SHA-256',
@@ -47,6 +62,10 @@ final readonly class AltchaService
 
     public function verify(string $payloadBase64): bool
     {
+        if (!$this->hasValidSecret) {
+            return false;
+        }
+
         $decoded = $this->decodePayload($payloadBase64);
         if ($decoded === null) {
             return false;
@@ -56,7 +75,7 @@ final readonly class AltchaService
             return false;
         }
 
-        $expectedSignature = hash_hmac('sha256', $decoded['challenge'], $this->hmacKey());
+        $expectedSignature = hash_hmac('sha256', $decoded['challenge'], $this->derivedHmacKey);
         if (!hash_equals($expectedSignature, $decoded['signature'])) {
             return false;
         }
@@ -100,7 +119,18 @@ final readonly class AltchaService
         $signature = is_string($data['signature'] ?? null) ? $data['signature'] : '';
         $number = $data['number'] ?? null;
 
-        if ($algorithm !== 'SHA-256' || $challenge === '' || $salt === '' || $signature === '' || !is_int($number) || $number < 0) {
+        if (
+            $algorithm !== 'SHA-256'
+            || strlen($challenge) !== 64
+            || !ctype_xdigit($challenge)
+            || strlen($signature) !== 64
+            || !ctype_xdigit($signature)
+            || $salt === ''
+            || strlen($salt) > 128
+            || !is_int($number)
+            || $number < 0
+            || $number > 1_000_000
+        ) {
             return null;
         }
 
@@ -130,21 +160,26 @@ final readonly class AltchaService
 
     private function consumeSingleUseSignature(string $signature): bool
     {
-        $key = self::CACHE_PREFIX . hash('sha256', $signature);
-        $item = $this->cachePool->getItem($key);
-        if ($item->isHit()) {
+        $sigHash = hash('sha256', $signature);
+        $lock = $this->lockFactory?->createLock(self::LOCK_PREFIX . $sigHash, 5.0);
+
+        if ($lock !== null && !$lock->acquire(true)) {
             return false;
         }
 
-        $item->set(true);
-        $item->expiresAfter(max(60, $this->ttl) + 60);
-        $this->cachePool->save($item);
+        try {
+            $key = self::CACHE_PREFIX . $sigHash;
+            $item = $this->cachePool->getItem($key);
+            if ($item->isHit()) {
+                return false;
+            }
 
-        return true;
-    }
+            $item->set(true);
+            $item->expiresAfter(max(60, $this->ttl) + 60);
 
-    private function hmacKey(): string
-    {
-        return hash('sha256', $this->hmacNamespace . '|' . $this->secret);
+            return $this->cachePool->save($item);
+        } finally {
+            $lock?->release();
+        }
     }
 }

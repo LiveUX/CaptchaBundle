@@ -43,19 +43,31 @@ final class CaptchaType extends AbstractType
 
             $request = $this->requestStack->getCurrentRequest();
             $submittedToken = $event->getData();
-            $token = is_string($submittedToken) && trim($submittedToken) !== ''
-                ? $submittedToken
-                : (string) ($request?->request->get($this->tokenField)
-                    ?? $request?->request->get('cf-turnstile-response')
-                    ?? '');
-            $honeypot = (string) ($request?->request->get($this->honeypotField, '') ?? '');
+            if (is_string($submittedToken) && trim($submittedToken) !== '') {
+                $rawHoneypot = $request?->request->all()[$this->honeypotField] ?? null;
+                $honeypot = is_string($rawHoneypot)
+                    ? $rawHoneypot
+                    : ((is_array($rawHoneypot) && $rawHoneypot !== []) ? '__non_scalar_honeypot__' : '');
 
-            $error = $this->captchaVerifier->verify(
-                token: $token,
-                formCode: $formCode,
-                clientIp: $request?->getClientIp(),
-                honeypotValue: $honeypot,
-            );
+                $error = $this->captchaVerifier->verify(
+                    token: $submittedToken,
+                    formCode: $formCode,
+                    clientIp: $request?->getClientIp(),
+                    honeypotValue: $honeypot,
+                );
+            } elseif ($request !== null) {
+                $error = $this->captchaVerifier->verifyRequest(
+                    request: $request,
+                    formCode: $formCode,
+                    tokenField: $this->tokenField,
+                    honeypotField: $this->honeypotField,
+                );
+            } else {
+                $error = $this->captchaVerifier->verify(
+                    token: '',
+                    formCode: $formCode,
+                );
+            }
 
             if ($error !== null) {
                 $form->addError(new FormError($error));
