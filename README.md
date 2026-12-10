@@ -7,6 +7,7 @@
 </p>
 
 <p align="center">
+  <a href="https://liveux.github.io/CaptchaBundle/"><img src="https://img.shields.io/badge/Playground-Live_Demo-2563EB?style=for-the-badge&logo=googlechrome&logoColor=white" alt="Interactive Live Playground"></a>
   <a href="https://github.com/LiveUX/CaptchaBundle/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/LiveUX/CaptchaBundle/ci.yml?style=for-the-badge&logo=githubactions&logoColor=white&label=CI" alt="CI Status"></a>
   <a href="docs/tr/README.md"><img src="https://img.shields.io/badge/Docs-T%C3%BCrk%C3%A7e-0EA5E9?style=for-the-badge&logo=readthedocs&logoColor=white" alt="Türkçe Dokümantasyon"></a>
   <a href="https://symfony.com"><img src="https://img.shields.io/badge/Symfony-6.4%20|%207.x%20|%208.x-000000?style=for-the-badge&logo=symfony" alt="Symfony 6.4 | 7.x | 8.x"></a>

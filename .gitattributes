@@ -3,11 +3,13 @@
 /.github export-ignore
 /.gitignore export-ignore
 /.gitattributes export-ignore
+/.nojekyll export-ignore
 /.php-cs-fixer.dist.php export-ignore
 /CONTRIBUTING.md export-ignore
 /SECURITY.md export-ignore
 /demo export-ignore
 /docs export-ignore
+/index.html export-ignore
 /phpstan.dist.neon export-ignore
 /phpunit.xml.dist export-ignore
 /tests export-ignore

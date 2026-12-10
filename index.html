@@ -1,0 +1,1715 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>LiveUX CaptchaBundle — Interactive Playground (Zero Backend)</title>
+  <meta name="description" content="Try LiveUX CaptchaBundle live in your browser: real Web Worker SHA-256 ALTCHA Proof-of-Work, live Cloudflare Turnstile test keys, Honeypot, replay and cross-form attack simulators, 5 skins, 4 modes, and dark mode." />
+  <meta property="og:title" content="LiveUX CaptchaBundle — Interactive Playground" />
+  <meta property="og:description" content="Hybrid CAPTCHA for Symfony 6.4 LTS, 7.x & 8.x: self-hosted ALTCHA, Cloudflare Turnstile & Honeypot." />
+  <meta property="og:image" content="https://liveux.github.io/CaptchaBundle/docs/images/banner-light.png" />
+  <link rel="icon" type="image/jpeg" href="./docs/images/liveux-logo.jpg" />
+  <link rel="stylesheet" href="./assets/styles/captcha.css" />
+  <style>
+    :root {
+      --pg-font: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+      --pg-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      --pg-bg: #f4f6fa;
+      --pg-surface: #ffffff;
+      --pg-surface-subtle: #f8fafc;
+      --pg-border: #e2e8f0;
+      --pg-border-strong: #cbd5e1;
+      --pg-text: #0f172a;
+      --pg-muted: #64748b;
+      --pg-primary: #2563eb;
+      --pg-primary-hover: #1d4ed8;
+      --pg-primary-soft: rgba(37, 99, 235, 0.1);
+      --pg-success: #10b981;
+      --pg-success-soft: rgba(16, 185, 129, 0.12);
+      --pg-danger: #dc2626;
+      --pg-danger-soft: rgba(220, 38, 38, 0.1);
+      --pg-warning: #d97706;
+      --pg-warning-soft: rgba(217, 119, 6, 0.12);
+      --pg-shadow: 0 4px 20px -4px rgba(15, 23, 42, 0.08), 0 1px 3px rgba(15, 23, 42, 0.04);
+      --pg-radius: 12px;
+      /* Shadcn token bridge so skin=shadcn adapts cleanly */
+      --background: #ffffff;
+      --foreground: #0f172a;
+      --muted: #f1f5f9;
+      --muted-foreground: #64748b;
+      --input: #cbd5e1;
+      --border: #e2e8f0;
+      --primary: #2563eb;
+      --destructive: #dc2626;
+      --radius: 0.75rem;
+      /* Bootstrap token bridge so skin=bootstrap adapts cleanly */
+      --bs-body-bg: #ffffff;
+      --bs-body-color: #212529;
+      --bs-tertiary-bg: #f8f9fa;
+      --bs-secondary-bg: #e9ecef;
+      --bs-secondary-color: #6c757d;
+      --bs-border-color: #dee2e6;
+      --bs-primary: #0d6efd;
+      --bs-danger: #dc3545;
+      --bs-border-radius: 0.375rem;
+    }
+
+    html[data-theme="dark"] {
+      --pg-bg: #090e1a;
+      --pg-surface: #0f172a;
+      --pg-surface-subtle: #162033;
+      --pg-border: #1e293b;
+      --pg-border-strong: #334155;
+      --pg-text: #f8fafc;
+      --pg-muted: #94a3b8;
+      --pg-primary: #3b82f6;
+      --pg-primary-hover: #60a5fa;
+      --pg-primary-soft: rgba(59, 130, 246, 0.16);
+      --pg-shadow: 0 8px 28px rgba(0, 0, 0, 0.45);
+      --background: #0f172a;
+      --foreground: #f8fafc;
+      --muted: #1e293b;
+      --muted-foreground: #94a3b8;
+      --input: #334155;
+      --border: #1e293b;
+      --primary: #60a5fa;
+      --destructive: #f87171;
+      --bs-body-bg: #0f172a;
+      --bs-body-color: #f8fafc;
+      --bs-tertiary-bg: #1e293b;
+      --bs-secondary-bg: #273449;
+      --bs-secondary-color: #94a3b8;
+      --bs-border-color: #334155;
+      --bs-primary: #60a5fa;
+      --bs-danger: #f87171;
+    }
+
+    * { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      font-family: var(--pg-font);
+      background: var(--pg-bg);
+      color: var(--pg-text);
+      line-height: 1.5;
+      min-height: 100vh;
+    }
+
+    /* Top Header */
+    .topbar {
+      position: sticky;
+      top: 0;
+      z-index: 30;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 12px 22px;
+      background: var(--pg-surface);
+      border-bottom: 1px solid var(--pg-border);
+      backdrop-filter: blur(8px);
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      text-decoration: none;
+      color: inherit;
+    }
+
+    .brand img {
+      width: 36px;
+      height: 36px;
+      border-radius: 9px;
+      object-fit: cover;
+      border: 1px solid var(--pg-border);
+    }
+
+    .brand-title {
+      font-size: 15px;
+      font-weight: 700;
+      letter-spacing: -0.01em;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .brand-sub {
+      font-size: 12px;
+      color: var(--pg-muted);
+    }
+
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 600;
+      background: var(--pg-primary-soft);
+      color: var(--pg-primary);
+    }
+
+    .badge--ok {
+      background: var(--pg-success-soft);
+      color: var(--pg-success);
+    }
+
+    .badge--err {
+      background: var(--pg-danger-soft);
+      color: var(--pg-danger);
+    }
+
+    .badge--warn {
+      background: var(--pg-warning-soft);
+      color: var(--pg-warning);
+    }
+
+    .topbar-actions {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      padding: 7px 12px;
+      font-size: 12.5px;
+      font-weight: 600;
+      font-family: inherit;
+      border-radius: 8px;
+      border: 1px solid var(--pg-border);
+      background: var(--pg-surface);
+      color: var(--pg-text);
+      cursor: pointer;
+      text-decoration: none;
+      transition: background-color 0.15s ease, border-color 0.15s ease, transform 0.1s ease;
+    }
+
+    .btn:hover {
+      background: var(--pg-surface-subtle);
+      border-color: var(--pg-border-strong);
+    }
+
+    .btn:active { transform: translateY(1px); }
+
+    .btn--primary {
+      background: var(--pg-primary);
+      border-color: var(--pg-primary);
+      color: #ffffff;
+    }
+
+    .btn--primary:hover {
+      background: var(--pg-primary-hover);
+      border-color: var(--pg-primary-hover);
+    }
+
+    .btn--danger {
+      color: var(--pg-danger);
+      border-color: rgba(220, 38, 38, 0.35);
+      background: var(--pg-danger-soft);
+    }
+
+    .btn--danger:hover {
+      background: rgba(220, 38, 38, 0.18);
+    }
+
+    .btn--sm {
+      padding: 5px 10px;
+      font-size: 12px;
+    }
+
+    .install-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 6px 11px;
+      border-radius: 8px;
+      border: 1px solid var(--pg-border);
+      background: var(--pg-surface-subtle);
+      font-family: var(--pg-mono);
+      font-size: 11.5px;
+      color: var(--pg-text);
+      cursor: pointer;
+    }
+
+    .install-chip:hover { border-color: var(--pg-primary); }
+
+    /* Main 3-Column Studio Grid */
+    .workspace {
+      max-width: 1440px;
+      margin: 0 auto;
+      padding: 20px;
+      display: grid;
+      grid-template-columns: 310px minmax(0, 1fr) 390px;
+      gap: 18px;
+      align-items: start;
+    }
+
+    @media (max-width: 1180px) {
+      .workspace {
+        grid-template-columns: 300px minmax(0, 1fr);
+      }
+      .inspector-col {
+        grid-column: 1 / -1;
+      }
+    }
+
+    @media (max-width: 820px) {
+      .workspace {
+        grid-template-columns: 1fr;
+        padding: 14px;
+      }
+    }
+
+    .panel {
+      background: var(--pg-surface);
+      border: 1px solid var(--pg-border);
+      border-radius: var(--pg-radius);
+      box-shadow: var(--pg-shadow);
+      overflow: hidden;
+    }
+
+    .panel-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 13px 16px;
+      border-bottom: 1px solid var(--pg-border);
+      background: var(--pg-surface-subtle);
+    }
+
+    .panel-head h2 {
+      margin: 0;
+      font-size: 13.5px;
+      font-weight: 700;
+      letter-spacing: -0.01em;
+    }
+
+    .panel-body {
+      padding: 16px;
+    }
+
+    /* Controls */
+    .field {
+      margin-bottom: 14px;
+    }
+
+    .field:last-child { margin-bottom: 0; }
+
+    .field-label {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 11.5px;
+      font-weight: 600;
+      color: var(--pg-muted);
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      margin-bottom: 6px;
+    }
+
+    .select, .input, .textarea {
+      width: 100%;
+      padding: 8px 11px;
+      font-size: 13px;
+      font-family: inherit;
+      color: var(--pg-text);
+      background: var(--pg-surface);
+      border: 1px solid var(--pg-border-strong);
+      border-radius: 8px;
+      outline: none;
+      transition: border-color 0.15s ease, box-shadow 0.15s ease;
+    }
+
+    .select:focus, .input:focus, .textarea:focus {
+      border-color: var(--pg-primary);
+      box-shadow: 0 0 0 3px var(--pg-primary-soft);
+    }
+
+    .seg {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 4px;
+      padding: 3px;
+      border-radius: 9px;
+      background: var(--pg-surface-subtle);
+      border: 1px solid var(--pg-border);
+    }
+
+    .seg--2 { grid-template-columns: repeat(2, 1fr); }
+    .seg--4 { grid-template-columns: repeat(2, 1fr); }
+
+    .seg button {
+      border: none;
+      background: transparent;
+      color: var(--pg-muted);
+      font-family: inherit;
+      font-size: 12px;
+      font-weight: 600;
+      padding: 6px 8px;
+      border-radius: 7px;
+      cursor: pointer;
+      transition: background-color 0.15s ease, color 0.15s ease;
+    }
+
+    .seg button.active {
+      background: var(--pg-surface);
+      color: var(--pg-text);
+      box-shadow: 0 1px 3px rgba(15, 23, 42, 0.12);
+    }
+
+    .toggle-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 8px 10px;
+      border-radius: 8px;
+      border: 1px solid var(--pg-border);
+      background: var(--pg-surface-subtle);
+      font-size: 12.5px;
+      margin-bottom: 8px;
+    }
+
+    .toggle-row input[type="checkbox"] {
+      width: 16px;
+      height: 16px;
+      accent-color: var(--pg-primary);
+      cursor: pointer;
+    }
+
+    /* Stage / Preview Form */
+    .stage-wrap {
+      padding: 24px;
+      display: flex;
+      flex-direction: column;
+      gap: 18px;
+    }
+
+    .demo-form-card {
+      width: 100%;
+      max-width: 560px;
+      margin: 0 auto;
+      padding: 24px;
+      border-radius: 14px;
+      border: 1px solid var(--pg-border);
+      background: var(--pg-surface-subtle);
+    }
+
+    .demo-form-card--modal {
+      max-width: 430px;
+      box-shadow: 0 20px 44px -12px rgba(15, 23, 42, 0.25);
+      background: var(--pg-surface);
+    }
+
+    .demo-form-title {
+      margin: 0 0 4px;
+      font-size: 17px;
+      font-weight: 700;
+    }
+
+    .demo-form-desc {
+      margin: 0 0 18px;
+      font-size: 13px;
+      color: var(--pg-muted);
+    }
+
+    .form-row {
+      margin-bottom: 14px;
+    }
+
+    .form-row label {
+      display: block;
+      font-size: 12.5px;
+      font-weight: 600;
+      margin-bottom: 5px;
+    }
+
+    .demo-form-card--horizontal .form-row {
+      display: grid;
+      grid-template-columns: 115px minmax(0, 1fr);
+      align-items: center;
+      gap: 12px;
+    }
+
+    .demo-form-card--horizontal .form-row label {
+      text-align: right;
+      margin-bottom: 0;
+    }
+
+    @media (max-width: 560px) {
+      .demo-form-card--horizontal .form-row {
+        grid-template-columns: 1fr;
+      }
+      .demo-form-card--horizontal .form-row label {
+        text-align: left;
+      }
+    }
+
+    .alert-banner {
+      display: none;
+      padding: 11px 14px;
+      border-radius: 9px;
+      font-size: 13px;
+      font-weight: 500;
+      margin-bottom: 14px;
+      border: 1px solid transparent;
+    }
+
+    .alert-banner.show { display: block; }
+    .alert-banner--ok {
+      background: var(--pg-success-soft);
+      border-color: rgba(16, 185, 129, 0.35);
+      color: var(--pg-success);
+    }
+    .alert-banner--err {
+      background: var(--pg-danger-soft);
+      border-color: rgba(220, 38, 38, 0.35);
+      color: var(--pg-danger);
+    }
+    .alert-banner--warn {
+      background: var(--pg-warning-soft);
+      border-color: rgba(217, 119, 6, 0.35);
+      color: var(--pg-warning);
+    }
+
+    .form-actions {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      margin-top: 16px;
+    }
+
+    .attack-bar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      padding: 14px 16px;
+      border-top: 1px solid var(--pg-border);
+      background: var(--pg-surface-subtle);
+    }
+
+    .attack-bar-title {
+      width: 100%;
+      font-size: 11px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      color: var(--pg-muted);
+      margin-bottom: 2px;
+    }
+
+    /* Metrics Strip */
+    .metrics {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 8px;
+      margin-bottom: 14px;
+    }
+
+    .metric-box {
+      padding: 10px 12px;
+      border-radius: 9px;
+      border: 1px solid var(--pg-border);
+      background: var(--pg-surface-subtle);
+    }
+
+    .metric-val {
+      font-size: 16px;
+      font-weight: 700;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .metric-lbl {
+      font-size: 11px;
+      color: var(--pg-muted);
+    }
+
+    /* Verification Log */
+    .log-list {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      max-height: 250px;
+      overflow-y: auto;
+      margin-bottom: 14px;
+    }
+
+    .log-item {
+      padding: 9px 11px;
+      border-radius: 8px;
+      border: 1px solid var(--pg-border);
+      background: var(--pg-surface-subtle);
+      font-size: 12px;
+    }
+
+    .log-item-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 3px;
+    }
+
+    .log-item-meta {
+      font-family: var(--pg-mono);
+      font-size: 11px;
+      color: var(--pg-muted);
+      word-break: break-word;
+    }
+
+    .log-empty {
+      padding: 18px 12px;
+      text-align: center;
+      font-size: 12.5px;
+      color: var(--pg-muted);
+      border: 1px dashed var(--pg-border-strong);
+      border-radius: 8px;
+      margin-bottom: 14px;
+    }
+
+    /* Code Tabs */
+    .code-tabs {
+      display: flex;
+      gap: 4px;
+      margin-bottom: 8px;
+    }
+
+    .code-tabs button {
+      padding: 5px 10px;
+      font-size: 11.5px;
+      font-weight: 600;
+      font-family: inherit;
+      border-radius: 6px;
+      border: 1px solid var(--pg-border);
+      background: var(--pg-surface-subtle);
+      color: var(--pg-muted);
+      cursor: pointer;
+    }
+
+    .code-tabs button.active {
+      background: var(--pg-primary-soft);
+      border-color: var(--pg-primary);
+      color: var(--pg-primary);
+    }
+
+    .code-box {
+      position: relative;
+      border-radius: 9px;
+      border: 1px solid var(--pg-border);
+      background: #0b1120;
+      color: #e2e8f0;
+      padding: 12px 14px;
+      font-family: var(--pg-mono);
+      font-size: 11.5px;
+      line-height: 1.55;
+      overflow-x: auto;
+      white-space: pre;
+    }
+
+    .code-copy {
+      position: absolute;
+      top: 8px;
+      right: 8px;
+      padding: 3px 8px;
+      font-size: 11px;
+      font-family: var(--pg-font);
+      border-radius: 6px;
+      border: 1px solid #334155;
+      background: #1e293b;
+      color: #e2e8f0;
+      cursor: pointer;
+    }
+
+    .code-copy:hover { background: #334155; }
+
+    .payload-preview {
+      margin-top: 12px;
+      padding: 10px 12px;
+      border-radius: 8px;
+      border: 1px solid var(--pg-border);
+      background: var(--pg-surface-subtle);
+      font-family: var(--pg-mono);
+      font-size: 11px;
+      color: var(--pg-muted);
+      word-break: break-all;
+    }
+
+    .honeypot-visible-hint {
+      margin-top: 8px;
+      padding: 8px 10px;
+      border-radius: 8px;
+      border: 1px dashed var(--pg-warning);
+      background: var(--pg-warning-soft);
+      font-size: 12px;
+      display: none;
+    }
+
+    .honeypot-visible-hint.show { display: block; }
+
+    .footer-note {
+      max-width: 1440px;
+      margin: 4px auto 24px;
+      padding: 0 20px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      font-size: 12px;
+      color: var(--pg-muted);
+    }
+
+    .footer-note a {
+      color: var(--pg-primary);
+      text-decoration: none;
+      font-weight: 600;
+    }
+
+    .footer-note a:hover { text-decoration: underline; }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="https://github.com/LiveUX/CaptchaBundle" target="_blank" rel="noopener">
+      <img src="./docs/images/liveux-logo.jpg" alt="LiveUX Logo" />
+      <div>
+        <div class="brand-title">
+          LiveUX CaptchaBundle
+          <span class="badge">v0.0.1</span>
+          <span class="badge badge--ok">Symfony 6.4 · 7.4 · 8.2</span>
+        </div>
+        <div class="brand-sub" data-i18n="subtitle">Interactive Zero-Backend Playground · Real Web Worker ALTCHA &amp; Live Cloudflare Turnstile</div>
+      </div>
+    </a>
+
+    <div class="topbar-actions">
+      <button type="button" class="install-chip" id="copyInstallBtn" title="Copy Composer command">
+        <span>$ composer require liveux/captcha-bundle</span>
+      </button>
+      <button type="button" class="btn btn--sm" id="langToggleBtn">TR / EN</button>
+      <button type="button" class="btn btn--sm" id="themeToggleBtn">Dark Mode</button>
+      <a class="btn btn--sm" href="https://github.com/LiveUX/CaptchaBundle#readme" target="_blank" rel="noopener">Docs</a>
+      <a class="btn btn--sm btn--primary" href="https://github.com/LiveUX/CaptchaBundle" target="_blank" rel="noopener">GitHub</a>
+    </div>
+  </header>
+
+  <main class="workspace">
+    <!-- LEFT: LIVE CONFIGURATOR -->
+    <section class="panel">
+      <div class="panel-head">
+        <h2 data-i18n="configTitle">Configuration</h2>
+        <span class="badge">liveux_captcha.yaml</span>
+      </div>
+      <div class="panel-body">
+        <div class="field">
+          <div class="field-label"><span data-i18n="providerLabel">Provider</span></div>
+          <div class="seg" id="providerSeg">
+            <button type="button" data-provider="altcha" class="active">ALTCHA</button>
+            <button type="button" data-provider="turnstile">Turnstile</button>
+            <button type="button" data-provider="disabled">Disabled</button>
+          </div>
+        </div>
+
+        <div id="altchaOptions">
+          <div class="field">
+            <div class="field-label"><span data-i18n="modeLabel">ALTCHA Mode</span></div>
+            <div class="seg seg--4" id="modeSeg">
+              <button type="button" data-mode="checkbox" class="active">checkbox</button>
+              <button type="button" data-mode="compact">compact</button>
+              <button type="button" data-mode="auto">auto</button>
+              <button type="button" data-mode="invisible">invisible</button>
+            </div>
+          </div>
+
+          <div class="field">
+            <div class="field-label">
+              <span data-i18n="difficultyLabel">PoW Difficulty</span>
+              <span id="difficultyReadout">20,000</span>
+            </div>
+            <select id="difficultySelect" class="select">
+              <option value="5000">5,000 (Fast · ~10 ms)</option>
+              <option value="20000" selected>20,000 (Default · ~35 ms)</option>
+              <option value="50000">50,000 (Medium · ~90 ms)</option>
+              <option value="100000">100,000 (High · ~180 ms)</option>
+            </select>
+          </div>
+        </div>
+
+        <div id="turnstileOptions" style="display:none;">
+          <div class="field">
+            <div class="field-label"><span data-i18n="tsKeyLabel">Official Cloudflare Test Key</span></div>
+            <select id="tsKeySelect" class="select">
+              <option value="1x00000000000000000000AA">Always Passes (1x00...00AA)</option>
+              <option value="3x00000000000000000000FF">Forces Interactive (3x00...00FF)</option>
+              <option value="2x00000000000000000000AB">Always Fails (2x00...00AB)</option>
+            </select>
+          </div>
+          <div class="field">
+            <div class="field-label"><span data-i18n="tsSizeLabel">Turnstile Size</span></div>
+            <select id="tsSizeSelect" class="select">
+              <option value="normal" selected>normal</option>
+              <option value="compact">compact</option>
+              <option value="flexible">flexible</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="field">
+          <div class="field-label"><span data-i18n="skinLabel">CSS Skin</span></div>
+          <select id="skinSelect" class="select">
+            <option value="default" selected>default (Zero-dep neutral)</option>
+            <option value="shadcn">shadcn (Tailwind CSS vars)</option>
+            <option value="bootstrap">bootstrap (Bootstrap 5.3 vars)</option>
+            <option value="minimal">minimal (Transparent flat)</option>
+            <option value="unstyled">unstyled (Bring your own CSS)</option>
+          </select>
+        </div>
+
+        <div class="field">
+          <div class="field-label"><span data-i18n="layoutLabel">Form Layout</span></div>
+          <select id="layoutSelect" class="select">
+            <option value="vertical" selected>Vertical Card (Tailwind / Shadcn)</option>
+            <option value="horizontal">Horizontal Form (Bootstrap 5)</option>
+            <option value="modal">Compact Login Modal</option>
+          </select>
+        </div>
+
+        <div class="field">
+          <div class="field-label"><span data-i18n="securityLabel">Security Layers</span></div>
+          <label class="toggle-row">
+            <span data-i18n="hpToggle">Honeypot Trap (_hp_website)</span>
+            <input type="checkbox" id="honeypotToggle" checked />
+          </label>
+          <label class="toggle-row">
+            <span data-i18n="scopeToggle">Strict Form Scope Binding</span>
+            <input type="checkbox" id="scopeToggle" checked />
+          </label>
+          <label class="toggle-row">
+            <span data-i18n="replayToggle">Single-Use Replay Guard</span>
+            <input type="checkbox" id="replayToggle" checked />
+          </label>
+        </div>
+      </div>
+    </section>
+
+    <!-- CENTER: INTERACTIVE FORM STAGE -->
+    <section class="panel">
+      <div class="panel-head">
+        <h2 data-i18n="stageTitle">Live Form Preview</h2>
+        <span class="badge badge--ok" id="activeModeBadge">ALTCHA · checkbox · default</span>
+      </div>
+
+      <div class="stage-wrap">
+        <form id="demoForm" class="demo-form-card" novalidate>
+          <h3 class="demo-form-title" data-i18n="formTitle">Protected Symfony Login Form</h3>
+          <p class="demo-form-desc" data-i18n="formDesc">Protected by form_code="login". Try submitting without verifying, or trigger a live attack simulation below.</p>
+
+          <div id="formAlert" class="alert-banner" role="alert"></div>
+
+          <!-- Hidden Honeypot Input -->
+          <div aria-hidden="true" style="position:absolute;left:-10000px;top:auto;width:1px;height:1px;overflow:hidden;">
+            <label for="liveux_hp_login">Website</label>
+            <input id="liveux_hp_login" name="_hp_website" type="text" value="" tabindex="-1" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other" />
+          </div>
+
+          <div class="form-row">
+            <label for="demoEmail" data-i18n="emailLabel">Email</label>
+            <input id="demoEmail" class="input" type="email" value="developer@liveux.dev" autocomplete="username" />
+          </div>
+
+          <div class="form-row">
+            <label for="demoPassword" data-i18n="passwordLabel">Password</label>
+            <input id="demoPassword" class="input" type="password" value="correct-horse-battery" autocomplete="current-password" />
+          </div>
+
+          <div class="form-row">
+            <label data-i18n="captchaRowLabel">Security</label>
+            <div>
+              <input type="hidden" id="captchaTokenInput" name="_captcha_token" value="" />
+              <div id="widgetMount"></div>
+              <div id="honeypotHint" class="honeypot-visible-hint"></div>
+            </div>
+          </div>
+
+          <div class="form-actions">
+            <button type="button" class="btn btn--sm" id="resetWidgetBtn" data-i18n="resetBtn">Reset CAPTCHA</button>
+            <button type="submit" class="btn btn--primary" id="submitFormBtn" data-i18n="submitBtn">Sign In</button>
+          </div>
+        </form>
+      </div>
+
+      <div class="attack-bar">
+        <div class="attack-bar-title" data-i18n="attackTitle">Security &amp; Exploit Simulator</div>
+        <button type="button" class="btn btn--sm" id="simMissingBtn" data-i18n="simMissing">Submit Without Verifying</button>
+        <button type="button" class="btn btn--sm btn--danger" id="simHoneypotBtn" data-i18n="simHoneypot">Simulate Bot (Honeypot)</button>
+        <button type="button" class="btn btn--sm btn--danger" id="simReplayBtn" data-i18n="simReplay">Replay Consumed Token</button>
+        <button type="button" class="btn btn--sm btn--danger" id="simCrossFormBtn" data-i18n="simCrossForm">Cross-Form Swap (login → contact)</button>
+      </div>
+    </section>
+
+    <!-- RIGHT: LIVE PROFILER & CODE GENERATOR -->
+    <section class="panel inspector-col">
+      <div class="panel-head">
+        <h2 data-i18n="inspectorTitle">LiveUX Profiler &amp; Code</h2>
+        <button type="button" class="btn btn--sm" id="clearLogBtn" data-i18n="clearLog">Clear</button>
+      </div>
+
+      <div class="panel-body">
+        <div class="metrics">
+          <div class="metric-box">
+            <div class="metric-val" id="metricPass">0</div>
+            <div class="metric-lbl" data-i18n="metricPassed">Passed</div>
+          </div>
+          <div class="metric-box">
+            <div class="metric-val" id="metricFail">0</div>
+            <div class="metric-lbl" data-i18n="metricBlocked">Blocked</div>
+          </div>
+          <div class="metric-box">
+            <div class="metric-val" id="metricTime">—</div>
+            <div class="metric-lbl" data-i18n="metricSolve">Last PoW</div>
+          </div>
+        </div>
+
+        <div class="field-label"><span data-i18n="logLabel">Verification Events</span></div>
+        <div id="logContainer" class="log-list">
+          <div class="log-empty" data-i18n="logEmpty">Interact with the form to inspect real-time verification telemetry.</div>
+        </div>
+
+        <div class="field-label"><span data-i18n="codeLabel">Generated Symfony Code</span></div>
+        <div class="code-tabs" id="codeTabs">
+          <button type="button" data-tab="twig" class="active">Twig Component</button>
+          <button type="button" data-tab="form">FormType</button>
+          <button type="button" data-tab="yaml">YAML Config</button>
+        </div>
+        <div class="code-box">
+          <button type="button" class="code-copy" id="copyCodeBtn">Copy</button>
+          <code id="codeOutput"></code>
+        </div>
+
+        <div class="payload-preview" id="payloadPreview" style="display:none;"></div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer-note">
+    <div>
+      <strong>LiveUX CaptchaBundle</strong> · HKDF-SHA256 · Web Worker Binary PoW · Strict Scope Binding · PHPStan Level 9 · MIT License
+    </div>
+    <div>
+      <a href="https://github.com/LiveUX/CaptchaBundle" target="_blank" rel="noopener">Repository</a> ·
+      <a href="https://github.com/LiveUX/CaptchaBundle/blob/main/docs/tr/README.md" target="_blank" rel="noopener">Türkçe Doküman</a> ·
+      <a href="https://github.com/LiveUX" target="_blank" rel="noopener">LiveUX Ecosystem</a>
+    </div>
+  </footer>
+
+  <script>
+    (() => {
+      const I18N = {
+        en: {
+          subtitle: 'Interactive Zero-Backend Playground · Real Web Worker ALTCHA & Live Cloudflare Turnstile',
+          configTitle: 'Configuration',
+          providerLabel: 'Provider',
+          modeLabel: 'ALTCHA Mode',
+          difficultyLabel: 'PoW Difficulty',
+          tsKeyLabel: 'Official Cloudflare Test Key',
+          tsSizeLabel: 'Turnstile Size',
+          skinLabel: 'CSS Skin',
+          layoutLabel: 'Form Layout',
+          securityLabel: 'Security Layers',
+          hpToggle: 'Honeypot Trap (_hp_website)',
+          scopeToggle: 'Strict Form Scope Binding',
+          replayToggle: 'Single-Use Replay Guard',
+          stageTitle: 'Live Form Preview',
+          formTitle: 'Protected Symfony Login Form',
+          formDesc: 'Protected by form_code="login". Try submitting without verifying, or trigger a live attack simulation below.',
+          emailLabel: 'Email',
+          passwordLabel: 'Password',
+          captchaRowLabel: 'Security',
+          resetBtn: 'Reset CAPTCHA',
+          submitBtn: 'Sign In',
+          attackTitle: 'Security & Exploit Simulator',
+          simMissing: 'Submit Without Verifying',
+          simHoneypot: 'Simulate Bot (Honeypot)',
+          simReplay: 'Replay Consumed Token',
+          simCrossForm: 'Cross-Form Swap (login → contact)',
+          inspectorTitle: 'LiveUX Profiler & Code',
+          clearLog: 'Clear',
+          metricPassed: 'Passed',
+          metricBlocked: 'Blocked',
+          metricSolve: 'Last PoW',
+          logLabel: 'Verification Events',
+          logEmpty: 'Interact with the form to inspect real-time verification telemetry.',
+          codeLabel: 'Generated Symfony Code',
+          altchaIdle: "I'm not a robot",
+          altchaStatusIdle: 'Click to verify',
+          altchaLoading: 'Verifying...',
+          altchaStatusLoading: 'Running SHA-256 Web Worker',
+          altchaVerified: 'Verified',
+          altchaStatusVerified: 'Security check complete',
+          altchaMissing: 'Please complete the security verification.',
+          tsLoading: 'Loading Cloudflare Turnstile...',
+          tsError: 'Turnstile widget failed to load (blocked by browser or test fail key).',
+          disabledNotice: 'CAPTCHA provider is disabled (Honeypot trap remains active when enabled).',
+          alertVerified: 'Server verification PASSED. Single-use token consumed and marked in replay cache.',
+          alertHoneypot: 'BLOCKED: Honeypot field (_hp_website) was filled by a bot.',
+          alertMissing: 'BLOCKED: Please complete the security verification before submitting.',
+          alertReplay: 'BLOCKED: Single-use ALTCHA signature was already consumed (replay attack rejected).',
+          alertScope: 'BLOCKED: Cryptographic HMAC scope mismatch (token bound to "login", rejected on "contact").',
+          alertNeedToken: 'Solve ALTCHA first so there is a real token to test against.',
+          alertDisabledPass: 'Passed (CAPTCHA disabled, honeypot clean).',
+          copied: 'Copied!',
+        },
+        tr: {
+          subtitle: 'Sunucusuz İnteraktif Oyun Alanı · Gerçek Web Worker ALTCHA ve Canlı Cloudflare Turnstile',
+          configTitle: 'Yapılandırma',
+          providerLabel: 'Sağlayıcı',
+          modeLabel: 'ALTCHA Modu',
+          difficultyLabel: 'PoW Zorluğu',
+          tsKeyLabel: 'Resmi Cloudflare Test Anahtarı',
+          tsSizeLabel: 'Turnstile Boyutu',
+          skinLabel: 'CSS Teması (Skin)',
+          layoutLabel: 'Form Düzeni',
+          securityLabel: 'Güvenlik Katmanları',
+          hpToggle: 'Honeypot Tuzağı (_hp_website)',
+          scopeToggle: 'Form Kapsam Kilidi (Scope)',
+          replayToggle: 'Tek Kullanımlık Replay Koruması',
+          stageTitle: 'Canlı Form Önizleme',
+          formTitle: 'Korumalı Symfony Giriş Formu',
+          formDesc: 'form_code="login" ile korunuyor. Doğrulamadan göndermeyi veya aşağıdaki saldırı simülatörlerini deneyin.',
+          emailLabel: 'E-posta',
+          passwordLabel: 'Şifre',
+          captchaRowLabel: 'Güvenlik',
+          resetBtn: 'CAPTCHA Sıfırla',
+          submitBtn: 'Giriş Yap',
+          attackTitle: 'Güvenlik ve Saldırı Simülatörü',
+          simMissing: 'Doğrulamadan Gönder',
+          simHoneypot: 'Bot Simülasyonu (Honeypot)',
+          simReplay: 'Tekrar Kullanım (Replay)',
+          simCrossForm: 'Formlar Arası Değişim (login → contact)',
+          inspectorTitle: 'LiveUX Profiler ve Kod',
+          clearLog: 'Temizle',
+          metricPassed: 'Geçen',
+          metricBlocked: 'Engellenen',
+          metricSolve: 'Son PoW',
+          logLabel: 'Doğrulama Olayları',
+          logEmpty: 'Gerçek zamanlı doğrulama telemetrisini görmek için formu deneyin.',
+          codeLabel: 'Üretilen Symfony Kodu',
+          altchaIdle: 'Robot değilim',
+          altchaStatusIdle: 'Doğrulamak için tıklayın',
+          altchaLoading: 'Doğrulanıyor...',
+          altchaStatusLoading: 'SHA-256 Web Worker çalışıyor',
+          altchaVerified: 'Doğrulandı',
+          altchaStatusVerified: 'Güvenlik kontrolü tamam',
+          altchaMissing: 'Lütfen güvenlik doğrulamasını tamamlayınız.',
+          tsLoading: 'Cloudflare Turnstile yükleniyor...',
+          tsError: 'Turnstile yüklenemedi veya hata test anahtarı tetiklendi.',
+          disabledNotice: 'CAPTCHA sağlayıcısı kapalı (Honeypot aktifse bot engelleme devam eder).',
+          alertVerified: 'Sunucu doğrulaması BAŞARILI. Tek kullanımlık token tüketildi ve replay önbelleğine yazıldı.',
+          alertHoneypot: 'ENGELLENDİ: Gizli honeypot alanı (_hp_website) bot tarafından dolduruldu.',
+          alertMissing: 'ENGELLENDİ: Lütfen göndermeden önce güvenlik doğrulamasını tamamlayın.',
+          alertReplay: 'ENGELLENDİ: Bu tek kullanımlık ALTCHA imzası daha önce tüketildi (replay saldırısı reddedildi).',
+          alertScope: 'ENGELLENDİ: Kriptografik HMAC kapsam uyuşmazlığı ("login" token\'ı "contact" formunda reddedildi).',
+          alertNeedToken: 'Test etmek için önce ALTCHA doğrulamasını bir kez çözün.',
+          alertDisabledPass: 'Geçti (CAPTCHA kapalı, honeypot temiz).',
+          copied: 'Kopyalandı!',
+        },
+      };
+
+      const state = {
+        lang: 'en',
+        theme: 'light',
+        provider: 'altcha',
+        mode: 'checkbox',
+        difficulty: 20000,
+        skin: 'default',
+        layout: 'vertical',
+        tsKey: '1x00000000000000000000AA',
+        tsSize: 'normal',
+        honeypotEnabled: true,
+        scopeEnabled: true,
+        replayEnabled: true,
+        codeTab: 'twig',
+        passCount: 0,
+        failCount: 0,
+        lastPayload: null,
+        lastChallenge: null,
+        usedSignatures: new Set(),
+        turnstileWidgetId: null,
+        solving: false,
+        worker: null,
+        demoHmacSecret: 'liveux-playground-ephemeral-secret-' + Math.random().toString(36).slice(2),
+      };
+
+      const $ = (id) => document.getElementById(id);
+      const t = (key) => (I18N[state.lang] && I18N[state.lang][key]) || I18N.en[key] || key;
+
+      // Real Web Crypto SHA-256 + HMAC-SHA256 helpers (mirrors AltchaService.php)
+      const enc = new TextEncoder();
+      const bytesToHex = (buf) => Array.from(new Uint8Array(buf)).map((b) => b.toString(16).padStart(2, '0')).join('');
+
+      async function sha256Hex(str) {
+        const buf = await crypto.subtle.digest('SHA-256', enc.encode(str));
+        return bytesToHex(buf);
+      }
+
+      async function hmacSha256Hex(message, secret) {
+        const key = await crypto.subtle.importKey(
+          'raw',
+          enc.encode(secret),
+          { name: 'HMAC', hash: 'SHA-256' },
+          false,
+          ['sign']
+        );
+        const sig = await crypto.subtle.sign('HMAC', key, enc.encode(message));
+        return bytesToHex(sig);
+      }
+
+      async function createSignedChallenge(maxNumber, scope) {
+        const randBytes = new Uint8Array(12);
+        crypto.getRandomValues(randBytes);
+        const randomHex = Array.from(randBytes).map((b) => b.toString(16).padStart(2, '0')).join('');
+        const expires = Math.floor(Date.now() / 1000) + 600;
+        const secretNumber = 100 + Math.floor(Math.random() * (maxNumber - 100));
+        const salt = `${randomHex}?expires=${expires}${scope ? '&s=1' : ''}`;
+        const challenge = await sha256Hex(salt + secretNumber);
+        const sigInput = scope ? `${challenge}|${scope}` : challenge;
+        const signature = await hmacSha256Hex(sigInput, state.demoHmacSecret);
+        return { algorithm: 'SHA-256', challenge, maxnumber: maxNumber, salt, signature };
+      }
+
+      // Same zero-allocation 32-byte binary Web Worker PoW solver used by CaptchaBundle
+      const WORKER_CODE = `
+        const enc = new TextEncoder();
+        const hexToBytes = (hex) => {
+          const out = new Uint8Array(hex.length >> 1);
+          for (let i = 0; i < out.length; i++) out[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+          return out;
+        };
+        const matches = (buf, target) => {
+          const b = new Uint8Array(buf);
+          if (b.length !== target.length || b[0] !== target[0]) return false;
+          for (let i = 1; i < b.length; i++) if (b[i] !== target[i]) return false;
+          return true;
+        };
+        self.onmessage = async (e) => {
+          const { salt, challenge, max } = e.data;
+          const target = hexToBytes(challenge);
+          const batch = 64;
+          for (let start = 0; start <= max; start += batch) {
+            const end = Math.min(max, start + batch - 1);
+            const promises = [];
+            for (let n = start; n <= end; n++) {
+              promises.push(self.crypto.subtle.digest('SHA-256', enc.encode(salt + n)));
+            }
+            const results = await Promise.all(promises);
+            for (let i = 0; i < results.length; i++) {
+              if (matches(results[i], target)) {
+                self.postMessage({ found: start + i });
+                return;
+              }
+            }
+          }
+          self.postMessage({ found: -1 });
+        };
+      `;
+
+      function solveChallengeInWorker(challengeData) {
+        return new Promise((resolve) => {
+          if (state.worker) {
+            try { state.worker.terminate(); } catch {}
+            state.worker = null;
+          }
+          const blob = new Blob([WORKER_CODE], { type: 'application/javascript' });
+          const url = URL.createObjectURL(blob);
+          const worker = new Worker(url);
+          state.worker = worker;
+          const cleanup = () => {
+            try { worker.terminate(); } catch {}
+            URL.revokeObjectURL(url);
+            if (state.worker === worker) state.worker = null;
+          };
+          worker.onmessage = (e) => {
+            cleanup();
+            resolve(e.data.found);
+          };
+          worker.onerror = () => {
+            cleanup();
+            resolve(-1);
+          };
+          worker.postMessage({
+            salt: challengeData.salt,
+            challenge: challengeData.challenge,
+            max: challengeData.maxnumber,
+          });
+        });
+      }
+
+      async function verifyAltchaPayload(payloadBase64, expectedScope) {
+        try {
+          const decoded = JSON.parse(atob(payloadBase64));
+          const isScoped = String(decoded.salt || '').includes('&s=1');
+          const cleanScope = state.scopeEnabled ? String(expectedScope || '').trim() : '';
+          if (state.scopeEnabled && isScoped !== (cleanScope !== '')) {
+            return { ok: false, reason: 'scope_mismatch' };
+          }
+          const sigInput = isScoped ? `${decoded.challenge}|${expectedScope}` : decoded.challenge;
+          const expectedSig = await hmacSha256Hex(sigInput, state.demoHmacSecret);
+          if (expectedSig !== decoded.signature) {
+            return { ok: false, reason: 'scope_mismatch' };
+          }
+          const computed = await sha256Hex(decoded.salt + decoded.number);
+          if (computed !== decoded.challenge) {
+            return { ok: false, reason: 'pow_invalid' };
+          }
+          if (state.replayEnabled && state.usedSignatures.has(decoded.signature)) {
+            return { ok: false, reason: 'replay_blocked' };
+          }
+          state.usedSignatures.add(decoded.signature);
+          return { ok: true, reason: 'verified', decoded };
+        } catch {
+          return { ok: false, reason: 'token_invalid' };
+        }
+      }
+
+      // Cloudflare Turnstile loader
+      let turnstilePromise = null;
+      function loadTurnstile() {
+        if (window.turnstile) return Promise.resolve(window.turnstile);
+        if (turnstilePromise) return turnstilePromise;
+        turnstilePromise = new Promise((resolve, reject) => {
+          const s = document.createElement('script');
+          s.src = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit';
+          s.async = true;
+          s.defer = true;
+          s.onload = () => (window.turnstile ? resolve(window.turnstile) : reject(new Error('No turnstile')));
+          s.onerror = () => { turnstilePromise = null; reject(new Error('Load error')); };
+          document.head.appendChild(s);
+        });
+        return turnstilePromise;
+      }
+
+      function showAlert(type, message) {
+        const el = $('formAlert');
+        el.className = `alert-banner show alert-banner--${type}`;
+        el.textContent = message;
+      }
+
+      function hideAlert() {
+        const el = $('formAlert');
+        el.className = 'alert-banner';
+        el.textContent = '';
+      }
+
+      function addLog(passed, formCode, provider, reason, detail, durationMs) {
+        if (passed) state.passCount += 1;
+        else state.failCount += 1;
+        $('metricPass').textContent = String(state.passCount);
+        $('metricFail').textContent = String(state.failCount);
+
+        const list = $('logContainer');
+        const empty = list.querySelector('.log-empty');
+        if (empty) empty.remove();
+
+        const item = document.createElement('div');
+        item.className = 'log-item';
+
+        const top = document.createElement('div');
+        top.className = 'log-item-top';
+
+        const left = document.createElement('strong');
+        left.textContent = `${formCode} · ${provider.toUpperCase()}`;
+
+        const badge = document.createElement('span');
+        badge.className = `badge ${passed ? 'badge--ok' : 'badge--err'}`;
+        badge.textContent = `${passed ? 'PASS' : 'FAIL'} · ${reason}`;
+
+        top.append(left, badge);
+
+        const meta = document.createElement('div');
+        meta.className = 'log-item-meta';
+        meta.textContent = `${detail} (${durationMs.toFixed(1)} ms)`;
+
+        item.append(top, meta);
+        list.prepend(item);
+      }
+
+      function buildAltchaDom() {
+        const root = document.createElement('div');
+        const classes = state.skin === 'unstyled'
+          ? ''
+          : `liveux-captcha liveux-captcha--skin-${state.skin} liveux-captcha--mode-${state.mode}`;
+        root.className = classes;
+        root.dataset.liveuxTheme = state.theme;
+        root.id = 'altchaRoot';
+
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'liveux-captcha__altcha';
+        btn.setAttribute('aria-pressed', 'false');
+        btn.setAttribute('aria-busy', 'false');
+
+        const main = document.createElement('span');
+        main.className = 'liveux-captcha__altcha-main';
+
+        const iconIdle = document.createElement('span');
+        iconIdle.className = 'liveux-captcha__icon liveux-captcha__icon--idle';
+
+        const iconSpin = document.createElement('span');
+        iconSpin.className = 'liveux-captcha__icon liveux-captcha__icon--spin liveux-captcha__hidden';
+        iconSpin.innerHTML = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-6.219-8.56"/></svg>';
+
+        const iconOk = document.createElement('span');
+        iconOk.className = 'liveux-captcha__icon liveux-captcha__icon--ok liveux-captcha__hidden';
+        iconOk.innerHTML = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>';
+
+        const textWrap = document.createElement('span');
+        textWrap.className = 'liveux-captcha__text';
+
+        const lbl = document.createElement('span');
+        lbl.className = 'liveux-captcha__label';
+        lbl.textContent = t('altchaIdle');
+
+        const status = document.createElement('span');
+        status.className = 'liveux-captcha__status';
+        status.setAttribute('aria-live', 'polite');
+        status.textContent = t('altchaStatusIdle');
+
+        textWrap.append(lbl, status);
+        main.append(iconIdle, iconSpin, iconOk, textWrap);
+
+        const badge = document.createElement('span');
+        badge.className = 'liveux-captcha__badge';
+        badge.innerHTML = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/><path d="m9 12 2 2 4-4"/></svg><span>ALTCHA</span>';
+
+        btn.append(main, badge);
+        root.appendChild(btn);
+
+        const setVisual = (visualState, labelText, statusText) => {
+          lbl.textContent = labelText;
+          status.textContent = statusText;
+          iconIdle.classList.toggle('liveux-captcha__hidden', visualState !== 'idle' && visualState !== 'error');
+          iconSpin.classList.toggle('liveux-captcha__hidden', visualState !== 'loading');
+          iconOk.classList.toggle('liveux-captcha__hidden', visualState !== 'verified');
+          btn.setAttribute('aria-busy', visualState === 'loading' ? 'true' : 'false');
+          btn.setAttribute('aria-pressed', visualState === 'verified' ? 'true' : 'false');
+          root.classList.remove('liveux-captcha--loading', 'liveux-captcha--verified', 'liveux-captcha--error');
+          if (visualState !== 'idle') root.classList.add(`liveux-captcha--${visualState}`);
+        };
+
+        root._setVisual = setVisual;
+        root._solve = async () => {
+          if (state.solving) return false;
+          if ($('captchaTokenInput').value !== '') return true;
+          state.solving = true;
+          setVisual('loading', t('altchaLoading'), t('altchaStatusLoading'));
+          const t0 = performance.now();
+          try {
+            const challengeData = await createSignedChallenge(state.difficulty, state.scopeEnabled ? 'login' : null);
+            state.lastChallenge = challengeData;
+            const found = await solveChallengeInWorker(challengeData);
+            const elapsed = performance.now() - t0;
+            if (found < 0) throw new Error('Unsolved');
+            const payloadObj = {
+              algorithm: challengeData.algorithm,
+              challenge: challengeData.challenge,
+              number: found,
+              salt: challengeData.salt,
+              signature: challengeData.signature,
+            };
+            const payloadB64 = btoa(JSON.stringify(payloadObj));
+            $('captchaTokenInput').value = payloadB64;
+            state.lastPayload = payloadB64;
+            $('metricTime').textContent = `${elapsed.toFixed(0)} ms`;
+            setVisual('verified', t('altchaVerified'), `${t('altchaStatusVerified')} (${found.toLocaleString()} hashes · ${elapsed.toFixed(0)} ms)`);
+            const preview = $('payloadPreview');
+            preview.style.display = 'block';
+            preview.textContent = `ALTCHA Token (decoded): number=${found}, salt=${challengeData.salt}, sig=${challengeData.signature.slice(0, 16)}...`;
+            return true;
+          } catch {
+            $('captchaTokenInput').value = '';
+            setVisual('error', t('altchaIdle'), t('altchaMissing'));
+            return false;
+          } finally {
+            state.solving = false;
+          }
+        };
+
+        btn.addEventListener('click', () => { void root._solve(); });
+        return root;
+      }
+
+      async function mountWidget() {
+        const mount = $('widgetMount');
+        $('captchaTokenInput').value = '';
+        $('liveux_hp_login').value = '';
+        $('honeypotHint').className = 'honeypot-visible-hint';
+        $('honeypotHint').textContent = '';
+        hideAlert();
+
+        if (state.turnstileWidgetId !== null && window.turnstile) {
+          try { window.turnstile.remove(state.turnstileWidgetId); } catch {}
+          state.turnstileWidgetId = null;
+        }
+
+        mount.replaceChildren();
+
+        if (state.provider === 'disabled') {
+          const note = document.createElement('div');
+          note.className = 'alert-banner show alert-banner--warn';
+          note.style.marginBottom = '0';
+          note.textContent = t('disabledNotice');
+          mount.appendChild(note);
+        } else if (state.provider === 'altcha') {
+          const altchaRoot = buildAltchaDom();
+          mount.appendChild(altchaRoot);
+          if (state.mode === 'auto' || state.mode === 'invisible') {
+            void altchaRoot._solve();
+          }
+        } else if (state.provider === 'turnstile') {
+          const root = document.createElement('div');
+          root.className = state.skin === 'unstyled' ? '' : `liveux-captcha liveux-captcha--skin-${state.skin}`;
+          root.dataset.liveuxTheme = state.theme;
+          root.id = 'turnstileRoot';
+
+          const box = document.createElement('div');
+          box.className = 'liveux-captcha__turnstile';
+          const loading = document.createElement('span');
+          loading.className = 'liveux-captcha__turnstile-loading';
+          loading.textContent = t('tsLoading');
+          box.appendChild(loading);
+          root.appendChild(box);
+          mount.appendChild(root);
+
+          try {
+            const ts = await loadTurnstile();
+            if (state.provider !== 'turnstile') return;
+            box.replaceChildren();
+            state.turnstileWidgetId = ts.render(box, {
+              sitekey: state.tsKey,
+              theme: state.theme,
+              size: state.tsSize,
+              language: state.lang,
+              action: 'login',
+              callback: (token) => {
+                root.classList.remove('liveux-captcha--error');
+                root.classList.add('liveux-captcha--verified');
+                $('captchaTokenInput').value = token;
+                const preview = $('payloadPreview');
+                preview.style.display = 'block';
+                preview.textContent = `Turnstile Token: ${token.slice(0, 48)}... (action="login")`;
+              },
+              'expired-callback': () => {
+                root.classList.remove('liveux-captcha--verified');
+                $('captchaTokenInput').value = '';
+              },
+              'error-callback': () => {
+                root.classList.remove('liveux-captcha--verified');
+                root.classList.add('liveux-captcha--error');
+                $('captchaTokenInput').value = '';
+                showAlert('err', t('tsError'));
+              },
+            });
+          } catch {
+            const p = document.createElement('p');
+            p.className = 'liveux-captcha__turnstile-error';
+            p.textContent = t('tsError');
+            box.replaceChildren(p);
+          }
+        }
+
+        updateBadgesAndCode();
+      }
+
+      function updateBadgesAndCode() {
+        const badgeText = state.provider === 'altcha'
+          ? `ALTCHA · ${state.mode} · ${state.skin}`
+          : state.provider === 'turnstile'
+            ? `Turnstile · ${state.tsSize} · ${state.skin}`
+            : `Disabled · Honeypot ${state.honeypotEnabled ? 'ON' : 'OFF'}`;
+        $('activeModeBadge').textContent = badgeText;
+
+        const formCard = $('demoForm');
+        formCard.className = 'demo-form-card';
+        if (state.layout === 'horizontal') formCard.classList.add('demo-form-card--horizontal');
+        if (state.layout === 'modal') formCard.classList.add('demo-form-card--modal');
+
+        let code = '';
+        if (state.codeTab === 'twig') {
+          code = `<twig:LiveUX:CaptchaWidget\n    form="login"\n    mode="${state.mode}"\n    skin="${state.skin}"\n    theme="${state.theme}"${state.provider === 'turnstile' ? `\n    turnstileSize="${state.tsSize}"` : ''}\n/>`;
+        } else if (state.codeTab === 'form') {
+          code = `$builder->add('captcha', CaptchaType::class, [\n    'form_code' => 'login',\n    'mode' => '${state.mode}',\n    'skin' => '${state.skin}',\n    'theme' => '${state.theme}',${state.provider === 'turnstile' ? `\n    'turnstile_size' => '${state.tsSize}',` : ''}\n]);`;
+        } else {
+          code = `liveux_captcha:\n    provider: ${state.provider}\n    honeypot_enabled: ${state.honeypotEnabled ? 'true' : 'false'}\n    enabled_forms: [login, register, contact]\n    login_routes:\n        app_login: login\n    altcha:\n        difficulty: ${state.difficulty}\n        inline_challenge: true\n    turnstile:\n        site_key: '%env(TURNSTILE_SITE_KEY)%'\n        secret_key: '%env(TURNSTILE_SECRET_KEY)%'\n        allowed_hostnames: ['example.com']\n        enforce_action: ${state.scopeEnabled ? 'true' : 'false'}\n    widget:\n        mode: ${state.mode}\n        skin: ${state.skin}\n        theme: ${state.theme}\n        turnstile_size: ${state.tsSize}`;
+        }
+        $('codeOutput').textContent = code;
+      }
+
+      async function handleVerifySubmit(overrideScope = 'login', overrideToken = null) {
+        const started = performance.now();
+        const hpValue = $('liveux_hp_login').value.trim();
+
+        if (state.honeypotEnabled && hpValue !== '') {
+          const dt = performance.now() - started;
+          showAlert('err', t('alertHoneypot'));
+          addLog(false, overrideScope, state.provider, 'honeypot_triggered', `_hp_website="${hpValue}"`, dt);
+          return;
+        }
+
+        if (state.provider === 'disabled') {
+          const dt = performance.now() - started;
+          showAlert('ok', t('alertDisabledPass'));
+          addLog(true, overrideScope, 'disabled', 'skipped', 'Honeypot clean', dt);
+          return;
+        }
+
+        let token = overrideToken !== null ? overrideToken : $('captchaTokenInput').value.trim();
+        if (token === '' && state.provider === 'altcha' && (state.mode === 'auto' || state.mode === 'invisible')) {
+          const altchaRoot = $('altchaRoot');
+          if (altchaRoot && altchaRoot._solve) {
+            await altchaRoot._solve();
+            token = $('captchaTokenInput').value.trim();
+          }
+        }
+
+        if (token === '') {
+          const dt = performance.now() - started;
+          const altchaRoot = $('altchaRoot');
+          if (altchaRoot && altchaRoot._setVisual) {
+            altchaRoot._setVisual('error', t('altchaIdle'), t('altchaMissing'));
+          }
+          const tsRoot = $('turnstileRoot');
+          if (tsRoot) tsRoot.classList.add('liveux-captcha--error');
+          showAlert('err', t('alertMissing'));
+          addLog(false, overrideScope, state.provider, 'token_missing', 'Client submit guard + server rejected empty token', dt);
+          return;
+        }
+
+        if (state.provider === 'altcha') {
+          const result = await verifyAltchaPayload(token, overrideScope);
+          const dt = performance.now() - started;
+          if (!result.ok) {
+            const msg = result.reason === 'replay_blocked'
+              ? t('alertReplay')
+              : result.reason === 'scope_mismatch'
+                ? t('alertScope')
+                : t('alertMissing');
+            showAlert('err', msg);
+            addLog(false, overrideScope, 'altcha', result.reason, `scope=${overrideScope}`, dt);
+            return;
+          }
+          showAlert('ok', t('alertVerified'));
+          addLog(true, overrideScope, 'altcha', 'verified', `PoW #${result.decoded.number} · scope=${overrideScope}`, dt);
+          return;
+        }
+
+        if (state.provider === 'turnstile') {
+          const dt = performance.now() - started;
+          if (state.scopeEnabled && overrideScope !== 'login') {
+            showAlert('err', t('alertScope'));
+            addLog(false, overrideScope, 'turnstile', 'action_mismatch', `expected="${overrideScope}", actual="login"`, dt);
+            return;
+          }
+          if (state.replayEnabled && state.usedSignatures.has(token)) {
+            showAlert('err', t('alertReplay'));
+            addLog(false, overrideScope, 'turnstile', 'replay_blocked', 'Cloudflare Turnstile token already spent', dt);
+            return;
+          }
+          state.usedSignatures.add(token);
+          showAlert('ok', t('alertVerified'));
+          addLog(true, overrideScope, 'turnstile', 'verified', `action="login" · token=${token.slice(0, 14)}...`, dt);
+        }
+      }
+
+      function applyTranslations() {
+        document.querySelectorAll('[data-i18n]').forEach((el) => {
+          el.textContent = t(el.dataset.i18n);
+        });
+        $('langToggleBtn').textContent = state.lang === 'en' ? 'Türkçe' : 'English';
+        $('themeToggleBtn').textContent = state.theme === 'light'
+          ? (state.lang === 'tr' ? 'Koyu Tema' : 'Dark Mode')
+          : (state.lang === 'tr' ? 'Açık Tema' : 'Light Mode');
+      }
+
+      // Wire Controls
+      $('providerSeg').addEventListener('click', (e) => {
+        const btn = e.target.closest('button[data-provider]');
+        if (!btn) return;
+        state.provider = btn.dataset.provider;
+        $('providerSeg').querySelectorAll('button').forEach((b) => b.classList.toggle('active', b === btn));
+        $('altchaOptions').style.display = state.provider === 'altcha' ? 'block' : 'none';
+        $('turnstileOptions').style.display = state.provider === 'turnstile' ? 'block' : 'none';
+        void mountWidget();
+      });
+
+      $('modeSeg').addEventListener('click', (e) => {
+        const btn = e.target.closest('button[data-mode]');
+        if (!btn) return;
+        state.mode = btn.dataset.mode;
+        $('modeSeg').querySelectorAll('button').forEach((b) => b.classList.toggle('active', b === btn));
+        void mountWidget();
+      });
+
+      $('difficultySelect').addEventListener('change', (e) => {
+        state.difficulty = Number(e.target.value);
+        $('difficultyReadout').textContent = state.difficulty.toLocaleString();
+        void mountWidget();
+      });
+
+      $('tsKeySelect').addEventListener('change', (e) => {
+        state.tsKey = e.target.value;
+        void mountWidget();
+      });
+
+      $('tsSizeSelect').addEventListener('change', (e) => {
+        state.tsSize = e.target.value;
+        void mountWidget();
+      });
+
+      $('skinSelect').addEventListener('change', (e) => {
+        state.skin = e.target.value;
+        void mountWidget();
+      });
+
+      $('layoutSelect').addEventListener('change', (e) => {
+        state.layout = e.target.value;
+        updateBadgesAndCode();
+      });
+
+      $('honeypotToggle').addEventListener('change', (e) => {
+        state.honeypotEnabled = e.target.checked;
+        updateBadgesAndCode();
+      });
+
+      $('scopeToggle').addEventListener('change', (e) => {
+        state.scopeEnabled = e.target.checked;
+        void mountWidget();
+      });
+
+      $('replayToggle').addEventListener('change', (e) => {
+        state.replayEnabled = e.target.checked;
+      });
+
+      $('themeToggleBtn').addEventListener('click', () => {
+        state.theme = state.theme === 'light' ? 'dark' : 'light';
+        document.documentElement.dataset.theme = state.theme;
+        document.documentElement.classList.toggle('dark', state.theme === 'dark');
+        applyTranslations();
+        void mountWidget();
+      });
+
+      $('langToggleBtn').addEventListener('click', () => {
+        state.lang = state.lang === 'en' ? 'tr' : 'en';
+        document.documentElement.lang = state.lang;
+        applyTranslations();
+        void mountWidget();
+      });
+
+      $('codeTabs').addEventListener('click', (e) => {
+        const btn = e.target.closest('button[data-tab]');
+        if (!btn) return;
+        state.codeTab = btn.dataset.tab;
+        $('codeTabs').querySelectorAll('button').forEach((b) => b.classList.toggle('active', b === btn));
+        updateBadgesAndCode();
+      });
+
+      $('copyCodeBtn').addEventListener('click', async () => {
+        try {
+          await navigator.clipboard.writeText($('codeOutput').textContent);
+          $('copyCodeBtn').textContent = t('copied');
+          setTimeout(() => { $('copyCodeBtn').textContent = 'Copy'; }, 1400);
+        } catch {}
+      });
+
+      $('copyInstallBtn').addEventListener('click', async () => {
+        try {
+          await navigator.clipboard.writeText('composer require liveux/captcha-bundle');
+          const span = $('copyInstallBtn').querySelector('span');
+          const orig = span.textContent;
+          span.textContent = t('copied');
+          setTimeout(() => { span.textContent = orig; }, 1400);
+        } catch {}
+      });
+
+      $('demoForm').addEventListener('submit', (e) => {
+        e.preventDefault();
+        void handleVerifySubmit('login');
+      });
+
+      $('resetWidgetBtn').addEventListener('click', () => { void mountWidget(); });
+
+      $('clearLogBtn').addEventListener('click', () => {
+        state.passCount = 0;
+        state.failCount = 0;
+        $('metricPass').textContent = '0';
+        $('metricFail').textContent = '0';
+        const list = $('logContainer');
+        list.replaceChildren();
+        const empty = document.createElement('div');
+        empty.className = 'log-empty';
+        empty.dataset.i18n = 'logEmpty';
+        empty.textContent = t('logEmpty');
+        list.appendChild(empty);
+      });
+
+      // Security Attack Simulator Buttons
+      $('simMissingBtn').addEventListener('click', () => {
+        $('captchaTokenInput').value = '';
+        void handleVerifySubmit('login', '');
+      });
+
+      $('simHoneypotBtn').addEventListener('click', () => {
+        $('liveux_hp_login').value = 'https://spam-bot.example';
+        const hint = $('honeypotHint');
+        hint.className = 'honeypot-visible-hint show';
+        hint.textContent = 'Bot injected _hp_website="https://spam-bot.example"';
+        void handleVerifySubmit('login');
+        $('liveux_hp_login').value = '';
+      });
+
+      $('simReplayBtn').addEventListener('click', async () => {
+        const token = $('captchaTokenInput').value.trim() || state.lastPayload || '';
+        if (!token) {
+          showAlert('warn', t('alertNeedToken'));
+          return;
+        }
+        let sigKey = token;
+        try {
+          const decoded = JSON.parse(atob(token));
+          if (decoded && typeof decoded.signature === 'string') {
+            sigKey = decoded.signature;
+          }
+        } catch {}
+        // First call consumes it if not yet consumed; second call demonstrates replay rejection
+        if (!state.usedSignatures.has(sigKey)) {
+          await handleVerifySubmit('login', token);
+        }
+        await handleVerifySubmit('login', token);
+      });
+
+      $('simCrossFormBtn').addEventListener('click', async () => {
+        const token = $('captchaTokenInput').value.trim() || state.lastPayload || '';
+        if (!token) {
+          showAlert('warn', t('alertNeedToken'));
+          return;
+        }
+        await handleVerifySubmit('contact', token);
+      });
+
+      applyTranslations();
+      void mountWidget();
+    })();
+  </script>
+</body>
+</html>
