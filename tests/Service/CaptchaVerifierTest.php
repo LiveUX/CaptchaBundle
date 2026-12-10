@@ -122,6 +122,21 @@ final class CaptchaVerifierTest extends TestCase
         self::assertFalse($altcha->verify($payload, 'other_form'), 'Scoped inline challenge must not verify under another form code.');
         self::assertTrue($altcha->verify($payload, 'login'));
 
+        // Switching form code on the same widget instance must regenerate a new scoped challenge
+        $settingsAll = new CaptchaSettings(
+            provider: CaptchaProvider::ALTCHA,
+            altchaDifficulty: 5000,
+            enabledForms: ['login', 'contact'],
+        );
+        $multiWidget = new CaptchaWidget(new StaticCaptchaSettingsProvider($settingsAll), $altcha, urlGenerator: null);
+        $multiWidget->form = 'login';
+        $loginJson = $multiWidget->getInlineChallengeJson();
+        $multiWidget->form = 'contact';
+        $contactJson = $multiWidget->getInlineChallengeJson();
+        self::assertNotNull($loginJson);
+        self::assertNotNull($contactJson);
+        self::assertNotSame($loginJson, $contactJson);
+
         $widget->inlineChallenge = false;
         self::assertNull($widget->getInlineChallengeJson());
     }

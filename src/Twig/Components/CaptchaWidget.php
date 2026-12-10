@@ -41,6 +41,8 @@ final class CaptchaWidget
 
     private ?string $cachedInlineChallengeJson = null;
 
+    private ?string $cachedInlineChallengeForm = null;
+
     private ?string $instanceSuffix = null;
 
     public function __construct(
@@ -126,9 +128,11 @@ final class CaptchaWidget
             return null;
         }
 
-        if ($this->cachedInlineChallengeJson === null) {
-            $challenge = $this->altchaService->createChallenge($this->getSettings()->altchaDifficulty, $this->form);
+        $cleanForm = trim($this->form);
+        if ($this->cachedInlineChallengeJson === null || $this->cachedInlineChallengeForm !== $cleanForm) {
+            $challenge = $this->altchaService->createChallenge($this->getSettings()->altchaDifficulty, $cleanForm);
             $this->cachedInlineChallengeJson = json_encode($challenge, \JSON_THROW_ON_ERROR);
+            $this->cachedInlineChallengeForm = $cleanForm;
         }
 
         return $this->cachedInlineChallengeJson;

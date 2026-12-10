@@ -19,7 +19,7 @@
 
 **Diller:** [English](../../README.md) | Türkçe
 
-`LiveUX\CaptchaBundle`, Symfony 6.4, 7.2 ve 8.x projelerine tek bir merkezden bot koruması ekler. Tek bir Twig bileşeni, tek bir Symfony FormType (`CaptchaType`), tek bir Stimulus controller, framework'ten bağımsız CSS ve tek bir sunucu doğrulayıcısı üzerinden üç farklı çalışma modunu yönetmenizi sağlar.
+`LiveUX\CaptchaBundle`, Symfony 6.4, 7.x ve 8.x projelerine tek bir merkezden bot koruması ekler. Tek bir Twig bileşeni, tek bir Symfony FormType (`CaptchaType`), tek bir Stimulus controller, framework'ten bağımsız CSS ve tek bir sunucu doğrulayıcısı üzerinden üç farklı çalışma modunu yönetmenizi sağlar.
 
 ![LiveUX CaptchaBundle Light Mode Showcase](../images/showcase-light.png)
 

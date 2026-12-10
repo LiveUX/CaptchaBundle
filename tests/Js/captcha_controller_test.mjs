@@ -157,6 +157,7 @@ test('Stimulus controller executes solveAltcha, #setToken, reset, and disconnect
         Error,
         JSON,
         parseInt,
+        queueMicrotask,
         window: {
             addEventListener: (type, fn) => windowListeners.set(type, fn),
             removeEventListener: (type) => windowListeners.delete(type),

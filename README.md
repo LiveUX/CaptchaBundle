@@ -19,7 +19,7 @@
 
 **Languages:** English | [Türkçe](docs/tr/README.md)
 
-`LiveUX\CaptchaBundle` adds bot protection to Symfony 6.4, 7.2, and 8.x applications. It combines three protection methods behind one Twig component, one Symfony FormType (`CaptchaType`), one Stimulus controller, and one PHP verifier service.
+`LiveUX\CaptchaBundle` adds bot protection to Symfony 6.4, 7.x, and 8.x applications. It combines three protection methods behind one Twig component, one Symfony FormType (`CaptchaType`), one Stimulus controller, and one PHP verifier service.
 
 ![LiveUX CaptchaBundle Light Mode Showcase](docs/images/showcase-light.png)
 

@@ -311,8 +311,12 @@ export default class extends Controller {
                 this.reset();
             }
         };
-        this._onFormReset = () => {
-            this.reset();
+        this._onFormReset = (event) => {
+            queueMicrotask(() => {
+                if (!this._disconnected && !event.defaultPrevented) {
+                    this.reset();
+                }
+            });
         };
         this._onFormFocus = () => {
             if (!this.hasTokenInputTarget || this.tokenInputTarget.value === '') {
@@ -422,11 +426,15 @@ export default class extends Controller {
             'liveux-captcha--error'
         );
 
-        if (this.providerValue === 'turnstile' && this._widgetId !== null && window.turnstile) {
-            try {
-                window.turnstile.reset(this._widgetId);
-            } catch {
-                // ignore reset errors
+        if (this.providerValue === 'turnstile') {
+            if (this._widgetId !== null && window.turnstile) {
+                try {
+                    window.turnstile.reset(this._widgetId);
+                } catch {
+                    // ignore reset errors
+                }
+            } else if (!this._disconnected) {
+                void this.#mountTurnstile();
             }
         }
 

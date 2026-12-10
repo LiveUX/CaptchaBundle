@@ -1125,35 +1125,75 @@
         };
       `;
 
-      function solveChallengeInWorker(challengeData) {
-        return new Promise((resolve) => {
-          if (state.worker) {
-            try { state.worker.terminate(); } catch {}
-            state.worker = null;
+      async function solveChallengeInMainThread(challengeData) {
+        const target = new Uint8Array(challengeData.challenge.length >> 1);
+        for (let i = 0; i < target.length; i++) {
+          target[i] = parseInt(challengeData.challenge.slice(i * 2, i * 2 + 2), 16);
+        }
+        const batch = 64;
+        for (let start = 0; start <= challengeData.maxnumber; start += batch) {
+          const end = Math.min(challengeData.maxnumber, start + batch - 1);
+          const promises = [];
+          for (let n = start; n <= end; n++) {
+            promises.push(crypto.subtle.digest('SHA-256', enc.encode(challengeData.salt + n)));
           }
-          const blob = new Blob([WORKER_CODE], { type: 'application/javascript' });
-          const url = URL.createObjectURL(blob);
-          const worker = new Worker(url);
-          state.worker = worker;
-          const cleanup = () => {
-            try { worker.terminate(); } catch {}
-            URL.revokeObjectURL(url);
-            if (state.worker === worker) state.worker = null;
-          };
-          worker.onmessage = (e) => {
-            cleanup();
-            resolve(e.data.found);
-          };
-          worker.onerror = () => {
-            cleanup();
-            resolve(-1);
-          };
-          worker.postMessage({
-            salt: challengeData.salt,
-            challenge: challengeData.challenge,
-            max: challengeData.maxnumber,
+          const results = await Promise.all(promises);
+          for (let i = 0; i < results.length; i++) {
+            const b = new Uint8Array(results[i]);
+            if (b[0] !== target[0]) continue;
+            let eq = true;
+            for (let j = 1; j < b.length; j++) {
+              if (b[j] !== target[j]) { eq = false; break; }
+            }
+            if (eq) return start + i;
+          }
+          if ((start / batch) % 8 === 0) await new Promise((r) => setTimeout(r, 0));
+        }
+        return -1;
+      }
+
+      async function solveChallengeInWorker(challengeData) {
+        if (typeof Worker !== 'undefined' && typeof Blob !== 'undefined' && typeof URL !== 'undefined') {
+          const workerFound = await new Promise((resolve) => {
+            if (state.worker) {
+              try { state.worker.terminate(); } catch {}
+              state.worker = null;
+            }
+            let url = null;
+            let worker = null;
+            let settled = false;
+            const finish = (val) => {
+              if (settled) return;
+              settled = true;
+              if (worker) {
+                try { worker.terminate(); } catch {}
+                if (state.worker === worker) state.worker = null;
+              }
+              if (url) URL.revokeObjectURL(url);
+              resolve(val);
+            };
+            try {
+              const blob = new Blob([WORKER_CODE], { type: 'application/javascript' });
+              url = URL.createObjectURL(blob);
+              worker = new Worker(url);
+              state.worker = worker;
+              worker.onmessage = (e) => finish(typeof e.data?.found === 'number' ? e.data.found : null);
+              worker.onerror = () => finish(null);
+              worker.onmessageerror = () => finish(null);
+              worker.postMessage({
+                salt: challengeData.salt,
+                challenge: challengeData.challenge,
+                max: challengeData.maxnumber,
+              });
+            } catch {
+              finish(null);
+            }
           });
-        });
+          if (workerFound !== null) {
+            return workerFound;
+          }
+        }
+        return solveChallengeInMainThread(challengeData);
       }
 
       async function verifyAltchaPayload(payloadBase64, expectedScope) {
