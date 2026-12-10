@@ -281,6 +281,45 @@ final class CaptchaSecurityHardeningTest extends TestCase
         self::assertFalse($settings->isFormEnabled('   '));
     }
 
+    public function testChallengeEndpointRejectsEmptyEnabledFormsAndDisabledCaptchaTypeSkipsValidation(): void
+    {
+        $emptyFormsSettings = new CaptchaSettings(
+            provider: CaptchaProvider::ALTCHA,
+            enabledForms: [],
+        );
+        $controller = new AltchaChallengeController(
+            new AltchaService('strong-secret', new ArrayAdapter()),
+            new StaticCaptchaSettingsProvider($emptyFormsSettings),
+        );
+
+        $response = $controller(Request::create('/_captcha/altcha-challenge', 'GET'));
+        self::assertSame(403, $response->getStatusCode());
+        self::assertSame('no-cache', $response->headers->get('Pragma'));
+
+        $activeSettings = new CaptchaSettings(
+            provider: CaptchaProvider::ALTCHA,
+            enabledForms: ['contact'],
+        );
+        $verifier = new CaptchaVerifier(
+            new StaticCaptchaSettingsProvider($activeSettings),
+            new AltchaService('strong-secret', new ArrayAdapter()),
+            new TurnstileService(new MockHttpClient()),
+        );
+        $requestStack = new RequestStack();
+        $requestStack->push(Request::create('/contact', 'POST', ['_captcha_token' => '']));
+
+        $factory = Forms::createFormFactoryBuilder()
+            ->addExtension(new PreloadedExtension([new CaptchaType($verifier, $requestStack)], []))
+            ->getFormFactory();
+
+        $form = $factory->createBuilder(FormType::class)
+            ->add('captcha', CaptchaType::class, ['form_code' => 'contact', 'disabled' => true])
+            ->getForm();
+        $form->submit([]);
+
+        self::assertTrue($form->isValid());
+    }
+
     /**
      * @param array{algorithm: string, challenge: string, maxnumber: int, salt: string, signature: string} $challenge
      */

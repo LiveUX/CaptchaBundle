@@ -272,6 +272,7 @@ export default class extends Controller {
         this._solvePromise = null;
         this._activeWorker = null;
         this._abortController = null;
+        this._expiryTimer = null;
         this._inlineChallengeUsed = false;
         this._form = this.element.closest('form');
         this._onReset = (event) => {
@@ -425,6 +426,10 @@ export default class extends Controller {
     }
 
     #abortInFlight() {
+        if (this._expiryTimer !== null) {
+            clearTimeout(this._expiryTimer);
+            this._expiryTimer = null;
+        }
         if (this._abortController) {
             this._abortController.abort();
             this._abortController = null;
@@ -437,6 +442,29 @@ export default class extends Controller {
             }
             this._activeWorker = null;
         }
+    }
+
+    #scheduleTokenExpiry(salt) {
+        if (this._expiryTimer !== null) {
+            clearTimeout(this._expiryTimer);
+            this._expiryTimer = null;
+        }
+        const expiresAt = this.#extractExpiresAt(salt);
+        if (expiresAt === null) {
+            return;
+        }
+        const delayMs = (expiresAt - Math.floor(Date.now() / 1000) - 5) * 1000;
+        if (delayMs <= 0) {
+            return;
+        }
+        // Cap timeout to max signed 32-bit int to prevent immediate-fire overflow in browsers.
+        const safeDelay = Math.min(delayMs, 2147483647);
+        this._expiryTimer = setTimeout(() => {
+            this._expiryTimer = null;
+            if (!this._disconnected && this.hasTokenInputTarget && this.tokenInputTarget.value !== '') {
+                this.reset();
+            }
+        }, safeDelay);
     }
 
     async solveAltcha(event) {
@@ -457,7 +485,8 @@ export default class extends Controller {
         const controller = new AbortController();
         this._abortController = controller;
 
-        this._solvePromise = (async () => {
+        let solvePromise = null;
+        solvePromise = (async () => {
             try {
                 const data = await this.#acquireAltchaChallenge(controller.signal);
                 if (this._disconnected || controller.signal.aborted) {
@@ -489,6 +518,7 @@ export default class extends Controller {
 
                 this.#setToken(payload);
                 this.#setAltchaState('verified', this.labelVerifiedValue, this.statusVerifiedValue);
+                this.#scheduleTokenExpiry(salt);
 
                 return true;
             } catch {
@@ -502,20 +532,46 @@ export default class extends Controller {
                 if (this._abortController === controller) {
                     this._abortController = null;
                 }
-                this._solvePromise = null;
+                if (this._solvePromise === solvePromise) {
+                    this._solvePromise = null;
+                }
             }
         })();
 
-        return this._solvePromise;
+        this._solvePromise = solvePromise;
+
+        return solvePromise;
     }
 
     async #solvePow(salt, targetChallenge, max, signal) {
+        if (signal?.aborted) {
+            return -1;
+        }
+
         // Prefer an inline Web Worker when crypto.subtle and Blob Workers are available (0 ms UI jank).
         if (typeof Worker !== 'undefined' && typeof Blob !== 'undefined' && typeof URL !== 'undefined' && typeof crypto !== 'undefined' && crypto.subtle) {
             const workerResult = await new Promise((resolve) => {
                 let blobUrl = null;
                 let worker = null;
-                const cleanup = () => {
+                let settled = false;
+                let watchdog = null;
+
+                const onAbort = () => {
+                    finish(-1);
+                };
+
+                const finish = (value) => {
+                    if (settled) {
+                        return;
+                    }
+                    settled = true;
+                    if (watchdog !== null) {
+                        clearTimeout(watchdog);
+                        watchdog = null;
+                    }
+                    if (signal) {
+                        signal.removeEventListener('abort', onAbort);
+                    }
                     if (worker) {
                         try {
                             worker.terminate();
@@ -531,6 +587,7 @@ export default class extends Controller {
                         URL.revokeObjectURL(blobUrl);
                         blobUrl = null;
                     }
+                    resolve(value);
                 };
 
                 try {
@@ -539,31 +596,23 @@ export default class extends Controller {
                     worker = new Worker(blobUrl);
                     this._activeWorker = worker;
 
+                    // Fall back to main thread if a strict CSP silently blocks the Blob worker.
+                    watchdog = setTimeout(() => finish(null), 15000);
+
                     worker.onmessage = (e) => {
                         const msg = e.data || {};
-                        cleanup();
-                        resolve(msg.fallback ? null : (typeof msg.found === 'number' ? msg.found : -1));
+                        finish(msg.fallback ? null : (typeof msg.found === 'number' ? msg.found : -1));
                     };
-                    worker.onerror = () => {
-                        cleanup();
-                        resolve(null);
-                    };
-                    worker.onmessageerror = () => {
-                        cleanup();
-                        resolve(null);
-                    };
+                    worker.onerror = () => finish(null);
+                    worker.onmessageerror = () => finish(null);
 
                     if (signal) {
-                        signal.addEventListener('abort', () => {
-                            cleanup();
-                            resolve(-1);
-                        }, { once: true });
+                        signal.addEventListener('abort', onAbort, { once: true });
                     }
 
                     worker.postMessage({ salt, challenge: targetChallenge, max });
                 } catch {
-                    cleanup();
-                    resolve(null);
+                    finish(null);
                 }
             });
 
@@ -607,13 +656,25 @@ export default class extends Controller {
         return response.json();
     }
 
-    #isChallengeFresh(salt) {
+    #extractExpiresAt(salt) {
+        if (typeof salt !== 'string') {
+            return null;
+        }
         const parts = salt.split('?expires=');
         if (parts.length !== 2) {
-            return true;
+            return null;
         }
         const expiresAt = Number(parts[1].split('&')[0]);
-        if (!Number.isFinite(expiresAt)) {
+
+        return Number.isFinite(expiresAt) ? expiresAt : null;
+    }
+
+    #isChallengeFresh(salt) {
+        if (typeof salt !== 'string' || !salt.includes('?expires=')) {
+            return true;
+        }
+        const expiresAt = this.#extractExpiresAt(salt);
+        if (expiresAt === null) {
             return false;
         }
 

@@ -37,7 +37,7 @@ final class CaptchaType extends AbstractType
 
         $builder->addEventListener(FormEvents::POST_SUBMIT, function (FormEvent $event) use ($formCode): void {
             $form = $event->getForm();
-            if (!$form->isSubmitted()) {
+            if (!$form->isSubmitted() || $form->isDisabled()) {
                 return;
             }
 

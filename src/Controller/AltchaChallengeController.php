@@ -17,7 +17,8 @@ use Symfony\Contracts\Translation\TranslatorInterface;
 final readonly class AltchaChallengeController
 {
     private const array SECURITY_HEADERS = [
-        'Cache-Control' => 'no-store, private',
+        'Cache-Control' => 'no-store, no-cache, must-revalidate, private',
+        'Pragma' => 'no-cache',
         'X-Robots-Tag' => 'noindex, nofollow',
     ];
 
@@ -55,7 +56,7 @@ final readonly class AltchaChallengeController
         }
 
         $settings = $this->settingsProvider->getSettings();
-        if ($settings->effectiveProvider() !== CaptchaProvider::ALTCHA) {
+        if ($settings->effectiveProvider() !== CaptchaProvider::ALTCHA || $settings->enabledForms === []) {
             return new JsonResponse(
                 ['error' => 'ALTCHA provider is not active.'],
                 Response::HTTP_FORBIDDEN,
