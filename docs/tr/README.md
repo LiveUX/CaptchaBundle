@@ -490,6 +490,8 @@ public function iletisim(Request $request, CaptchaVerifier $captchaVerifier): Re
 
 Stimulus controller, Turbo Drive (`turbo:before-cache` temizliği ve `form.requestSubmit()`) ile LiveComponent yeniden render akışlarını (`challengeValueChanged` ile yeni inline bulmacayı otomatik algılama) dahili olarak destekler.
 
+`CaptchaType` alanını `ComponentWithFormTrait` kullanan bir formda kullanırsanız, token yalnızca formu bir `#[LiveAction]` gönderdiğinde kontrol edilir. `ComponentWithFormTrait` her yeniden render'da formu gönderir. Tek kullanımlık token orada kontrol edilseydi, kullanıcı kaydetmeden önce harcanırdı.
+
 LiveComponent sınıfınıza iki adet yazılabilir `#[LiveProp]` ve bir hata özelliği ekleyin:
 
 ```php

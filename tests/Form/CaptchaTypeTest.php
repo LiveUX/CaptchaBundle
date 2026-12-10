@@ -100,6 +100,50 @@ final class CaptchaTypeTest extends TestCase
         self::assertCount(1, $form3->get('captcha')->getErrors());
     }
 
+    public function testLiveComponentReRenderDoesNotConsumeSingleUseToken(): void
+    {
+        $altcha = new AltchaService('form-test-secret', new ArrayAdapter(), 600);
+        $verifier = new CaptchaVerifier(
+            new StaticCaptchaSettingsProvider(new CaptchaSettings(
+                provider: CaptchaProvider::ALTCHA,
+                altchaDifficulty: 5000,
+                enabledForms: ['contact'],
+            )),
+            $altcha,
+            new TurnstileService(new MockHttpClient()),
+        );
+        $requestStack = new RequestStack();
+        $factory = Forms::createFormFactoryBuilder()
+            ->addExtension(new PreloadedExtension([new CaptchaType($verifier, $requestStack)], []))
+            ->getFormFactory();
+        $createForm = static fn () => $factory->createBuilder(FormType::class)
+            ->add('name', TextType::class)
+            ->add('captcha', CaptchaType::class, ['form_code' => 'contact'])
+            ->getForm();
+
+        $payload = $this->solveChallenge($altcha->createChallenge(5000, 'contact'));
+        self::assertNotNull($payload);
+
+        // Plain re-render (ComponentWithFormTrait::submitFormOnRender) must skip verification.
+        $reRender = Request::create('/_components/ContactForm', 'POST', ['_captcha_token' => $payload]);
+        $reRender->attributes->set('_component_default_action', true);
+        $requestStack->push($reRender);
+        $reRenderForm = $createForm();
+        $reRenderForm->submit(['name' => 'Jane Doe']);
+        self::assertTrue($reRenderForm->isValid());
+        $requestStack->pop();
+
+        // The LiveAction that saves the form must still accept the same token exactly once.
+        $requestStack->push(Request::create('/_components/ContactForm/save', 'POST', ['_captcha_token' => $payload]));
+        $saveForm = $createForm();
+        $saveForm->submit(['name' => 'Jane Doe']);
+        self::assertTrue($saveForm->isValid());
+
+        $replayForm = $createForm();
+        $replayForm->submit(['name' => 'Jane Doe']);
+        self::assertFalse($replayForm->isValid());
+    }
+
     /**
      * @param array{algorithm: string, challenge: string, maxnumber: int, salt: string, signature: string} $challenge
      */

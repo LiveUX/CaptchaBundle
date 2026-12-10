@@ -42,6 +42,13 @@ final class CaptchaType extends AbstractType
             }
 
             $request = $this->requestStack->getCurrentRequest();
+
+            // ComponentWithFormTrait submits the whole form on every plain LiveComponent re-render.
+            // Verifying there would use up the single-use token before the LiveAction that saves the form runs.
+            if ($request?->attributes->get('_component_default_action') === true) {
+                return;
+            }
+
             $submittedToken = $event->getData();
             if (is_string($submittedToken) && trim($submittedToken) !== '') {
                 $honeypot = $request !== null
