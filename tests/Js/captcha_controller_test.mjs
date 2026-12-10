@@ -95,12 +95,21 @@ test('assets/package.json satisfies both Symfony AssetMapper and Webpack Encore 
     const ctrl = pkg.symfony?.controllers?.captcha;
     assert.ok(ctrl, 'Missing symfony.controllers.captcha definition');
     assert.equal(ctrl.name, 'liveux/captcha');
+    assert.equal(ctrl.name.replace(/\//g, '--'), 'liveux--captcha');
     assert.equal(ctrl.fetch, 'lazy');
     assert.equal(ctrl.webpackMode, 'lazy');
     assert.equal(ctrl.enabled, true);
     assert.equal(ctrl.autoimport['@liveux/captcha-bundle/styles/captcha.css'], true);
+
+    // Verify all referenced package files exist on disk (mirrors @symfony/stimulus-bridge resolution)
+    const assetsDir = path.dirname(pkgPath);
+    assert.ok(fs.existsSync(path.join(assetsDir, ctrl.main)), 'Controller main file must exist');
+    assert.ok(fs.existsSync(path.join(assetsDir, 'styles/captcha.css')), 'Autoimported CSS file must exist');
+
     assert.equal(/dataset\.liveuxLoaded/.test(sourceCode), false, 'Dead dataset.liveuxLoaded attribute must stay removed');
     assert.match(sourceCode, /script\.nonce = cspNonce/);
+    assert.match(sourceCode, /new Worker\(\/\* webpackIgnore: true \*\/ blobUrl\)/);
+    assert.match(sourceCode, /self\.postMessage\(\{ ready: true \}\)/);
 });
 
 test('Stimulus controller executes solveAltcha, #setToken, reset, and disconnect without runtime errors', async () => {

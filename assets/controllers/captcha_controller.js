@@ -184,6 +184,7 @@ const matches = (buf, target) => {
     return true;
 };
 self.onmessage = async (e) => {
+    self.postMessage({ ready: true });
     const { salt, challenge, max } = e.data;
     if (!self.crypto || !self.crypto.subtle) {
         self.postMessage({ fallback: true });
@@ -661,14 +662,21 @@ export default class extends Controller {
                 try {
                     const blob = new Blob([WORKER_SOURCE], { type: 'application/javascript' });
                     blobUrl = URL.createObjectURL(blob);
-                    worker = new Worker(blobUrl);
+                    worker = new Worker(/* webpackIgnore: true */ blobUrl);
                     this._activeWorker = worker;
 
-                    // Fall back to main thread if a strict CSP silently blocks the Blob worker.
-                    watchdog = setTimeout(() => finish(null), 15000);
+                    // Fast 1.5s startup watchdog detects silent CSP worker blocks; extends to 15s once worker acknowledges.
+                    watchdog = setTimeout(() => finish(null), 1500);
 
                     worker.onmessage = (e) => {
                         const msg = e.data || {};
+                        if (msg.ready) {
+                            if (watchdog !== null) {
+                                clearTimeout(watchdog);
+                            }
+                            watchdog = setTimeout(() => finish(null), 15000);
+                            return;
+                        }
                         finish(msg.fallback ? null : (typeof msg.found === 'number' ? msg.found : -1));
                     };
                     worker.onerror = () => finish(null);
