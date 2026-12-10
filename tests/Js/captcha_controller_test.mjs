@@ -62,6 +62,7 @@ test('Controller cleans up all event listeners, workers, and abort controllers o
     assert.match(sourceCode, /removeEventListener\('turbo:before-cache'/);
     assert.match(sourceCode, /removeEventListener\('focusin'/);
     assert.match(sourceCode, /removeEventListener\('submit'/);
+    assert.match(sourceCode, /removeEventListener\('reset'/);
     assert.match(sourceCode, /#abortInFlight\(\)/);
     assert.match(sourceCode, /worker\.terminate\(\)/);
     assert.match(sourceCode, /this\._pendingAutoSubmit/);

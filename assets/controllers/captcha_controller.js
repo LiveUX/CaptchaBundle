@@ -311,6 +311,9 @@ export default class extends Controller {
                 this.reset();
             }
         };
+        this._onFormReset = () => {
+            this.reset();
+        };
         this._onFormFocus = () => {
             if (!this.hasTokenInputTarget || this.tokenInputTarget.value === '') {
                 void this.solveAltcha();
@@ -369,6 +372,7 @@ export default class extends Controller {
 
         if (this._form) {
             this._form.addEventListener('submit', this._onFormSubmit, { capture: true });
+            this._form.addEventListener('reset', this._onFormReset);
         }
 
         if (this.providerValue === 'turnstile') {
@@ -395,6 +399,7 @@ export default class extends Controller {
         if (this._form) {
             this._form.removeEventListener('focusin', this._onFormFocus);
             this._form.removeEventListener('submit', this._onFormSubmit, { capture: true });
+            this._form.removeEventListener('reset', this._onFormReset);
             this._form = null;
         }
         if (this._widgetId !== null && window.turnstile) {

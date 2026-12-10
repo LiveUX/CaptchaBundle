@@ -19,6 +19,7 @@ final readonly class AltchaChallengeController
     private const array SECURITY_HEADERS = [
         'Cache-Control' => 'no-store, no-cache, must-revalidate, private',
         'Pragma' => 'no-cache',
+        'X-Content-Type-Options' => 'nosniff',
         'X-Robots-Tag' => 'noindex, nofollow',
     ];
 
@@ -75,7 +76,15 @@ final readonly class AltchaChallengeController
             );
         }
 
-        $challenge = $this->altchaService->createChallenge($settings->altchaDifficulty, $scope);
+        try {
+            $challenge = $this->altchaService->createChallenge($settings->altchaDifficulty, $scope);
+        } catch (\LogicException) {
+            return new JsonResponse(
+                ['error' => 'CAPTCHA service is not properly configured.'],
+                Response::HTTP_SERVICE_UNAVAILABLE,
+                self::SECURITY_HEADERS,
+            );
+        }
 
         return new JsonResponse($challenge, Response::HTTP_OK, self::SECURITY_HEADERS);
     }

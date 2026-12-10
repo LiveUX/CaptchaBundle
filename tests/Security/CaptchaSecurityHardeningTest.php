@@ -345,6 +345,14 @@ final class CaptchaSecurityHardeningTest extends TestCase
         // Valid enabled ?form=login returns 200 with a scoped challenge bound strictly to "login"
         $okResponse = $controller(Request::create('/_captcha/altcha-challenge?form=login', 'GET'));
         self::assertSame(200, $okResponse->getStatusCode());
+        self::assertSame('nosniff', $okResponse->headers->get('X-Content-Type-Options'));
+
+        // Empty APP_SECRET returns 503 Service Unavailable cleanly instead of crashing
+        $brokenController = new AltchaChallengeController(
+            new AltchaService('', new ArrayAdapter(), 600),
+            new StaticCaptchaSettingsProvider($settings),
+        );
+        self::assertSame(503, $brokenController(Request::create('/_captcha/altcha-challenge?form=login', 'GET'))->getStatusCode());
 
         /** @var array{algorithm: string, challenge: string, maxnumber: int, salt: string, signature: string} $data */
         $data = json_decode((string) $okResponse->getContent(), true, 16, \JSON_THROW_ON_ERROR);
