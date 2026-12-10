@@ -1,0 +1,634 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>LiveUX CaptchaBundle — Banner Generator</title>
+    <link rel="stylesheet" href="../assets/styles/captcha.css" />
+    <style>
+        * { box-sizing: border-box; }
+        body {
+            margin: 0;
+            padding: 24px;
+            background: #e2e8f0;
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+            display: flex;
+            flex-direction: column;
+            gap: 32px;
+            align-items: center;
+        }
+        .banner {
+            width: 1280px;
+            height: 640px;
+            position: relative;
+            overflow: hidden;
+            display: grid;
+            grid-template-columns: 520px 1fr;
+            align-items: center;
+            gap: 36px;
+            padding: 46px 52px;
+            background-color: #f4f7ff;
+            background-image:
+                radial-gradient(circle at 8% 12%, rgba(99, 102, 241, 0.16), transparent 45%),
+                radial-gradient(circle at 92% 85%, rgba(14, 165, 233, 0.18), transparent 48%),
+                linear-gradient(to right, rgba(148, 163, 184, 0.13) 1px, transparent 1px),
+                linear-gradient(to bottom, rgba(148, 163, 184, 0.13) 1px, transparent 1px);
+            background-size: 100% 100%, 100% 100%, 32px 32px, 32px 32px;
+            color: #0f172a;
+        }
+        .banner--dark {
+            background-color: #070d19;
+            background-image:
+                radial-gradient(circle at 12% 14%, rgba(99, 102, 241, 0.25), transparent 45%),
+                radial-gradient(circle at 88% 82%, rgba(14, 165, 233, 0.22), transparent 48%),
+                linear-gradient(to right, rgba(148, 163, 184, 0.08) 1px, transparent 1px),
+                linear-gradient(to bottom, rgba(148, 163, 184, 0.08) 1px, transparent 1px);
+            background-size: 100% 100%, 100% 100%, 32px 32px, 32px 32px;
+            color: #f8fafc;
+        }
+
+        /* Left Hero Column */
+        .brand-row {
+            display: flex;
+            align-items: center;
+            gap: 14px;
+            margin-bottom: 18px;
+        }
+        .logo-box {
+            width: 56px;
+            height: 56px;
+            border-radius: 14px;
+            background: #ffffff;
+            padding: 5px;
+            box-shadow: 0 8px 24px rgba(15, 23, 42, 0.1);
+            border: 1px solid rgba(148, 163, 184, 0.25);
+            flex-shrink: 0;
+        }
+        .logo-box img {
+            width: 100%;
+            height: 100%;
+            object-fit: contain;
+            border-radius: 10px;
+        }
+        .eyebrow {
+            display: inline-block;
+            font-size: 10.5px;
+            font-weight: 700;
+            letter-spacing: 0.08em;
+            text-transform: uppercase;
+            padding: 4px 11px;
+            border-radius: 999px;
+            background: rgba(99, 102, 241, 0.13);
+            color: #3730a3;
+            margin-bottom: 5px;
+        }
+        .banner--dark .eyebrow {
+            background: rgba(99, 102, 241, 0.22);
+            color: #c7d2fe;
+        }
+        .repo-url {
+            font-size: 13px;
+            font-weight: 500;
+            color: #475569;
+        }
+        .banner--dark .repo-url { color: #94a3b8; }
+
+        .hero-title {
+            margin: 0 0 14px;
+            font-size: 46px;
+            font-weight: 800;
+            line-height: 1.06;
+            letter-spacing: -0.03em;
+        }
+        .hero-title .accent {
+            background: linear-gradient(135deg, #2563eb 0%, #4f46e5 55%, #0ea5e9 100%);
+            -webkit-background-clip: text;
+            -webkit-text-fill-color: transparent;
+        }
+        .banner--dark .hero-title .accent {
+            background: linear-gradient(135deg, #60a5fa 0%, #818cf8 55%, #38bdf8 100%);
+            -webkit-background-clip: text;
+            -webkit-text-fill-color: transparent;
+        }
+        .hero-desc {
+            margin: 0 0 22px;
+            font-size: 15px;
+            line-height: 1.55;
+            color: #475569;
+        }
+        .hero-desc strong { color: #0f172a; }
+        .banner--dark .hero-desc { color: #94a3b8; }
+        .banner--dark .hero-desc strong { color: #f8fafc; }
+
+        .pill-grid {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 10px;
+            margin-bottom: 10px;
+        }
+        .pill-wide {
+            display: flex;
+            flex-direction: column;
+            gap: 10px;
+            margin-bottom: 20px;
+        }
+        .feat-pill {
+            display: flex;
+            align-items: center;
+            gap: 9px;
+            padding: 9px 14px;
+            border-radius: 11px;
+            background: rgba(255, 255, 255, 0.92);
+            border: 1px solid rgba(203, 213, 225, 0.7);
+            box-shadow: 0 2px 8px rgba(15, 23, 42, 0.04);
+            font-size: 12.5px;
+            font-weight: 600;
+            color: #1e293b;
+        }
+        .banner--dark .feat-pill {
+            background: rgba(15, 23, 42, 0.85);
+            border-color: rgba(51, 65, 85, 0.8);
+            color: #e2e8f0;
+        }
+        .dot {
+            width: 8px;
+            height: 8px;
+            border-radius: 999px;
+            flex-shrink: 0;
+        }
+        .dot-blue { background: #3b82f6; }
+        .dot-cyan { background: #06b6d4; }
+        .dot-emerald { background: #10b981; }
+        .dot-amber { background: #f59e0b; }
+        .dot-pink { background: #ec4899; }
+        .dot-violet { background: #8b5cf6; }
+
+        .cmd-pill {
+            display: inline-flex;
+            align-items: center;
+            gap: 10px;
+            padding: 12px 20px;
+            border-radius: 12px;
+            background: #0f172a;
+            color: #f8fafc;
+            font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+            font-size: 13.5px;
+            font-weight: 600;
+            box-shadow: 0 10px 26px rgba(15, 23, 42, 0.22);
+        }
+        .banner--dark .cmd-pill {
+            background: #1e293b;
+            border: 1px solid #334155;
+        }
+        .cmd-pill .prompt { color: #38bdf8; }
+
+        /* Right macOS Browser Mockup */
+        .mac-window {
+            background: #ffffff;
+            border-radius: 18px;
+            border: 1px solid rgba(203, 213, 225, 0.85);
+            box-shadow: 0 24px 60px rgba(15, 23, 42, 0.14);
+            overflow: hidden;
+        }
+        .banner--dark .mac-window {
+            background: #0f172a;
+            border-color: #1e293b;
+            box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55);
+        }
+        .mac-bar {
+            height: 40px;
+            padding: 0 16px;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            border-bottom: 1px solid #e2e8f0;
+            background: #f8fafc;
+        }
+        .banner--dark .mac-bar {
+            background: #131c31;
+            border-bottom-color: #1e293b;
+        }
+        .mac-dots {
+            display: flex;
+            gap: 7px;
+        }
+        .mac-dots span {
+            width: 11px;
+            height: 11px;
+            border-radius: 999px;
+        }
+        .mac-title {
+            font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+            font-size: 12px;
+            font-weight: 600;
+            color: #475569;
+        }
+        .banner--dark .mac-title { color: #94a3b8; }
+
+        .mac-body {
+            padding: 20px;
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 16px;
+        }
+        .sub-card {
+            border: 1px solid #e2e8f0;
+            border-radius: 13px;
+            padding: 14px;
+            background: #ffffff;
+            display: flex;
+            flex-direction: column;
+            gap: 10px;
+        }
+        .banner--dark .sub-card {
+            background: #0b1120;
+            border-color: #1e293b;
+        }
+        .sub-head {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            font-size: 11px;
+            font-weight: 700;
+            text-transform: uppercase;
+            letter-spacing: 0.04em;
+            color: #64748b;
+        }
+        .banner--dark .sub-head { color: #94a3b8; }
+        .mini-badge {
+            padding: 2px 7px;
+            border-radius: 999px;
+            font-size: 10px;
+            font-weight: 700;
+            text-transform: none;
+            letter-spacing: 0;
+            background: rgba(16, 185, 129, 0.12);
+            color: #059669;
+        }
+        .banner--dark .mini-badge {
+            background: rgba(16, 185, 129, 0.2);
+            color: #34d399;
+        }
+        .fake-field {
+            height: 32px;
+            border-radius: 8px;
+            border: 1px solid #cbd5e1;
+            background: #f8fafc;
+            padding: 0 10px;
+            display: flex;
+            align-items: center;
+            font-size: 12px;
+            color: #475569;
+        }
+        .banner--dark .fake-field {
+            background: #1e293b;
+            border-color: #334155;
+            color: #cbd5e1;
+        }
+        .fake-btn {
+            height: 34px;
+            border-radius: 9px;
+            background: linear-gradient(135deg, #2563eb, #4f46e5);
+            color: #ffffff;
+            font-size: 12px;
+            font-weight: 600;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+        }
+        .profiler-strip {
+            grid-column: 1 / -1;
+            border: 1px solid #e2e8f0;
+            border-radius: 12px;
+            padding: 11px 14px;
+            background: #f8fafc;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            font-size: 11.5px;
+        }
+        .banner--dark .profiler-strip {
+            background: #0b1120;
+            border-color: #1e293b;
+        }
+        .prof-left {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            font-weight: 700;
+            color: #1e293b;
+        }
+        .banner--dark .prof-left { color: #e2e8f0; }
+        .prof-metrics {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+            font-size: 11px;
+            color: #475569;
+        }
+        .banner--dark .prof-metrics { color: #94a3b8; }
+        .prof-tag {
+            padding: 2px 8px;
+            border-radius: 6px;
+            background: rgba(16, 185, 129, 0.14);
+            color: #047857;
+            font-weight: 700;
+        }
+        .banner--dark .prof-tag {
+            background: rgba(16, 185, 129, 0.22);
+            color: #34d399;
+        }
+        .ts-mock {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            padding: 10px 12px;
+            border-radius: 10px;
+            border: 1px solid #cbd5e1;
+            background: #ffffff;
+            font-size: 12px;
+        }
+        .banner--dark .ts-mock {
+            background: #1e293b;
+            border-color: #334155;
+            color: #f8fafc;
+        }
+        .ts-ok {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            font-weight: 600;
+        }
+        .ts-circle {
+            width: 22px;
+            height: 22px;
+            border-radius: 999px;
+            background: #10b981;
+            color: #fff;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+        }
+        .ts-brand {
+            font-size: 10px;
+            font-weight: 700;
+            color: #f97316;
+            letter-spacing: 0.03em;
+        }
+    </style>
+</head>
+<body>
+    <!-- LIGHT BANNER -->
+    <div id="banner-light" class="banner">
+        <div>
+            <div class="brand-row">
+                <div class="logo-box">
+                    <img src="../docs/images/liveux-logo.jpg" alt="LiveUX Logo" />
+                </div>
+                <div>
+                    <div class="eyebrow">Symfony UX · Hybrid CAPTCHA · MIT</div>
+                    <div class="repo-url">github.com/LiveUX/CaptchaBundle</div>
+                </div>
+            </div>
+
+            <h1 class="hero-title"><span class="accent">LiveUX</span> CaptchaBundle</h1>
+            <p class="hero-desc">
+                Modern, framework-agnostic <strong>Hybrid CAPTCHA</strong> for <strong>Symfony 6.4 LTS, 7.x &amp; 8.x</strong> — Self-Hosted ALTCHA, Cloudflare Turnstile &amp; Honeypot.
+            </p>
+
+            <div class="pill-grid">
+                <div class="feat-pill"><span class="dot dot-blue"></span><span>ALTCHA (0 API Keys)</span></div>
+                <div class="feat-pill"><span class="dot dot-cyan"></span><span>Cloudflare Turnstile</span></div>
+                <div class="feat-pill"><span class="dot dot-emerald"></span><span>Inline PoW (0 Extra HTTP)</span></div>
+                <div class="feat-pill"><span class="dot dot-amber"></span><span>5 Skins + Auto Dark Mode</span></div>
+            </div>
+            <div class="pill-wide">
+                <div class="feat-pill"><span class="dot dot-pink"></span><span>Checkbox · Compact · Auto · Invisible Modes</span></div>
+                <div class="feat-pill"><span class="dot dot-violet"></span><span>CaptchaType · LiveComponent · Turbo · Web Profiler Hub</span></div>
+            </div>
+
+            <div class="cmd-pill">
+                <span class="prompt">$</span>
+                <span>composer require liveux/captcha-bundle</span>
+            </div>
+        </div>
+
+        <div class="mac-window">
+            <div class="mac-bar">
+                <div class="mac-dots">
+                    <span style="background:#ef4444;"></span>
+                    <span style="background:#f59e0b;"></span>
+                    <span style="background:#22c55e;"></span>
+                </div>
+                <div class="mac-title">liveux / captcha-bundle — Light Mode</div>
+                <div style="width:45px;"></div>
+            </div>
+            <div class="mac-body">
+                <div class="sub-card">
+                    <div class="sub-head">
+                        <span>Login Form · ALTCHA</span>
+                        <span class="mini-badge">Verified</span>
+                    </div>
+                    <div class="fake-field">developer@liveux.dev</div>
+                    <div class="fake-field">••••••••••••</div>
+                    <div class="liveux-captcha liveux-captcha--skin-default liveux-captcha--mode-checkbox liveux-captcha--verified" data-liveux-theme="light">
+                        <button type="button" class="liveux-captcha__altcha">
+                            <span class="liveux-captcha__altcha-main">
+                                <span class="liveux-captcha__icon liveux-captcha__icon--ok">
+                                    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>
+                                </span>
+                                <span class="liveux-captcha__text">
+                                    <span class="liveux-captcha__label">Verified</span>
+                                    <span class="liveux-captcha__status">Security check complete</span>
+                                </span>
+                            </span>
+                            <span class="liveux-captcha__badge">
+                                <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/><path d="m9 12 2 2 4-4"/></svg>
+                                <span>ALTCHA</span>
+                            </span>
+                        </button>
+                    </div>
+                    <div class="fake-btn">Sign In</div>
+                </div>
+
+                <div class="sub-card">
+                    <div class="sub-head">
+                        <span>Modes &amp; Providers</span>
+                        <span class="mini-badge">Hybrid</span>
+                    </div>
+                    <div class="liveux-captcha liveux-captcha--skin-default liveux-captcha--mode-checkbox" data-liveux-theme="light">
+                        <button type="button" class="liveux-captcha__altcha">
+                            <span class="liveux-captcha__altcha-main">
+                                <span class="liveux-captcha__icon liveux-captcha__icon--idle"></span>
+                                <span class="liveux-captcha__text">
+                                    <span class="liveux-captcha__label">I'm not a robot</span>
+                                    <span class="liveux-captcha__status">Click to verify</span>
+                                </span>
+                            </span>
+                            <span class="liveux-captcha__badge"><span>ALTCHA</span></span>
+                        </button>
+                    </div>
+                    <div class="liveux-captcha liveux-captcha--skin-bootstrap liveux-captcha--mode-compact" data-liveux-theme="light">
+                        <button type="button" class="liveux-captcha__altcha">
+                            <span class="liveux-captcha__altcha-main">
+                                <span class="liveux-captcha__icon liveux-captcha__icon--idle"></span>
+                                <span class="liveux-captcha__text">
+                                    <span class="liveux-captcha__label">Compact · Bootstrap</span>
+                                    <span class="liveux-captcha__status"></span>
+                                </span>
+                            </span>
+                            <span class="liveux-captcha__badge"><span>ALTCHA</span></span>
+                        </button>
+                    </div>
+                    <div class="ts-mock">
+                        <span class="ts-ok">
+                            <span class="ts-circle">✓</span>
+                            <span>Success!</span>
+                        </span>
+                        <span class="ts-brand">CLOUDFLARE Turnstile</span>
+                    </div>
+                </div>
+
+                <div class="profiler-strip">
+                    <span class="prof-left">
+                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#4f46e5" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/><path d="m9 12 2 2 4-4"/></svg>
+                        <span>LiveUX Web Profiler Hub · Captcha</span>
+                    </span>
+                    <span class="prof-metrics">
+                        <span>ALTCHA Inline</span>
+                        <span>Honeypot ON</span>
+                        <span class="prof-tag">PASS · 17.8 ms</span>
+                    </span>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- DARK BANNER -->
+    <div id="banner-dark" class="banner banner--dark" data-theme="dark">
+        <div>
+            <div class="brand-row">
+                <div class="logo-box">
+                    <img src="../docs/images/liveux-logo.jpg" alt="LiveUX Logo" />
+                </div>
+                <div>
+                    <div class="eyebrow">Symfony UX · Hybrid CAPTCHA · MIT</div>
+                    <div class="repo-url">github.com/LiveUX/CaptchaBundle</div>
+                </div>
+            </div>
+
+            <h1 class="hero-title"><span class="accent">LiveUX</span> CaptchaBundle</h1>
+            <p class="hero-desc">
+                Modern, framework-agnostic <strong>Hybrid CAPTCHA</strong> for <strong>Symfony 6.4 LTS, 7.x &amp; 8.x</strong> — Self-Hosted ALTCHA, Cloudflare Turnstile &amp; Honeypot.
+            </p>
+
+            <div class="pill-grid">
+                <div class="feat-pill"><span class="dot dot-blue"></span><span>ALTCHA (0 API Keys)</span></div>
+                <div class="feat-pill"><span class="dot dot-cyan"></span><span>Cloudflare Turnstile</span></div>
+                <div class="feat-pill"><span class="dot dot-emerald"></span><span>Inline PoW (0 Extra HTTP)</span></div>
+                <div class="feat-pill"><span class="dot dot-amber"></span><span>5 Skins + Auto Dark Mode</span></div>
+            </div>
+            <div class="pill-wide">
+                <div class="feat-pill"><span class="dot dot-pink"></span><span>Checkbox · Compact · Auto · Invisible Modes</span></div>
+                <div class="feat-pill"><span class="dot dot-violet"></span><span>CaptchaType · LiveComponent · Turbo · Web Profiler Hub</span></div>
+            </div>
+
+            <div class="cmd-pill">
+                <span class="prompt">$</span>
+                <span>composer require liveux/captcha-bundle</span>
+            </div>
+        </div>
+
+        <div class="mac-window">
+            <div class="mac-bar">
+                <div class="mac-dots">
+                    <span style="background:#ef4444;"></span>
+                    <span style="background:#f59e0b;"></span>
+                    <span style="background:#22c55e;"></span>
+                </div>
+                <div class="mac-title">liveux / captcha-bundle — Dark Mode</div>
+                <div style="width:45px;"></div>
+            </div>
+            <div class="mac-body">
+                <div class="sub-card">
+                    <div class="sub-head">
+                        <span>Login Form · ALTCHA</span>
+                        <span class="mini-badge">Verified</span>
+                    </div>
+                    <div class="fake-field">developer@liveux.dev</div>
+                    <div class="fake-field">••••••••••••</div>
+                    <div class="liveux-captcha liveux-captcha--skin-default liveux-captcha--mode-checkbox liveux-captcha--verified" data-liveux-theme="dark">
+                        <button type="button" class="liveux-captcha__altcha">
+                            <span class="liveux-captcha__altcha-main">
+                                <span class="liveux-captcha__icon liveux-captcha__icon--ok">
+                                    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>
+                                </span>
+                                <span class="liveux-captcha__text">
+                                    <span class="liveux-captcha__label">Verified</span>
+                                    <span class="liveux-captcha__status">Security check complete</span>
+                                </span>
+                            </span>
+                            <span class="liveux-captcha__badge">
+                                <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/><path d="m9 12 2 2 4-4"/></svg>
+                                <span>ALTCHA</span>
+                            </span>
+                        </button>
+                    </div>
+                    <div class="fake-btn">Sign In</div>
+                </div>
+
+                <div class="sub-card">
+                    <div class="sub-head">
+                        <span>Modes &amp; Providers</span>
+                        <span class="mini-badge">Hybrid</span>
+                    </div>
+                    <div class="liveux-captcha liveux-captcha--skin-default liveux-captcha--mode-checkbox" data-liveux-theme="dark">
+                        <button type="button" class="liveux-captcha__altcha">
+                            <span class="liveux-captcha__altcha-main">
+                                <span class="liveux-captcha__icon liveux-captcha__icon--idle"></span>
+                                <span class="liveux-captcha__text">
+                                    <span class="liveux-captcha__label">I'm not a robot</span>
+                                    <span class="liveux-captcha__status">Click to verify</span>
+                                </span>
+                            </span>
+                            <span class="liveux-captcha__badge"><span>ALTCHA</span></span>
+                        </button>
+                    </div>
+                    <div class="liveux-captcha liveux-captcha--skin-default liveux-captcha--mode-compact" data-liveux-theme="dark">
+                        <button type="button" class="liveux-captcha__altcha">
+                            <span class="liveux-captcha__altcha-main">
+                                <span class="liveux-captcha__icon liveux-captcha__icon--idle"></span>
+                                <span class="liveux-captcha__text">
+                                    <span class="liveux-captcha__label">Compact · Dark Mode</span>
+                                    <span class="liveux-captcha__status"></span>
+                                </span>
+                            </span>
+                            <span class="liveux-captcha__badge"><span>ALTCHA</span></span>
+                        </button>
+                    </div>
+                    <div class="ts-mock">
+                        <span class="ts-ok">
+                            <span class="ts-circle">✓</span>
+                            <span>Success!</span>
+                        </span>
+                        <span class="ts-brand">CLOUDFLARE Turnstile</span>
+                    </div>
+                </div>
+
+                <div class="profiler-strip">
+                    <span class="prof-left">
+                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#818cf8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/><path d="m9 12 2 2 4-4"/></svg>
+                        <span>LiveUX Web Profiler Hub · Captcha</span>
+                    </span>
+                    <span class="prof-metrics">
+                        <span>ALTCHA Inline</span>
+                        <span>Honeypot ON</span>
+                        <span class="prof-tag">PASS · 17.8 ms</span>
+                    </span>
+                </div>
+            </div>
+        </div>
+    </div>
+</body>
+</html>

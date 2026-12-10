@@ -1,3 +1,19 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/LiveUX/CaptchaBundle/main/docs/images/banner-dark.png">
+    <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/LiveUX/CaptchaBundle/main/docs/images/banner-light.png">
+    <img alt="LiveUX CaptchaBundle — Symfony UX için Hibrit CAPTCHA (ALTCHA, Cloudflare Turnstile & Honeypot)" src="https://raw.githubusercontent.com/LiveUX/CaptchaBundle/main/docs/images/banner-light.png" width="100%">
+  </picture>
+</p>
+
+<p align="center">
+  <a href="https://github.com/LiveUX/CaptchaBundle/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/LiveUX/CaptchaBundle/ci.yml?style=for-the-badge&logo=githubactions&logoColor=white&label=CI" alt="CI Durumu"></a>
+  <a href="../../README.md"><img src="https://img.shields.io/badge/Docs-English-0EA5E9?style=for-the-badge&logo=readthedocs&logoColor=white" alt="English Documentation"></a>
+  <a href="https://symfony.com"><img src="https://img.shields.io/badge/Symfony-6.4%20|%207.x%20|%208.x-000000?style=for-the-badge&logo=symfony" alt="Symfony 6.4 | 7.x | 8.x"></a>
+  <a href="https://www.php.net"><img src="https://img.shields.io/badge/PHP-8.3%2B-777BB4?style=for-the-badge&logo=php&logoColor=white" alt="PHP 8.3+"></a>
+  <a href="../../LICENSE"><img src="https://img.shields.io/badge/License-MIT-10B981?style=for-the-badge" alt="MIT Lisansı"></a>
+</p>
+
 # LiveUX CaptchaBundle
 
 **Diller:** [English](../../README.md) | Türkçe
