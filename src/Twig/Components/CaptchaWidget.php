@@ -39,6 +39,8 @@ final class CaptchaWidget
 
     public string $class = '';
 
+    private ?CaptchaSettings $resolvedSettings = null;
+
     private ?string $cachedInlineChallengeJson = null;
 
     private ?string $cachedInlineChallengeForm = null;
@@ -61,22 +63,22 @@ final class CaptchaWidget
 
     public function getSettings(): CaptchaSettings
     {
-        return $this->settingsProvider->getSettings();
+        return $this->resolvedSettings ??= $this->settingsProvider->getSettings();
     }
 
     public function isCaptchaEnabled(): bool
     {
-        return $this->form !== '' && $this->settingsProvider->getSettings()->isFormEnabled($this->form);
+        return trim($this->form) !== '' && $this->getSettings()->isFormEnabled($this->form);
     }
 
     public function getProvider(): CaptchaProvider
     {
-        return $this->settingsProvider->getSettings()->effectiveProvider();
+        return $this->getSettings()->effectiveProvider();
     }
 
     public function isHoneypotEnabled(): bool
     {
-        return $this->settingsProvider->getSettings()->honeypotEnabled;
+        return $this->getSettings()->honeypotEnabled;
     }
 
     public function getTokenField(): string

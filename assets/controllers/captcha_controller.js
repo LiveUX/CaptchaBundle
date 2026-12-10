@@ -285,17 +285,20 @@ export default class extends Controller {
 
     challengeValueChanged() {
         this._inlineChallengeUsed = false;
+        this._inlineChallengeSubmitted = false;
     }
 
     connect() {
         this._disconnected = false;
         this._pendingAutoSubmit = false;
+        this._mountingTurnstile = false;
         this._widgetId = null;
         this._solvePromise = null;
         this._activeWorker = null;
         this._abortController = null;
         this._expiryTimer = null;
         this._inlineChallengeUsed = false;
+        this._inlineChallengeSubmitted = false;
         this._form = this.element.closest('form');
         this._onReset = (event) => {
             const targetForm = event?.detail?.form;
@@ -325,6 +328,9 @@ export default class extends Controller {
         };
         this._onFormSubmit = (event) => {
             if (!this.hasTokenInputTarget || this.tokenInputTarget.value !== '') {
+                if (this._inlineChallengeUsed) {
+                    this._inlineChallengeSubmitted = true;
+                }
                 return;
             }
 
@@ -339,6 +345,9 @@ export default class extends Controller {
                 this.solveAltcha()
                     .then((ok) => {
                         if (ok && !this._disconnected && this._form) {
+                            if (this._inlineChallengeUsed) {
+                                this._inlineChallengeSubmitted = true;
+                            }
                             const validSubmitter = submitter && submitter.isConnected && this._form.contains(submitter)
                                 ? submitter
                                 : undefined;
@@ -681,7 +690,9 @@ export default class extends Controller {
     }
 
     async #acquireAltchaChallenge(signal) {
-        if (!this._inlineChallengeUsed && this.hasChallengeValue && this.challengeValue) {
+        const hasEndpoint = this.hasChallengeUrlValue && Boolean(this.challengeUrlValue);
+        const canReuseUnsubmittedInline = !this._inlineChallengeSubmitted && !hasEndpoint;
+        if ((!this._inlineChallengeUsed || canReuseUnsubmittedInline) && this.hasChallengeValue && this.challengeValue) {
             try {
                 const parsed = JSON.parse(this.challengeValue);
                 if (parsed && typeof parsed.salt === 'string' && typeof parsed.challenge === 'string' && this.#isChallengeFresh(parsed.salt)) {
@@ -694,7 +705,7 @@ export default class extends Controller {
             }
         }
 
-        if (!this.hasChallengeUrlValue || !this.challengeUrlValue) {
+        if (!hasEndpoint) {
             throw new Error('No fresh ALTCHA challenge available.');
         }
 
@@ -757,15 +768,28 @@ export default class extends Controller {
     }
 
     async #mountTurnstile() {
+        if (this._mountingTurnstile) {
+            return;
+        }
         const cleanSiteKey = this.hasSiteKeyValue ? this.siteKeyValue.trim() : '';
         if (!this.hasTurnstileBoxTarget || !cleanSiteKey) {
             return;
         }
 
+        this._mountingTurnstile = true;
         try {
             const turnstile = await loadTurnstileScript();
             if (this._disconnected || !turnstile || !this.hasTurnstileBoxTarget) {
                 return;
+            }
+
+            if (this._widgetId !== null) {
+                try {
+                    turnstile.remove(this._widgetId);
+                } catch {
+                    // ignore cleanup errors
+                }
+                this._widgetId = null;
             }
 
             this.turnstileBoxTarget.replaceChildren();
@@ -811,6 +835,8 @@ export default class extends Controller {
                 p.textContent = this.turnstileErrorValue;
                 this.turnstileBoxTarget.replaceChildren(p);
             }
+        } finally {
+            this._mountingTurnstile = false;
         }
     }
 

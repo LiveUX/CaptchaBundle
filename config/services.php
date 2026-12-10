@@ -35,6 +35,7 @@ return static function (ContainerConfigurator $container): void {
     $services->set(AltchaChallengeController::class)
         ->arg('$rateLimiter', null)
         ->arg('$translator', service('translator')->nullOnInvalid())
+        ->arg('$clock', service('clock')->nullOnInvalid())
         ->tag('controller.service_arguments');
 
     $services->set(CaptchaWidget::class)

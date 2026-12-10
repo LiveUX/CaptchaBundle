@@ -53,6 +53,13 @@ final readonly class CaptchaSettings
             return false;
         }
 
-        return in_array('*', $this->enabledForms, true) || in_array($cleanCode, $this->enabledForms, true);
+        foreach ($this->enabledForms as $enabledForm) {
+            $cleanEnabled = trim($enabledForm);
+            if ($cleanEnabled === '*' || $cleanEnabled === $cleanCode) {
+                return true;
+            }
+        }
+
+        return false;
     }
 }

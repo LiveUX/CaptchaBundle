@@ -8,6 +8,7 @@ use LiveUX\CaptchaBundle\Contract\CaptchaSettingsProviderInterface;
 use LiveUX\CaptchaBundle\Enum\CaptchaProvider;
 use LiveUX\CaptchaBundle\Service\AltchaService;
 use LiveUX\CaptchaBundle\Service\CaptchaVerifier;
+use Psr\Clock\ClockInterface;
 use Symfony\Component\HttpFoundation\JsonResponse;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\Response;
@@ -28,6 +29,7 @@ final readonly class AltchaChallengeController
         private CaptchaSettingsProviderInterface $settingsProvider,
         private ?RateLimiterFactory $rateLimiter = null,
         private ?TranslatorInterface $translator = null,
+        private ?ClockInterface $clock = null,
     ) {
     }
 
@@ -46,7 +48,8 @@ final readonly class AltchaChallengeController
                     $message = 'Too many verification requests. Please wait a moment.';
                 }
 
-                $retryAfter = max(1, $limit->getRetryAfter()->getTimestamp() - time());
+                $now = $this->clock !== null ? $this->clock->now()->getTimestamp() : time();
+                $retryAfter = max(1, $limit->getRetryAfter()->getTimestamp() - $now);
 
                 return new JsonResponse(
                     ['error' => $message],

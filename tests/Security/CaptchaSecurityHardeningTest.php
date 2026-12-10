@@ -8,6 +8,7 @@ use LiveUX\CaptchaBundle\Contract\CaptchaSettingsProviderInterface;
 use LiveUX\CaptchaBundle\Controller\AltchaChallengeController;
 use LiveUX\CaptchaBundle\DependencyInjection\Configuration;
 use LiveUX\CaptchaBundle\Enum\CaptchaProvider;
+use LiveUX\CaptchaBundle\EventSubscriber\LoginCaptchaSubscriber;
 use LiveUX\CaptchaBundle\Form\CaptchaType;
 use LiveUX\CaptchaBundle\Model\CaptchaSettings;
 use LiveUX\CaptchaBundle\Profiler\CaptchaProfilerRecorder;
@@ -15,6 +16,7 @@ use LiveUX\CaptchaBundle\Provider\StaticCaptchaSettingsProvider;
 use LiveUX\CaptchaBundle\Service\AltchaService;
 use LiveUX\CaptchaBundle\Service\CaptchaVerifier;
 use LiveUX\CaptchaBundle\Service\TurnstileService;
+use LiveUX\CaptchaBundle\Twig\Components\CaptchaWidget;
 use PHPUnit\Framework\TestCase;
 use Psr\Cache\CacheItemInterface;
 use Psr\Cache\CacheItemPoolInterface;
@@ -33,6 +35,14 @@ use Symfony\Component\Lock\Store\InMemoryStore;
 use Symfony\Component\OptionsResolver\Exception\InvalidOptionsException;
 use Symfony\Component\RateLimiter\RateLimiterFactory;
 use Symfony\Component\RateLimiter\Storage\InMemoryStorage;
+use Symfony\Component\Security\Core\Authentication\Token\Storage\TokenStorageInterface;
+use Symfony\Component\Security\Core\Exception\CustomUserMessageAuthenticationException;
+use Symfony\Component\Security\Http\Authenticator\AuthenticatorInterface;
+use Symfony\Component\Security\Http\Authenticator\Passport\Badge\UserBadge;
+use Symfony\Component\Security\Http\Authenticator\Passport\SelfValidatingPassport;
+use Symfony\Component\Security\Http\Authenticator\RememberMeAuthenticator;
+use Symfony\Component\Security\Http\Event\CheckPassportEvent;
+use Symfony\Component\Security\Http\RememberMe\RememberMeHandlerInterface;
 
 final class CaptchaSecurityHardeningTest extends TestCase
 {
@@ -434,6 +444,63 @@ final class CaptchaSecurityHardeningTest extends TestCase
         // Strict enforceAction rejects responses that omit action
         $strictTurnstile = new TurnstileService(httpClient: $httpClient, enforceAction: true);
         self::assertFalse($strictTurnstile->verify('secret', 'tok-4', null, 'login'));
+    }
+
+    public function testLoginSubscriberSupportsPathMatchingSkipsRememberMeAndWidgetMemoizesSettings(): void
+    {
+        $calls = 0;
+        $provider = new class($calls) implements CaptchaSettingsProviderInterface {
+            public function __construct(
+                private int &$calls,
+            ) {
+            }
+
+            public function getSettings(): CaptchaSettings
+            {
+                ++$this->calls;
+
+                return new CaptchaSettings(
+                    provider: CaptchaProvider::ALTCHA,
+                    enabledForms: ['  login  '],
+                );
+            }
+
+            public function clearCache(): void
+            {
+            }
+        };
+
+        $altcha = new AltchaService('strong-secret', new ArrayAdapter(), 600);
+        $widget = new CaptchaWidget($provider, $altcha);
+        $widget->form = 'login';
+
+        // Multiple reads during a single widget render must query settingsProvider only once
+        self::assertTrue($widget->isCaptchaEnabled());
+        self::assertSame(CaptchaProvider::ALTCHA, $widget->getProvider());
+        self::assertTrue($widget->isHoneypotEnabled());
+        self::assertNotNull($widget->getInlineChallengeJson());
+        self::assertSame(1, $calls);
+
+        $verifier = new CaptchaVerifier($provider, $altcha, new TurnstileService(new MockHttpClient()));
+        $requestStack = new RequestStack();
+        $request = Request::create('/login_check', 'POST', ['_captcha_token' => '']);
+        $requestStack->push($request);
+
+        $subscriber = new LoginCaptchaSubscriber($verifier, $requestStack, ['/login_check' => 'login']);
+        $passport = new SelfValidatingPassport(new UserBadge('user@example.com'));
+
+        // RememberMeAuthenticator re-auth must NOT be blocked by CAPTCHA
+        $rememberMe = new RememberMeAuthenticator(
+            $this->createStub(RememberMeHandlerInterface::class),
+            $this->createStub(TokenStorageInterface::class),
+            'REMEMBERME',
+        );
+        $subscriber->onCheckPassport(new CheckPassportEvent($rememberMe, $passport));
+
+        // Form authenticator on path /login_check without _route attribute MUST enforce CAPTCHA
+        $formAuth = $this->createStub(AuthenticatorInterface::class);
+        $this->expectException(CustomUserMessageAuthenticationException::class);
+        $subscriber->onCheckPassport(new CheckPassportEvent($formAuth, $passport));
     }
 
     /**

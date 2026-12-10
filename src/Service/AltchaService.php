@@ -77,8 +77,9 @@ final readonly class AltchaService
             return false;
         }
 
+        $now = $this->nowTimestamp();
         $expiresAt = $this->extractExpiresTimestamp($decoded['salt']);
-        if ($expiresAt === null || $expiresAt < $this->nowTimestamp()) {
+        if ($expiresAt === null || $expiresAt < $now) {
             return false;
         }
 
@@ -100,7 +101,7 @@ final readonly class AltchaService
             return false;
         }
 
-        return $this->consumeSingleUseSignature($decoded['signature'], $expiresAt);
+        return $this->consumeSingleUseSignature($decoded['signature'], $expiresAt, $now);
     }
 
     /**
@@ -136,12 +137,9 @@ final readonly class AltchaService
 
         if (
             $algorithm !== 'SHA-256'
-            || strlen($challenge) !== 64
-            || !ctype_xdigit($challenge)
-            || strlen($signature) !== 64
-            || !ctype_xdigit($signature)
-            || $salt === ''
-            || strlen($salt) > 128
+            || preg_match('/^[0-9a-f]{64}\z/', $challenge) !== 1
+            || preg_match('/^[0-9a-f]{64}\z/', $signature) !== 1
+            || preg_match('/^[a-zA-Z0-9?=&._:-]{1,128}\z/', $salt) !== 1
             || !is_int($number)
             || $number < 0
             || $number > 1_000_000
@@ -178,7 +176,7 @@ final readonly class AltchaService
         return $this->clock !== null ? $this->clock->now()->getTimestamp() : time();
     }
 
-    private function consumeSingleUseSignature(string $signature, int $expiresAt): bool
+    private function consumeSingleUseSignature(string $signature, int $expiresAt, int $now): bool
     {
         $sigHash = hash('sha256', $signature);
         $lock = null;
@@ -199,8 +197,8 @@ final readonly class AltchaService
                 return false;
             }
 
-            // Keep replay marker strictly until the challenge's own expiration + 60s skew buffer.
-            $cacheTtl = max(60, $expiresAt - $this->nowTimestamp() + 60);
+            // Keep replay marker until expiration + 60s skew buffer, capped at 2 hours to prevent unbounded cache TTLs.
+            $cacheTtl = min(7200, max(60, $expiresAt - $now + 60));
             $item->set(true);
             $item->expiresAfter($cacheTtl);
 

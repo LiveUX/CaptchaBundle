@@ -8,6 +8,7 @@ use LiveUX\CaptchaBundle\Service\CaptchaVerifier;
 use Symfony\Component\EventDispatcher\EventSubscriberInterface;
 use Symfony\Component\HttpFoundation\RequestStack;
 use Symfony\Component\Security\Core\Exception\CustomUserMessageAuthenticationException;
+use Symfony\Component\Security\Http\Authenticator\RememberMeAuthenticator;
 use Symfony\Component\Security\Http\Event\CheckPassportEvent;
 
 /**
@@ -38,7 +39,7 @@ final readonly class LoginCaptchaSubscriber implements EventSubscriberInterface
 
     public function onCheckPassport(CheckPassportEvent $event): void
     {
-        if ($this->routeFormMap === []) {
+        if ($this->routeFormMap === [] || $event->getAuthenticator() instanceof RememberMeAuthenticator) {
             return;
         }
 
@@ -49,7 +50,8 @@ final readonly class LoginCaptchaSubscriber implements EventSubscriberInterface
 
         $rawRoute = $request->attributes->get('_route');
         $route = is_string($rawRoute) ? $rawRoute : '';
-        $formCode = $this->routeFormMap[$route] ?? null;
+        $formCode = ($route !== '' ? ($this->routeFormMap[$route] ?? null) : null)
+            ?? ($this->routeFormMap[$request->getPathInfo()] ?? null);
         if ($formCode === null) {
             return;
         }

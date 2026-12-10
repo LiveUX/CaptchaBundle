@@ -245,6 +245,16 @@ test('Stimulus controller executes solveAltcha, #setToken, reset, and disconnect
     assert.equal(altchaButton.getAttribute('aria-pressed'), 'false');
     assert.equal(rootEl.classList.contains('liveux-captcha--verified'), false);
 
+    // Unsubmitted inline challenge must remain solvable after reset when no challengeUrl endpoint is mounted
+    const reSolvedBeforeSubmit = await ctrl.solveAltcha();
+    assert.equal(reSolvedBeforeSubmit, true, 'Unsubmitted inline challenge must be reusable on reset without endpoint');
+
+    // Once marked as submitted, resetting without an endpoint must reject reuse of consumed inline challenge
+    ctrl._inlineChallengeSubmitted = true;
+    ctrl.reset();
+    const solvedAfterSubmit = await ctrl.solveAltcha();
+    assert.equal(solvedAfterSubmit, false, 'Submitted inline challenge must not be reused after reset');
+
     ctrl.disconnect();
     assert.equal(ctrl._expiryTimer, null);
     assert.equal(windowListeners.has('pageshow'), false);
