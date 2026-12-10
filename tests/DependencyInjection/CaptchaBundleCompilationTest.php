@@ -33,13 +33,10 @@ final class CaptchaBundleCompilationTest extends TestCase
 {
     public function testContainerCompilesAllServicesAndIdempotentProfilerHub(): void
     {
-        $container = new ContainerBuilder();
-        $container->setParameter('kernel.environment', 'test');
-        $container->setParameter('kernel.secret', 'container-compile-test-secret');
+        $container = $this->createBaseContainer();
         $container->setParameter('kernel.bundles', [
             'WebProfilerBundle' => 'Symfony\\Bundle\\WebProfilerBundle\\WebProfilerBundle',
         ]);
-        $container->setParameter('kernel.bundles_metadata', []);
 
         $container->register('cache.app', ArrayAdapter::class);
         $container->register('request_stack', RequestStack::class);
@@ -133,8 +130,7 @@ final class CaptchaBundleCompilationTest extends TestCase
         self::assertInstanceOf(PrependExtensionInterface::class, $extension);
 
         // 1. Webpack Encore / Vite app without AssetMapperBundle enabled: must NOT prepend framework.asset_mapper
-        $encoreContainer = new ContainerBuilder();
-        $encoreContainer->setParameter('kernel.environment', 'test');
+        $encoreContainer = $this->createBaseContainer();
         $encoreContainer->setParameter('kernel.bundles_metadata', [
             'FrameworkBundle' => ['path' => __DIR__],
         ]);
@@ -146,9 +142,7 @@ final class CaptchaBundleCompilationTest extends TestCase
         self::assertNotEmpty($encoreContainer->getExtensionConfig('twig'));
 
         // 2. Symfony 8.2+ app with top-level "asset_mapper" extension: prepends directly to "asset_mapper"
-        $amContainer = new ContainerBuilder();
-        $amContainer->setParameter('kernel.environment', 'test');
-        $amContainer->setParameter('kernel.bundles_metadata', []);
+        $amContainer = $this->createBaseContainer();
         $amContainer->registerExtension($this->dummyExtension('framework'));
         $amContainer->registerExtension($this->dummyExtension('asset_mapper'));
 
@@ -161,8 +155,7 @@ final class CaptchaBundleCompilationTest extends TestCase
         self::assertArrayHasKey('paths', $firstAmConfig);
 
         // 3. Bundle extension must enforce root-level validation rules (e.g. token_field !== honeypot_field)
-        $invalidContainer = new ContainerBuilder();
-        $invalidContainer->setParameter('kernel.environment', 'test');
+        $invalidContainer = $this->createBaseContainer();
         $this->expectException(InvalidConfigurationException::class);
         $extension->load([[
             'token_field' => '_same_field',
@@ -188,6 +181,21 @@ final class CaptchaBundleCompilationTest extends TestCase
         self::assertSame('controllers/captcha_controller.js', $captchaCtrl['main'] ?? null);
         self::assertFileExists($assetsDir . '/' . $captchaCtrl['main']);
         self::assertFileExists($assetsDir . '/styles/captcha.css');
+    }
+
+    private function createBaseContainer(): ContainerBuilder
+    {
+        $container = new ContainerBuilder();
+        $container->setParameter('kernel.environment', 'test');
+        $container->setParameter('kernel.debug', true);
+        $container->setParameter('kernel.build_dir', sys_get_temp_dir());
+        $container->setParameter('kernel.cache_dir', sys_get_temp_dir());
+        $container->setParameter('kernel.project_dir', \dirname(__DIR__, 2));
+        $container->setParameter('kernel.secret', 'container-compile-test-secret');
+        $container->setParameter('kernel.bundles', []);
+        $container->setParameter('kernel.bundles_metadata', []);
+
+        return $container;
     }
 
     private function dummyExtension(string $alias): Extension
