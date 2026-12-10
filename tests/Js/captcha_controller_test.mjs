@@ -75,3 +75,163 @@ test('CSS exposes compact error message, Turnstile state borders, and reduced-mo
     assert.match(cssCode, /\.liveux-captcha--verified \.liveux-captcha__turnstile/);
     assert.match(cssCode, /@media \(prefers-reduced-motion: reduce\)/);
 });
+
+test('Stimulus controller executes solveAltcha, #setToken, reset, and disconnect without runtime errors', async () => {
+    const createClassList = () => {
+        const set = new Set();
+        return {
+            add: (...names) => names.forEach((n) => set.add(n)),
+            remove: (...names) => names.forEach((n) => set.delete(n)),
+            toggle: (name, force) => {
+                if (force === undefined) {
+                    if (set.has(name)) {
+                        set.delete(name);
+                        return false;
+                    }
+                    set.add(name);
+                    return true;
+                }
+                if (force) {
+                    set.add(name);
+                    return true;
+                }
+                set.delete(name);
+                return false;
+            },
+            contains: (name) => set.has(name),
+        };
+    };
+
+    const createElementMock = () => {
+        const attrs = new Map();
+        const dispatched = [];
+        return {
+            value: '',
+            textContent: '',
+            classList: createClassList(),
+            setAttribute: (k, v) => attrs.set(k, String(v)),
+            getAttribute: (k) => attrs.get(k) ?? null,
+            dispatchEvent: (ev) => dispatched.push(ev.type),
+            addEventListener: () => {},
+            removeEventListener: () => {},
+            closest: () => null,
+            focus: () => {},
+            _dispatched: dispatched,
+        };
+    };
+
+    const executableCode = sourceCode
+        .replace(/import\s+\{\s*Controller\s*\}\s+from\s+['"]@hotwired\/stimulus['"];/, '')
+        .replace(/export\s+function\s+sha256FallbackHex/, 'function sha256FallbackHex')
+        .replace(/export\s+default\s+class\s+extends\s+Controller/, 'class CaptchaController extends Controller');
+
+    const sandbox = {
+        Controller: class {
+            constructor(el) {
+                this.element = el;
+            }
+        },
+        Event: class {
+            constructor(type) {
+                this.type = type;
+            }
+        },
+        AbortController,
+        TextEncoder,
+        crypto,
+        btoa,
+        setTimeout,
+        clearTimeout,
+        Date,
+        Math,
+        Number,
+        String,
+        Boolean,
+        Array,
+        Uint8Array,
+        Promise,
+        Error,
+        JSON,
+        window: { addEventListener: () => {}, removeEventListener: () => {} },
+        document: {
+            addEventListener: () => {},
+            removeEventListener: () => {},
+            documentElement: { classList: createClassList(), dataset: {} },
+        },
+    };
+
+    vm.runInNewContext(`${executableCode}\nthis.CaptchaController = CaptchaController;`, sandbox);
+
+    const rootEl = createElementMock();
+    const tokenInput = createElementMock();
+    const altchaButton = createElementMock();
+    const altchaLabel = createElementMock();
+    const altchaStatus = createElementMock();
+    const altchaIconIdle = createElementMock();
+    const altchaIconSpin = createElementMock();
+    const altchaIconOk = createElementMock();
+
+    const salt = `0123456789abcdef01234567?expires=${Math.floor(Date.now() / 1000) + 300}&s=1`;
+    const secretNumber = 42;
+    const challengeHash = crypto.createHash('sha256').update(salt + secretNumber).digest('hex');
+    const signatureHex = 'a'.repeat(64);
+
+    const ctrl = new sandbox.CaptchaController(rootEl);
+    ctrl.providerValue = 'altcha';
+    ctrl.formValue = 'login';
+    ctrl.modeValue = 'checkbox';
+    ctrl.themeValue = 'auto';
+    ctrl.hasChallengeValue = true;
+    ctrl.challengeValue = JSON.stringify({
+        algorithm: 'SHA-256',
+        challenge: challengeHash,
+        maxnumber: 200,
+        salt,
+        signature: signatureHex,
+    });
+    ctrl.hasChallengeUrlValue = false;
+    ctrl.hasTokenInputTarget = true;
+    ctrl.tokenInputTarget = tokenInput;
+    ctrl.hasAltchaButtonTarget = true;
+    ctrl.altchaButtonTarget = altchaButton;
+    ctrl.hasAltchaLabelTarget = true;
+    ctrl.altchaLabelTarget = altchaLabel;
+    ctrl.hasAltchaStatusTarget = true;
+    ctrl.altchaStatusTarget = altchaStatus;
+    ctrl.hasAltchaIconIdleTarget = true;
+    ctrl.altchaIconIdleTarget = altchaIconIdle;
+    ctrl.hasAltchaIconSpinTarget = true;
+    ctrl.altchaIconSpinTarget = altchaIconSpin;
+    ctrl.hasAltchaIconOkTarget = true;
+    ctrl.altchaIconOkTarget = altchaIconOk;
+    ctrl.labelIdleValue = "I'm not a robot";
+    ctrl.statusIdleValue = 'Click to verify';
+    ctrl.labelLoadingValue = 'Verifying...';
+    ctrl.statusLoadingValue = 'Running security check';
+    ctrl.labelVerifiedValue = 'Verified';
+    ctrl.statusVerifiedValue = 'Security check complete';
+    ctrl.labelErrorValue = 'Error';
+    ctrl.statusErrorValue = 'Error';
+
+    ctrl.connect();
+    const solved = await ctrl.solveAltcha();
+    assert.equal(solved, true, 'solveAltcha() must succeed without throwing');
+    assert.ok(tokenInput.value.length > 0, 'token input must receive solved base64 payload');
+    assert.equal(altchaButton.getAttribute('aria-pressed'), 'true');
+    assert.equal(altchaButton.getAttribute('aria-busy'), 'false');
+    assert.equal(rootEl.classList.contains('liveux-captcha--verified'), true);
+    assert.deepEqual(tokenInput._dispatched, ['input', 'change']);
+
+    const decodedPayload = JSON.parse(Buffer.from(tokenInput.value, 'base64').toString('utf8'));
+    assert.equal(decodedPayload.number, secretNumber);
+    assert.equal(decodedPayload.challenge, challengeHash);
+    assert.equal(decodedPayload.signature, signatureHex);
+
+    ctrl.reset();
+    assert.equal(tokenInput.value, '');
+    assert.equal(altchaButton.getAttribute('aria-pressed'), 'false');
+    assert.equal(rootEl.classList.contains('liveux-captcha--verified'), false);
+
+    ctrl.disconnect();
+    assert.equal(ctrl._expiryTimer, null);
+});

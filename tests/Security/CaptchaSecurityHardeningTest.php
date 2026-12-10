@@ -160,6 +160,13 @@ final class CaptchaSecurityHardeningTest extends TestCase
         self::assertTrue($altcha->verify($payload, 'newsletter'));
         // Single-use replay still blocked
         self::assertFalse($altcha->verify($payload, 'newsletter'));
+
+        // Unscoped challenge must NOT be accepted for a scoped form (blocks scope downgrade bypass)
+        $unscopedChallenge = $altcha->createChallenge(5000);
+        $unscopedPayload = $this->solve($unscopedChallenge);
+        self::assertNotNull($unscopedPayload);
+        self::assertFalse($altcha->verify($unscopedPayload, 'panel_login'));
+        self::assertTrue($altcha->verify($unscopedPayload));
     }
 
     public function testChallengeEndpointRejectsRequestsWhenAltchaNotActive(): void
@@ -318,6 +325,75 @@ final class CaptchaSecurityHardeningTest extends TestCase
         $form->submit([]);
 
         self::assertTrue($form->isValid());
+    }
+
+    public function testChallengeEndpointRequiresValidEnabledFormScope(): void
+    {
+        $altcha = new AltchaService('strong-secret', new ArrayAdapter(), 600);
+        $settings = new CaptchaSettings(
+            provider: CaptchaProvider::ALTCHA,
+            altchaDifficulty: 5000,
+            enabledForms: ['login'],
+        );
+        $controller = new AltchaChallengeController($altcha, new StaticCaptchaSettingsProvider($settings));
+
+        // Missing ?form=, array injection, and oversized form code must all return 403
+        self::assertSame(403, $controller(Request::create('/_captcha/altcha-challenge', 'GET'))->getStatusCode());
+        self::assertSame(403, $controller(Request::create('/_captcha/altcha-challenge?form[]=login', 'GET'))->getStatusCode());
+        self::assertSame(403, $controller(Request::create('/_captcha/altcha-challenge?form=' . str_repeat('a', 65), 'GET'))->getStatusCode());
+
+        // Valid enabled ?form=login returns 200 with a scoped challenge bound strictly to "login"
+        $okResponse = $controller(Request::create('/_captcha/altcha-challenge?form=login', 'GET'));
+        self::assertSame(200, $okResponse->getStatusCode());
+
+        /** @var array{algorithm: string, challenge: string, maxnumber: int, salt: string, signature: string} $data */
+        $data = json_decode((string) $okResponse->getContent(), true, 16, \JSON_THROW_ON_ERROR);
+        self::assertStringContainsString('&s=1', $data['salt']);
+
+        $payload = $this->solve($data);
+        self::assertNotNull($payload);
+        self::assertFalse($altcha->verify($payload, 'other_form'));
+        self::assertTrue($altcha->verify($payload, 'login'));
+    }
+
+    public function testAltchaFailsClosedWhenCacheBackendThrowsException(): void
+    {
+        $throwingPool = $this->createStub(CacheItemPoolInterface::class);
+        $throwingPool->method('getItem')->willThrowException(new \RuntimeException('Redis connection lost'));
+
+        $altcha = new AltchaService('strong-secret', $throwingPool, 600);
+        $challenge = $altcha->createChallenge(5000, 'login');
+        $payload = $this->solve($challenge);
+        self::assertNotNull($payload);
+
+        self::assertFalse($altcha->verify($payload, 'login'));
+    }
+
+    public function testCaptchaTypeRejectsBlankFormCodeAndHandlesNumericHoneypot(): void
+    {
+        $settings = new CaptchaSettings(
+            provider: CaptchaProvider::DISABLED,
+            enabledForms: ['contact'],
+            honeypotEnabled: true,
+        );
+        $verifier = new CaptchaVerifier(
+            new StaticCaptchaSettingsProvider($settings),
+            new AltchaService('strong-secret', new ArrayAdapter()),
+            new TurnstileService(new MockHttpClient()),
+        );
+
+        // Numeric scalar honeypot value must trigger rejection
+        $numericHoneypotReq = Request::create('/contact', 'POST', ['_hp_website' => 12345]);
+        self::assertNotNull($verifier->verifyRequest($numericHoneypotReq, 'contact'));
+
+        $factory = Forms::createFormFactoryBuilder()
+            ->addExtension(new PreloadedExtension([new CaptchaType($verifier, new RequestStack())], []))
+            ->getFormFactory();
+
+        $this->expectException(InvalidOptionsException::class);
+        $factory->createBuilder(FormType::class)
+            ->add('captcha', CaptchaType::class, ['form_code' => '   '])
+            ->getForm();
     }
 
     /**

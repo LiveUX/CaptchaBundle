@@ -36,6 +36,10 @@ function loadTurnstileScript() {
             if (settled) {
                 return;
             }
+            if (!window.turnstile) {
+                finishReject(targetScript);
+                return;
+            }
             settled = true;
             clearTimeout(timer);
             if (targetScript) {
@@ -102,10 +106,10 @@ export function sha256FallbackHex(ascii) {
     }
     for (let i = 0; i < ascii.length; i++) {
         const j = ascii.charCodeAt(i);
-        words[i >> 2] |= j << (((3 - i) % 4) * 8);
+        words[i >> 2] |= j << ((3 - (i & 3)) << 3);
     }
     words[words.length] = (asciiBitLength / maxWord) | 0;
-    words[words.length] = asciiBitLength;
+    words[words.length] = asciiBitLength | 0;
 
     const w = new Array(64);
     for (let j = 0; j < words.length;) {
@@ -453,10 +457,11 @@ export default class extends Controller {
         if (expiresAt === null) {
             return;
         }
-        const delayMs = (expiresAt - Math.floor(Date.now() / 1000) - 5) * 1000;
-        if (delayMs <= 0) {
+        const remainingMs = (expiresAt - Math.floor(Date.now() / 1000)) * 1000;
+        if (remainingMs <= 0) {
             return;
         }
+        const delayMs = remainingMs > 5000 ? remainingMs - 5000 : remainingMs;
         // Cap timeout to max signed 32-bit int to prevent immediate-fire overflow in browsers.
         const safeDelay = Math.min(delayMs, 2147483647);
         this._expiryTimer = setTimeout(() => {
@@ -493,9 +498,17 @@ export default class extends Controller {
                     return false;
                 }
 
-                const max = Math.min(200000, Math.max(100, Number(data.maxnumber) || 20000));
-                const salt = String(data.salt || '');
-                const targetChallenge = String(data.challenge || '');
+                const max = Math.min(200000, Math.max(100, Number(data?.maxnumber) || 20000));
+                const salt = typeof data?.salt === 'string' ? data.salt : '';
+                const targetChallenge = typeof data?.challenge === 'string' ? data.challenge : '';
+                const signature = typeof data?.signature === 'string' ? data.signature : '';
+                if (
+                    salt === ''
+                    || !/^[0-9a-f]{64}$/i.test(targetChallenge)
+                    || !/^[0-9a-f]{64}$/i.test(signature)
+                ) {
+                    throw new Error('Invalid challenge payload.');
+                }
                 const foundNumber = await this.#solvePow(salt, targetChallenge, max, controller.signal);
 
                 if (this._disconnected || controller.signal.aborted) {
@@ -512,7 +525,7 @@ export default class extends Controller {
                         challenge: targetChallenge,
                         number: foundNumber,
                         salt,
-                        signature: data.signature,
+                        signature,
                     })
                 );
 
@@ -664,9 +677,12 @@ export default class extends Controller {
         if (parts.length !== 2) {
             return null;
         }
-        const expiresAt = Number(parts[1].split('&')[0]);
+        const raw = parts[1].split('&')[0];
+        if (!/^\d{1,12}$/.test(raw)) {
+            return null;
+        }
 
-        return Number.isFinite(expiresAt) ? expiresAt : null;
+        return Number(raw);
     }
 
     #isChallengeFresh(salt) {
@@ -716,15 +732,25 @@ export default class extends Controller {
                 size: this.turnstileSizeValue || 'normal',
                 language: this.localeValue || 'auto',
                 callback: (token) => {
+                    if (this._disconnected) {
+                        return;
+                    }
                     this.element.classList.toggle('liveux-captcha--verified', Boolean(token));
                     this.#setToken(token || '');
                 },
                 'expired-callback': () => {
+                    if (this._disconnected) {
+                        return;
+                    }
                     this.element.classList.remove('liveux-captcha--verified');
                     this.#setToken('');
                 },
                 'error-callback': () => {
+                    if (this._disconnected) {
+                        return;
+                    }
                     this.element.classList.remove('liveux-captcha--verified');
+                    this.element.classList.add('liveux-captcha--error');
                     this.#setToken('');
                 },
             });
@@ -743,12 +769,7 @@ export default class extends Controller {
             return;
         }
         if (token) {
-            if (this.hasAltchaButtonTarget) {
-            this.altchaButtonTarget.setAttribute('aria-busy', state === 'loading' ? 'true' : 'false');
-            this.altchaButtonTarget.setAttribute('aria-pressed', state === 'verified' ? 'true' : 'false');
-        }
-
-        this.element.classList.remove('liveux-captcha--error');
+            this.element.classList.remove('liveux-captcha--error');
         }
         this.tokenInputTarget.value = token;
         this.tokenInputTarget.dispatchEvent(new Event('input', { bubbles: true }));

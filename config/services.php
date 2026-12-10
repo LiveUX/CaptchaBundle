@@ -22,7 +22,8 @@ return static function (ContainerConfigurator $container): void {
 
     $services->set(AltchaService::class)
         ->arg('$secret', '%kernel.secret%')
-        ->arg('$clock', service('clock')->nullOnInvalid());
+        ->arg('$clock', service('clock')->nullOnInvalid())
+        ->arg('$logger', service('logger')->nullOnInvalid());
 
     $services->set(TurnstileService::class)
         ->arg('$httpClient', service('http_client')->nullOnInvalid())

@@ -21,6 +21,7 @@ use LiveUX\CaptchaBundle\Service\CaptchaVerifier;
 use LiveUX\CaptchaBundle\Service\TurnstileService;
 use LiveUX\CaptchaBundle\Twig\Components\CaptchaWidget;
 use Symfony\Component\AssetMapper\AssetMapperInterface;
+use Symfony\Component\Config\Definition\Builder\ArrayNodeDefinition;
 use Symfony\Component\Config\Definition\Configurator\DefinitionConfigurator;
 use Symfony\Component\Console\Command\Command;
 use Symfony\Component\DependencyInjection\Compiler\PassConfig;
@@ -55,6 +56,7 @@ final class CaptchaBundle extends AbstractBundle
     public function configure(DefinitionConfigurator $definition): void
     {
         $configuration = new Configuration();
+        /** @var ArrayNodeDefinition $rootNode */
         $rootNode = $configuration->getConfigTreeBuilder()->getRootNode();
 
         foreach ($rootNode->getChildNodeDefinitions() as $childNode) {

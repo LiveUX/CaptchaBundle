@@ -44,10 +44,9 @@ final class CaptchaType extends AbstractType
             $request = $this->requestStack->getCurrentRequest();
             $submittedToken = $event->getData();
             if (is_string($submittedToken) && trim($submittedToken) !== '') {
-                $rawHoneypot = $request?->request->all()[$this->honeypotField] ?? null;
-                $honeypot = is_string($rawHoneypot)
-                    ? $rawHoneypot
-                    : ((is_array($rawHoneypot) && $rawHoneypot !== []) ? '__non_scalar_honeypot__' : '');
+                $honeypot = $request !== null
+                    ? $this->captchaVerifier->extractHoneypotValue($request, $this->honeypotField)
+                    : '';
 
                 $error = $this->captchaVerifier->verify(
                     token: $submittedToken,
@@ -113,6 +112,7 @@ final class CaptchaType extends AbstractType
         $resolver->setAllowedTypes('locale', ['null', 'string']);
         $resolver->setAllowedTypes('widget_class', 'string');
 
+        $resolver->setAllowedValues('form_code', static fn (string $v): bool => trim($v) !== '');
         $resolver->setAllowedValues('mode', [null, 'checkbox', 'compact', 'auto', 'invisible']);
         $resolver->setAllowedValues('skin', [null, 'default', 'shadcn', 'bootstrap', 'minimal', 'unstyled']);
         $resolver->setAllowedValues('theme', [null, 'auto', 'light', 'dark']);

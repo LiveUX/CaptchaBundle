@@ -6,6 +6,7 @@ namespace LiveUX\CaptchaBundle\Service;
 
 use Psr\Cache\CacheItemPoolInterface;
 use Psr\Clock\ClockInterface;
+use Psr\Log\LoggerInterface;
 use Symfony\Component\Lock\LockFactory;
 
 /**
@@ -26,6 +27,7 @@ final readonly class AltchaService
         string $hmacNamespace = 'liveux_captcha_altcha_hmac_v1',
         private ?ClockInterface $clock = null,
         private ?LockFactory $lockFactory = null,
+        private ?LoggerInterface $logger = null,
     ) {
         $cleanSecret = trim($secret);
         $this->hasValidSecret = $cleanSecret !== '';
@@ -82,7 +84,8 @@ final readonly class AltchaService
 
         $isScoped = str_contains($decoded['salt'], '&s=1');
         $cleanScope = $expectedScope !== null ? trim($expectedScope) : '';
-        if ($isScoped && $cleanScope === '') {
+        // Enforce strict symmetric scope matching so unscoped tokens cannot be replayed into scoped forms.
+        if ($isScoped !== ($cleanScope !== '')) {
             return false;
         }
 
@@ -178,13 +181,18 @@ final readonly class AltchaService
     private function consumeSingleUseSignature(string $signature, int $expiresAt): bool
     {
         $sigHash = hash('sha256', $signature);
-        $lock = $this->lockFactory?->createLock(self::LOCK_PREFIX . $sigHash, 5.0);
-
-        if ($lock !== null && !$lock->acquire(true)) {
-            return false;
-        }
+        $lock = null;
+        $lockAcquired = false;
 
         try {
+            if ($this->lockFactory !== null) {
+                $lock = $this->lockFactory->createLock(self::LOCK_PREFIX . $sigHash, 5.0);
+                if (!$lock->acquire(true)) {
+                    return false;
+                }
+                $lockAcquired = true;
+            }
+
             $key = self::CACHE_PREFIX . $sigHash;
             $item = $this->cachePool->getItem($key);
             if ($item->isHit()) {
@@ -197,8 +205,20 @@ final readonly class AltchaService
             $item->expiresAfter($cacheTtl);
 
             return $this->cachePool->save($item);
+        } catch (\Throwable $e) {
+            $this->logger?->warning('ALTCHA replay protection storage failed; rejecting challenge.', [
+                'error' => $e->getMessage(),
+            ]);
+
+            return false;
         } finally {
-            $lock?->release();
+            if ($lockAcquired && $lock !== null) {
+                try {
+                    $lock->release();
+                } catch (\Throwable) {
+                    // Do not mask the verification result if lock release fails.
+                }
+            }
         }
     }
 }

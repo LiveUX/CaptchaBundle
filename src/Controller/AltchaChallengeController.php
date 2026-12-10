@@ -65,11 +65,9 @@ final readonly class AltchaChallengeController
         }
 
         $rawForm = $request->query->all()['form'] ?? null;
-        $scope = is_string($rawForm) && trim($rawForm) !== '' && strlen(trim($rawForm)) <= 64
-            ? trim($rawForm)
-            : null;
+        $scope = is_string($rawForm) ? trim($rawForm) : '';
 
-        if ($scope !== null && !$settings->isFormEnabled($scope)) {
+        if ($scope === '' || strlen($scope) > 64 || !$settings->isFormEnabled($scope)) {
             return new JsonResponse(
                 ['error' => 'CAPTCHA is not enabled for this form.'],
                 Response::HTTP_FORBIDDEN,

@@ -62,7 +62,7 @@ final class CaptchaTypeTest extends TestCase
         $requestStack->pop();
 
         // 2. Valid solved ALTCHA token => valid form
-        $challenge = $altcha->createChallenge(5000);
+        $challenge = $altcha->createChallenge(5000, 'contact');
         $payload = $this->solveChallenge($challenge);
         self::assertNotNull($payload);
 
@@ -81,7 +81,7 @@ final class CaptchaTypeTest extends TestCase
         $requestStack->pop();
 
         // 3. Honeypot filled => invalid form
-        $challenge2 = $altcha->createChallenge(5000);
+        $challenge2 = $altcha->createChallenge(5000, 'contact');
         $payload2 = $this->solveChallenge($challenge2);
         self::assertNotNull($payload2);
 

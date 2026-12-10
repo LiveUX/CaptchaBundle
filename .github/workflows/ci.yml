@@ -14,14 +14,14 @@ jobs:
       fail-fast: false
       matrix:
         php: ['8.3', '8.4']
-        symfony: ['6.4.*', '7.2.*', '8.0.*']
+        symfony: ['6.4.*', '7.4.*', '8.2.*']
         exclude:
           - php: '8.3'
-            symfony: '8.0.*'
+            symfony: '8.2.*'
 
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Setup PHP
         uses: shivammathur/setup-php@v2
@@ -32,7 +32,7 @@ jobs:
           coverage: none
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: '22'
 
@@ -43,7 +43,18 @@ jobs:
         env:
           SYMFONY_REQUIRE: ${{ matrix.symfony }}
         run: |
-          composer config extra.symfony.require "${SYMFONY_REQUIRE}"
+          php -r '
+            $data = json_decode(file_get_contents("composer.json"), true, 512, JSON_THROW_ON_ERROR);
+            $target = getenv("SYMFONY_REQUIRE");
+            foreach (["require", "require-dev"] as $section) {
+              foreach ($data[$section] as $pkg => $ver) {
+                if (str_starts_with($pkg, "symfony/") && $ver === "^6.4|^7.0|^8.0") {
+                  $data[$section][$pkg] = $target;
+                }
+              }
+            }
+            file_put_contents("composer.json", json_encode($data, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) . "\n");
+          '
           composer update --prefer-dist --no-interaction --no-progress
 
       - name: Check coding standard
@@ -53,6 +64,8 @@ jobs:
         run: composer stan
 
       - name: Run PHPUnit
+        env:
+          COLUMNS: '80'
         run: composer test
 
       - name: Check JS syntax & unit tests

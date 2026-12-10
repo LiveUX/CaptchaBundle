@@ -48,18 +48,13 @@ final readonly class CaptchaVerifier
     ): ?string {
         $payload = $request->request->all();
         $primaryKey = $tokenField ?? $this->tokenField;
-        $honeypotKey = $honeypotField ?? $this->honeypotField;
 
         $primaryToken = $this->extractString($payload[$primaryKey] ?? null);
         $token = $primaryToken !== ''
             ? $primaryToken
             : $this->extractString($payload['cf-turnstile-response'] ?? null);
 
-        $rawHoneypot = $payload[$honeypotKey] ?? null;
-        // Treat non-empty array injection on the honeypot field as a bot signal instead of crashing.
-        $honeypot = is_string($rawHoneypot)
-            ? $rawHoneypot
-            : ((is_array($rawHoneypot) && $rawHoneypot !== []) ? '__non_scalar_honeypot__' : '');
+        $honeypot = $this->extractHoneypotValue($request, $honeypotField);
 
         return $this->verify(
             token: $token,
@@ -67,6 +62,22 @@ final readonly class CaptchaVerifier
             clientIp: $request->getClientIp(),
             honeypotValue: $honeypot,
         );
+    }
+
+    /**
+     * Safely extracts the honeypot value without throwing BadRequestException on array payloads.
+     */
+    public function extractHoneypotValue(Request $request, ?string $honeypotField = null): string
+    {
+        $honeypotKey = $honeypotField ?? $this->honeypotField;
+        $rawHoneypot = $request->request->all()[$honeypotKey] ?? null;
+
+        if (is_scalar($rawHoneypot)) {
+            return (string) $rawHoneypot;
+        }
+
+        // Treat non-empty array injection on the honeypot field as a bot signal instead of crashing.
+        return is_array($rawHoneypot) && $rawHoneypot !== [] ? '__non_scalar_honeypot__' : '';
     }
 
     private function extractString(mixed $value): string

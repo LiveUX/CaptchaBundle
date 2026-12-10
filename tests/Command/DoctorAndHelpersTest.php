@@ -37,7 +37,8 @@ final class DoctorAndHelpersTest extends TestCase
         $exitCode = $tester->execute([]);
 
         self::assertSame(Command::SUCCESS, $exitCode);
-        self::assertStringContainsString('ALTCHA create + scope binding + verify + replay protection passed', $tester->getDisplay());
+        $normalized = (string) preg_replace('/\s+/', ' ', $tester->getDisplay());
+        self::assertStringContainsString('ALTCHA create + scope binding + verify + replay protection passed', $normalized);
     }
 
     public function testDoctorCommandFailsGracefullyWhenAppSecretEmpty(): void
@@ -54,7 +55,8 @@ final class DoctorAndHelpersTest extends TestCase
         $exitCode = $tester->execute([]);
 
         self::assertSame(Command::FAILURE, $exitCode);
-        self::assertStringContainsString('requires a non-empty secret', $tester->getDisplay());
+        $normalized = (string) preg_replace('/\s+/', ' ', $tester->getDisplay());
+        self::assertStringContainsString('requires a non-empty secret', $normalized);
     }
 
     public function testDoctorCommandFailsWhenInlineDisabledAndRouteMissing(): void
@@ -71,7 +73,8 @@ final class DoctorAndHelpersTest extends TestCase
         $exitCode = $tester->execute(['--skip-self-test' => true]);
 
         self::assertSame(Command::FAILURE, $exitCode);
-        self::assertStringContainsString('route is not mounted', $tester->getDisplay());
+        $normalized = (string) preg_replace('/\s+/', ' ', $tester->getDisplay());
+        self::assertStringContainsString('route is not mounted', $normalized);
     }
 
     public function testTwigExtensionExposesHelperFunctions(): void
