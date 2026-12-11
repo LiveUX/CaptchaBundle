@@ -31,6 +31,12 @@ final class CaptchaWidget
      */
     public bool $resetToken = false;
 
+    /**
+     * Server-side CAPTCHA error to keep on screen after the reset. In LiveComponent forms the follow-up re-renders
+     * skip verification and would otherwise remove the form error before the user can read it.
+     */
+    public ?string $serverError = null;
+
     public ?string $honeypotLiveModel = null;
 
     /** @var 'checkbox'|'compact'|'auto'|'invisible'|null */

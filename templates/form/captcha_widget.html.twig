@@ -3,6 +3,7 @@
         :form="captcha_form_code"
         :tokenName="full_name"
         :resetToken="captcha_token_used"
+        :serverError="captcha_token_used and errors|length > 0 ? (errors|first).message : null"
         :mode="captcha_mode"
         :skin="captcha_skin"
         :theme="captcha_theme"

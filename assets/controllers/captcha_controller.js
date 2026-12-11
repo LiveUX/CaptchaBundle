@@ -301,6 +301,7 @@ export default class extends Controller {
         errorMissing: { type: String, default: 'Please complete the security verification.' },
         turnstileError: { type: String, default: 'Security verification could not be loaded. Please refresh the page.' },
         resetNonce: { type: String, default: '' },
+        serverError: { type: String, default: '' },
     };
 
     static targets = [
@@ -312,6 +313,7 @@ export default class extends Controller {
         'altchaIconOk',
         'altchaLabel',
         'altchaStatus',
+        'message',
     ];
 
     challengeValueChanged() {
@@ -323,8 +325,18 @@ export default class extends Controller {
     // Stimulus also reports the initial value before connect(); a fresh page has no used token, so that call is ignored.
     resetNonceValueChanged(value) {
         if (this._disconnected === false && value) {
+            const message = this.serverErrorValue || '';
             this.reset();
+            this.#showMessage(message);
         }
+    }
+
+    #showMessage(text) {
+        if (!this.hasMessageTarget) {
+            return;
+        }
+        this.messageTarget.textContent = text;
+        this.messageTarget.hidden = text === '';
     }
 
     connect() {
@@ -366,6 +378,7 @@ export default class extends Controller {
             }
         };
         this._onFormSubmit = (event) => {
+            this.#showMessage('');
             if (!this.hasTokenInputTarget || this.tokenInputTarget.value !== '') {
                 if (this._inlineChallengeUsed) {
                     this._inlineChallengeSubmitted = true;

@@ -5,12 +5,15 @@ declare(strict_types=1);
 namespace LiveUX\CaptchaBundle\Service;
 
 use Psr\Log\LoggerInterface;
+use Symfony\Contracts\HttpClient\Exception\TransportExceptionInterface;
 use Symfony\Contracts\HttpClient\HttpClientInterface;
+use Symfony\Contracts\HttpClient\ResponseInterface;
 
 final readonly class TurnstileService
 {
     private const string VERIFY_URL = 'https://challenges.cloudflare.com/turnstile/v0/siteverify';
     private const int MAX_TOKEN_LENGTH = 4096;
+    private const int MAX_ATTEMPTS = 2;
 
     /**
      * @var list<string>
@@ -84,14 +87,15 @@ final readonly class TurnstileService
         }
 
         $clampedTimeout = max(1.0, min(30.0, $this->timeout));
+        // The same idempotency key lets a retry after a network error reuse the token without Cloudflare
+        // rejecting it as already spent: https://developers.cloudflare.com/turnstile/get-started/server-side-validation/
+        $body['idempotency_key'] = self::uuidV4();
 
         try {
-            $response = $this->httpClient->request('POST', self::VERIFY_URL, [
-                'body' => $body,
-                'timeout' => $clampedTimeout,
-                'max_duration' => $clampedTimeout,
-                'max_redirects' => 0,
-            ]);
+            $response = $this->sendWithRetry($body, $clampedTimeout);
+            if ($response === null) {
+                return false;
+            }
 
             if ($response->getStatusCode() !== 200) {
                 $this->logger?->warning('Cloudflare Turnstile returned a non-200 HTTP status.', [
@@ -153,5 +157,53 @@ final readonly class TurnstileService
 
             return false;
         }
+    }
+
+    /**
+     * @param array<string, string> $body
+     */
+    private function sendWithRetry(array $body, float $timeout): ?ResponseInterface
+    {
+        if ($this->httpClient === null) {
+            return null;
+        }
+
+        for ($attempt = 1;; ++$attempt) {
+            try {
+                $response = $this->httpClient->request('POST', self::VERIFY_URL, [
+                    'body' => $body,
+                    'timeout' => $timeout,
+                    'max_duration' => $timeout,
+                    'max_redirects' => 0,
+                ]);
+                // getStatusCode() waits for the response, so network errors are thrown here.
+                $response->getStatusCode();
+
+                return $response;
+            } catch (TransportExceptionInterface $e) {
+                if ($attempt >= self::MAX_ATTEMPTS) {
+                    $this->logger?->warning('Cloudflare Turnstile verification request failed.', [
+                        'exception_class' => $e::class,
+                        'error' => $e->getMessage(),
+                        'attempts' => $attempt,
+                    ]);
+
+                    return null;
+                }
+
+                $this->logger?->info('Cloudflare Turnstile verification request failed; retrying with the same idempotency key.', [
+                    'error' => $e->getMessage(),
+                ]);
+            }
+        }
+    }
+
+    private static function uuidV4(): string
+    {
+        $bytes = random_bytes(16);
+        $bytes[6] = \chr((\ord($bytes[6]) & 0x0F) | 0x40);
+        $bytes[8] = \chr((\ord($bytes[8]) & 0x3F) | 0x80);
+
+        return vsprintf('%s%s-%s-%s-%s-%s%s%s', str_split(bin2hex($bytes), 4));
     }
 }

@@ -24,11 +24,10 @@ use Symfony\Component\OptionsResolver\OptionsResolver;
 final class CaptchaType extends AbstractType
 {
     /**
-     * Forms whose token was checked in this request. A checked token is used up, so the widget must reset.
-     *
-     * @var \WeakMap<FormInterface, true>
+     * Request attribute listing the CAPTCHA fields whose token was checked (and so used up) in this request.
+     * It is stored on the request, not on the form, because LiveComponent resetForm() builds a new form after a save.
      */
-    private \WeakMap $checkedForms;
+    private const string CHECKED_ATTRIBUTE = '_liveux_captcha_checked';
 
     public function __construct(
         private readonly CaptchaVerifier $captchaVerifier,
@@ -36,7 +35,6 @@ final class CaptchaType extends AbstractType
         private readonly string $tokenField = '_captcha_token',
         private readonly string $honeypotField = '_hp_website',
     ) {
-        $this->checkedForms = new \WeakMap();
     }
 
     public function buildForm(FormBuilderInterface $builder, array $options): void
@@ -87,7 +85,12 @@ final class CaptchaType extends AbstractType
                 $form->addError(new FormError($error));
             }
 
-            $this->checkedForms[$form] = true;
+            if ($request !== null) {
+                $checked = $request->attributes->get(self::CHECKED_ATTRIBUTE);
+                $checked = is_array($checked) ? $checked : [];
+                $checked[self::checkedKey($form, $formCode)] = true;
+                $request->attributes->set(self::CHECKED_ATTRIBUTE, $checked);
+            }
         });
     }
 
@@ -101,7 +104,15 @@ final class CaptchaType extends AbstractType
         $view->vars['captcha_inline_challenge'] = $options['inline_challenge'];
         $view->vars['captcha_locale'] = $options['locale'];
         $view->vars['captcha_widget_class'] = $options['widget_class'];
-        $view->vars['captcha_token_used'] = isset($this->checkedForms[$form]);
+
+        $checked = $this->requestStack->getCurrentRequest()?->attributes->get(self::CHECKED_ATTRIBUTE);
+        $view->vars['captcha_token_used'] = is_array($checked)
+            && isset($checked[self::checkedKey($form, $view->vars['captcha_form_code'])]);
+    }
+
+    private static function checkedKey(FormInterface $form, string $formCode): string
+    {
+        return $form->getRoot()->getName() . '|' . $formCode;
     }
 
     public function configureOptions(OptionsResolver $resolver): void

@@ -284,6 +284,20 @@ test('Stimulus controller executes solveAltcha, #setToken, reset, and disconnect
     ctrl.resetNonceValueChanged('');
     assert.deepEqual(tokenInput._dispatched, []);
 
+    // A server-side CAPTCHA error must stay visible after the reset (LiveComponent re-renders drop form errors)
+    const messageEl = createElementMock();
+    messageEl.hidden = true;
+    ctrl.hasMessageTarget = true;
+    ctrl.messageTarget = messageEl;
+    ctrl.serverErrorValue = 'Security verification is invalid or expired.';
+    ctrl.resetNonceValueChanged('used-2');
+    assert.equal(messageEl.textContent, 'Security verification is invalid or expired.');
+    assert.equal(messageEl.hidden, false);
+    ctrl.serverErrorValue = '';
+    ctrl.resetNonceValueChanged('used-3');
+    assert.equal(messageEl.hidden, true, 'A reset without a server error must hide the old message');
+    assert.equal(await ctrl.solveAltcha(), true);
+
     // Browser bfcache pageshow (persisted: true) must clear consumed single-use token
     const pageShowHandler = windowListeners.get('pageshow');
     assert.equal(typeof pageShowHandler, 'function');

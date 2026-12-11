@@ -111,6 +111,37 @@ final class CaptchaSecurityHardeningTest extends TestCase
         self::assertFalse($turnstile->verify('secret', 'token-3'));
     }
 
+    public function testTurnstileRetriesOnceAfterNetworkErrorWithSameIdempotencyKey(): void
+    {
+        $bodies = [];
+        $responses = [
+            new MockResponse('', ['error' => 'Connection timed out']),
+            new MockResponse(json_encode(['success' => true], \JSON_THROW_ON_ERROR)),
+            new MockResponse('', ['error' => 'Connection timed out']),
+            new MockResponse('', ['error' => 'Connection timed out']),
+        ];
+        $httpClient = new MockHttpClient(static function (string $method, string $url, array $options) use (&$bodies, &$responses): MockResponse {
+            parse_str(is_string($options['body'] ?? null) ? $options['body'] : '', $parsed);
+            $bodies[] = $parsed;
+
+            return array_shift($responses) ?? new MockResponse('', ['http_code' => 500]);
+        });
+        $turnstile = new TurnstileService(httpClient: $httpClient);
+
+        // A single timeout must not reject a real user: the retry reuses the same idempotency key.
+        self::assertTrue($turnstile->verify('secret', 'token-retry'));
+        self::assertCount(2, $bodies);
+        $firstKey = $bodies[0]['idempotency_key'] ?? null;
+        self::assertIsString($firstKey);
+        self::assertMatchesRegularExpression('/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/', $firstKey);
+        self::assertSame($bodies[0]['idempotency_key'], $bodies[1]['idempotency_key']);
+
+        // Two network errors in a row reject the token after exactly two attempts, with a new key per verify() call.
+        self::assertFalse($turnstile->verify('secret', 'token-down'));
+        self::assertCount(4, $bodies);
+        self::assertNotSame($bodies[0]['idempotency_key'], $bodies[2]['idempotency_key']);
+    }
+
     public function testVerifyRequestHandlesArrayInjectionAndEmptyStringTurnstileFallback(): void
     {
         $settings = new CaptchaSettings(

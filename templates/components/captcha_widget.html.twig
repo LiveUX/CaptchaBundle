@@ -55,6 +55,9 @@
         {% set resetNonce = this.resetNonce %}
         {% if resetNonce %}
             data-liveux--captcha-reset-nonce-value="{{ resetNonce }}"
+            {% if this.serverError %}
+                data-liveux--captcha-server-error-value="{{ this.serverError }}"
+            {% endif %}
         {% endif %}
         {% if provider.value == 'turnstile' %}
             data-liveux--captcha-site-key-value="{{ settings.turnstileSiteKey|default('')|trim }}"
@@ -120,6 +123,7 @@
                     </span>
                 </button>
             {% endif %}
+            <p data-liveux--captcha-target="message" class="liveux-captcha__message" role="alert" hidden></p>
         </div>
     </div>
 {% endif %}
