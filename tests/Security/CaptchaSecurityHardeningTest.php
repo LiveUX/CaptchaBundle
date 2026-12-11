@@ -513,6 +513,10 @@ final class CaptchaSecurityHardeningTest extends TestCase
         self::assertSame('contact[captcha]', $widget->getTokenInputName());
         $widget->tokenName = '   ';
         self::assertSame('_captcha_token', $widget->getTokenInputName());
+        self::assertNull($widget->getResetNonce());
+        $widget->resetToken = true;
+        self::assertMatchesRegularExpression('/^[0-9a-f]{16}$/', (string) $widget->getResetNonce());
+        self::assertNotSame($widget->getResetNonce(), $widget->getResetNonce(), 'Each render needs a new nonce so Stimulus sees a change');
         $template = (string) file_get_contents(\dirname(__DIR__, 2) . '/templates/components/captcha_widget.html.twig');
 
         // captcha.css is optional and may load late, so the honeypot must be hidden by HTML alone.

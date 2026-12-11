@@ -131,6 +131,7 @@ final class CaptchaTypeTest extends TestCase
         $reRenderForm = $createForm();
         $reRenderForm->submit(['name' => 'Jane Doe']);
         self::assertTrue($reRenderForm->isValid());
+        self::assertFalse($reRenderForm->createView()['captcha']->vars['captcha_token_used'], 'An unchecked token must not reset the widget');
         $requestStack->pop();
 
         // The LiveAction that saves the form must still accept the same token exactly once.
@@ -138,6 +139,7 @@ final class CaptchaTypeTest extends TestCase
         $saveForm = $createForm();
         $saveForm->submit(['name' => 'Jane Doe']);
         self::assertTrue($saveForm->isValid());
+        self::assertTrue($saveForm->createView()['captcha']->vars['captcha_token_used'], 'A checked token is used up, so the widget must reset');
 
         $replayForm = $createForm();
         $replayForm->submit(['name' => 'Jane Doe']);
@@ -176,6 +178,8 @@ final class CaptchaTypeTest extends TestCase
 
         $root = \dirname(__DIR__, 2);
         self::assertStringContainsString(':tokenName="full_name"', (string) file_get_contents($root . '/templates/form/captcha_widget.html.twig'));
+        self::assertStringContainsString(':resetToken="captcha_token_used"', (string) file_get_contents($root . '/templates/form/captcha_widget.html.twig'));
+        self::assertStringContainsString('data-liveux--captcha-reset-nonce-value', (string) file_get_contents($root . '/templates/components/captcha_widget.html.twig'));
         self::assertStringContainsString('name="{{ this.tokenInputName }}"', (string) file_get_contents($root . '/templates/components/captcha_widget.html.twig'));
     }
 

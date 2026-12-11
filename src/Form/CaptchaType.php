@@ -23,12 +23,20 @@ use Symfony\Component\OptionsResolver\OptionsResolver;
  */
 final class CaptchaType extends AbstractType
 {
+    /**
+     * Forms whose token was checked in this request. A checked token is used up, so the widget must reset.
+     *
+     * @var \WeakMap<FormInterface, true>
+     */
+    private \WeakMap $checkedForms;
+
     public function __construct(
         private readonly CaptchaVerifier $captchaVerifier,
         private readonly RequestStack $requestStack,
         private readonly string $tokenField = '_captcha_token',
         private readonly string $honeypotField = '_hp_website',
     ) {
+        $this->checkedForms = new \WeakMap();
     }
 
     public function buildForm(FormBuilderInterface $builder, array $options): void
@@ -78,6 +86,8 @@ final class CaptchaType extends AbstractType
             if ($error !== null) {
                 $form->addError(new FormError($error));
             }
+
+            $this->checkedForms[$form] = true;
         });
     }
 
@@ -91,6 +101,7 @@ final class CaptchaType extends AbstractType
         $view->vars['captcha_inline_challenge'] = $options['inline_challenge'];
         $view->vars['captcha_locale'] = $options['locale'];
         $view->vars['captcha_widget_class'] = $options['widget_class'];
+        $view->vars['captcha_token_used'] = isset($this->checkedForms[$form]);
     }
 
     public function configureOptions(OptionsResolver $resolver): void

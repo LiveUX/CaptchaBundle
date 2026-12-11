@@ -300,6 +300,7 @@ export default class extends Controller {
         statusError: { type: String, default: 'Connection or verification error' },
         errorMissing: { type: String, default: 'Please complete the security verification.' },
         turnstileError: { type: String, default: 'Security verification could not be loaded. Please refresh the page.' },
+        resetNonce: { type: String, default: '' },
     };
 
     static targets = [
@@ -316,6 +317,14 @@ export default class extends Controller {
     challengeValueChanged() {
         this._inlineChallengeUsed = false;
         this._inlineChallengeSubmitted = false;
+    }
+
+    // The server renders a new nonce after it checked (and so used up) the token, e.g. after a failed LiveAction save.
+    // Stimulus also reports the initial value before connect(); a fresh page has no used token, so that call is ignored.
+    resetNonceValueChanged(value) {
+        if (this._disconnected === false && value) {
+            this.reset();
+        }
     }
 
     connect() {
@@ -904,6 +913,9 @@ export default class extends Controller {
         }
         if (token) {
             this.element.classList.remove('liveux-captcha--error');
+        }
+        if (this.tokenInputTarget.value === token) {
+            return;
         }
         this.tokenInputTarget.value = token;
         this.tokenInputTarget.dispatchEvent(new Event('input', { bubbles: true }));

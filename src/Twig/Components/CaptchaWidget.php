@@ -25,6 +25,12 @@ final class CaptchaWidget
      */
     public ?string $tokenName = null;
 
+    /**
+     * Set when the server already checked (and so used up) the submitted token, for example after a failed
+     * LiveAction save. The widget then receives a new nonce and the Stimulus controller resets itself.
+     */
+    public bool $resetToken = false;
+
     public ?string $honeypotLiveModel = null;
 
     /** @var 'checkbox'|'compact'|'auto'|'invisible'|null */
@@ -97,6 +103,11 @@ final class CaptchaWidget
         $custom = $this->tokenName !== null ? trim($this->tokenName) : '';
 
         return $custom !== '' ? $custom : $this->tokenField;
+    }
+
+    public function getResetNonce(): ?string
+    {
+        return $this->resetToken ? bin2hex(random_bytes(8)) : null;
     }
 
     public function getHoneypotField(): string

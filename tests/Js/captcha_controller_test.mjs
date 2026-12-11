@@ -256,6 +256,10 @@ test('Stimulus controller executes solveAltcha, #setToken, reset, and disconnect
     ctrl.labelErrorValue = 'Error';
     ctrl.statusErrorValue = 'Error';
 
+    // The initial nonce reported before connect() must not reset anything
+    ctrl.resetNonceValueChanged('initial');
+    assert.equal(altchaButton.getAttribute('aria-pressed'), null);
+
     ctrl.connect();
     const solved = await ctrl.solveAltcha();
     assert.equal(solved, true, 'solveAltcha() must succeed without throwing');
@@ -269,6 +273,16 @@ test('Stimulus controller executes solveAltcha, #setToken, reset, and disconnect
     assert.equal(decodedPayload.number, secretNumber);
     assert.equal(decodedPayload.challenge, challengeHash);
     assert.equal(decodedPayload.signature, signatureHex);
+
+    // A new server nonce (token used up by a failed LiveAction save) must clear the token and the verified state
+    ctrl.resetNonceValueChanged('used-1');
+    assert.equal(tokenInput.value, '');
+    assert.equal(rootEl.classList.contains('liveux-captcha--verified'), false);
+    assert.equal(await ctrl.solveAltcha(), true);
+    tokenInput._dispatched.length = 0;
+    // Re-setting the same value must not fire input/change again (avoids extra LiveComponent re-renders)
+    ctrl.resetNonceValueChanged('');
+    assert.deepEqual(tokenInput._dispatched, []);
 
     // Browser bfcache pageshow (persisted: true) must clear consumed single-use token
     const pageShowHandler = windowListeners.get('pageshow');
