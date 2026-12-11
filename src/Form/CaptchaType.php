@@ -112,7 +112,7 @@ final class CaptchaType extends AbstractType
 
     private static function checkedKey(FormInterface $form, string $formCode): string
     {
-        return $form->getRoot()->getName() . '|' . $formCode;
+        return $form->getRoot()->getName() . '|' . $form->getName() . '|' . $formCode;
     }
 
     public function configureOptions(OptionsResolver $resolver): void

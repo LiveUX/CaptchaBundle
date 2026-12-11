@@ -55,7 +55,7 @@ final readonly class CaptchaVerifier
             ? $primaryToken
             : $this->extractString($payload['cf-turnstile-response'] ?? null);
 
-        $honeypot = $this->extractHoneypotValue($request, $honeypotField);
+        $honeypot = $this->extractHoneypotFromPayload($payload, $honeypotField);
 
         return $this->verify(
             token: $token,
@@ -70,8 +70,16 @@ final readonly class CaptchaVerifier
      */
     public function extractHoneypotValue(Request $request, ?string $honeypotField = null): string
     {
+        return $this->extractHoneypotFromPayload($this->payloadOf($request), $honeypotField);
+    }
+
+    /**
+     * @param array<mixed> $payload
+     */
+    private function extractHoneypotFromPayload(array $payload, ?string $honeypotField = null): string
+    {
         $honeypotKey = $honeypotField ?? $this->honeypotField;
-        $rawHoneypot = $this->payloadOf($request)[$honeypotKey] ?? null;
+        $rawHoneypot = $payload[$honeypotKey] ?? null;
 
         if (is_scalar($rawHoneypot)) {
             return (string) $rawHoneypot;

@@ -7,7 +7,6 @@ namespace LiveUX\CaptchaBundle\Service;
 use Psr\Log\LoggerInterface;
 use Symfony\Contracts\HttpClient\Exception\TransportExceptionInterface;
 use Symfony\Contracts\HttpClient\HttpClientInterface;
-use Symfony\Contracts\HttpClient\ResponseInterface;
 
 final readonly class TurnstileService
 {
@@ -92,22 +91,22 @@ final readonly class TurnstileService
         $body['idempotency_key'] = self::uuidV4();
 
         try {
-            $response = $this->sendWithRetry($body, $clampedTimeout);
-            if ($response === null) {
+            $result = $this->sendWithRetry($body, $clampedTimeout);
+            if ($result === null) {
                 return false;
             }
 
-            if ($response->getStatusCode() !== 200) {
+            if ($result['status'] !== 200) {
                 $this->logger?->warning('Cloudflare Turnstile returned a non-200 HTTP status.', [
-                    'status' => $response->getStatusCode(),
+                    'status' => $result['status'],
                 ]);
 
                 return false;
             }
 
-            $data = $response->toArray(false);
-            if (($data['success'] ?? false) !== true) {
-                $errorCodes = is_array($data['error-codes'] ?? null)
+            $data = json_decode($result['content'], true, 16, \JSON_THROW_ON_ERROR);
+            if (!is_array($data) || ($data['success'] ?? false) !== true) {
+                $errorCodes = is_array($data) && is_array($data['error-codes'] ?? null)
                     ? array_values(array_filter($data['error-codes'], static fn (mixed $v): bool => is_string($v)))
                     : [];
                 $this->logger?->debug('Cloudflare Turnstile verification rejected token.', [
@@ -161,25 +160,29 @@ final readonly class TurnstileService
 
     /**
      * @param array<string, string> $body
+     *
+     * @return array{status: int, content: string}|null
      */
-    private function sendWithRetry(array $body, float $timeout): ?ResponseInterface
+    private function sendWithRetry(array $body, float $timeout): ?array
     {
         if ($this->httpClient === null) {
             return null;
         }
 
         for ($attempt = 1;; ++$attempt) {
+            $attemptTimeout = $attempt === 1 ? $timeout : min($timeout, 10.0);
             try {
                 $response = $this->httpClient->request('POST', self::VERIFY_URL, [
                     'body' => $body,
-                    'timeout' => $timeout,
-                    'max_duration' => $timeout,
+                    'timeout' => $attemptTimeout,
+                    'max_duration' => $attemptTimeout,
                     'max_redirects' => 0,
                 ]);
-                // getStatusCode() waits for the response, so network errors are thrown here.
-                $response->getStatusCode();
+                // Read both status and body inside the retry block so mid-stream network resets also retry idempotently.
+                $status = $response->getStatusCode();
+                $content = $status === 200 ? $response->getContent(false) : '';
 
-                return $response;
+                return ['status' => $status, 'content' => $content];
             } catch (TransportExceptionInterface $e) {
                 if ($attempt >= self::MAX_ATTEMPTS) {
                     $this->logger?->warning('Cloudflare Turnstile verification request failed.', [

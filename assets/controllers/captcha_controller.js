@@ -317,6 +317,7 @@ export default class extends Controller {
     ];
 
     challengeValueChanged() {
+        this._lastInlineChallenge = this.hasChallengeValue ? this.challengeValue : '';
         this._inlineChallengeUsed = false;
         this._inlineChallengeSubmitted = false;
     }
@@ -348,6 +349,7 @@ export default class extends Controller {
         this._activeWorker = null;
         this._abortController = null;
         this._expiryTimer = null;
+        this._lastInlineChallenge = this.hasChallengeValue ? this.challengeValue : '';
         this._inlineChallengeUsed = false;
         this._inlineChallengeSubmitted = false;
         this._form = this.element.closest('form');
@@ -481,6 +483,7 @@ export default class extends Controller {
         this._pendingAutoSubmit = false;
         this.#abortInFlight();
         this.#setToken('');
+        this.#showMessage('');
         this.element.classList.remove(
             'liveux-captcha--loading',
             'liveux-captcha--verified',
@@ -512,6 +515,7 @@ export default class extends Controller {
         this._pendingAutoSubmit = false;
         this.#abortInFlight();
         this.#setToken('');
+        this.#showMessage('');
         this._solvePromise = null;
         this.element.classList.remove(
             'liveux-captcha--loading',
@@ -750,6 +754,11 @@ export default class extends Controller {
 
     async #acquireAltchaChallenge(signal) {
         const hasEndpoint = this.hasChallengeUrlValue && Boolean(this.challengeUrlValue);
+        if (this.hasChallengeValue && this.challengeValue && this.challengeValue !== this._lastInlineChallenge) {
+            this._lastInlineChallenge = this.challengeValue;
+            this._inlineChallengeUsed = false;
+            this._inlineChallengeSubmitted = false;
+        }
         const canReuseUnsubmittedInline = !this._inlineChallengeSubmitted && !hasEndpoint;
         if ((!this._inlineChallengeUsed || canReuseUnsubmittedInline) && this.hasChallengeValue && this.challengeValue) {
             try {

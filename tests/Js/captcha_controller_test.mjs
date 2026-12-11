@@ -298,6 +298,35 @@ test('Stimulus controller executes solveAltcha, #setToken, reset, and disconnect
     assert.equal(messageEl.hidden, true, 'A reset without a server error must hide the old message');
     assert.equal(await ctrl.solveAltcha(), true);
 
+    // Manual reset() must clear a visible server error banner so Turbo cache or later interactions do not keep stale errors
+    ctrl.messageTarget.textContent = 'Stale error';
+    ctrl.messageTarget.hidden = false;
+    ctrl.reset();
+    assert.equal(messageEl.textContent, '');
+    assert.equal(messageEl.hidden, true, 'Manual reset() must clear any visible error message');
+
+    // Race condition: in mode=auto when resetNonceValueChanged fires BEFORE challengeValueChanged during a DOM morph,
+    // #acquireAltchaChallenge must still recognize the new challengeValue instead of reusing stale submitted flags.
+    const prevMode = ctrl.modeValue;
+    ctrl.modeValue = 'auto';
+    ctrl._inlineChallengeUsed = true;
+    ctrl._inlineChallengeSubmitted = true;
+    const morphedSalt = `1234567890abcdef12345678?expires=${Math.floor(Date.now() / 1000) + 300}&s=1`;
+    const morphedChallenge = crypto.createHash('sha256').update(morphedSalt + 13).digest('hex');
+    ctrl.challengeValue = JSON.stringify({
+        algorithm: 'SHA-256',
+        challenge: morphedChallenge,
+        maxnumber: 200,
+        salt: morphedSalt,
+        signature: signatureHex,
+    });
+    // Note: challengeValueChanged() is intentionally NOT called yet
+    ctrl.resetNonceValueChanged('used-race');
+    await ctrl._solvePromise;
+    assert.ok(tokenInput.value.length > 0, 'Auto-mode reset before challengeValueChanged must solve the newly morphed challenge');
+    assert.equal(rootEl.classList.contains('liveux-captcha--verified'), true);
+    ctrl.modeValue = prevMode;
+
     // Browser bfcache pageshow (persisted: true) must clear consumed single-use token
     const pageShowHandler = windowListeners.get('pageshow');
     assert.equal(typeof pageShowHandler, 'function');

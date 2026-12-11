@@ -119,6 +119,9 @@ final class CaptchaSecurityHardeningTest extends TestCase
             new MockResponse(json_encode(['success' => true], \JSON_THROW_ON_ERROR)),
             new MockResponse('', ['error' => 'Connection timed out']),
             new MockResponse('', ['error' => 'Connection timed out']),
+            new MockResponse('{"succ', ['http_code' => 200, 'response_headers' => ['Content-Length: 100']]),
+            new MockResponse(json_encode(['success' => true], \JSON_THROW_ON_ERROR)),
+            new MockResponse('{broken', ['http_code' => 200]),
         ];
         $httpClient = new MockHttpClient(static function (string $method, string $url, array $options) use (&$bodies, &$responses): MockResponse {
             parse_str(is_string($options['body'] ?? null) ? $options['body'] : '', $parsed);
@@ -140,6 +143,15 @@ final class CaptchaSecurityHardeningTest extends TestCase
         self::assertFalse($turnstile->verify('secret', 'token-down'));
         self::assertCount(4, $bodies);
         self::assertNotSame($bodies[0]['idempotency_key'], $bodies[2]['idempotency_key']);
+
+        // Mid-stream transport failure during body read also retries once with the same idempotency key.
+        self::assertTrue($turnstile->verify('secret', 'token-mid-stream'));
+        self::assertCount(6, $bodies);
+        self::assertSame($bodies[4]['idempotency_key'], $bodies[5]['idempotency_key']);
+
+        // Malformed JSON response rejects without throwing or retrying.
+        self::assertFalse($turnstile->verify('secret', 'token-bad-json'));
+        self::assertCount(7, $bodies);
     }
 
     public function testVerifyRequestReadsJsonLoginBodiesSafely(): void
