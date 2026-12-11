@@ -1,7 +1,7 @@
 {
     "name": "@liveux/captcha-bundle",
     "description": "Stimulus controller and framework-agnostic styles for LiveUX CaptchaBundle (ALTCHA, Cloudflare Turnstile & Honeypot)",
-    "version": "0.0.1",
+    "version": "0.1.1",
     "license": "MIT",
     "private": true,
     "type": "module",

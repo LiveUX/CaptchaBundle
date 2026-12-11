@@ -38,7 +38,7 @@ use function Symfony\Component\DependencyInjection\Loader\Configurator\service;
 
 final class CaptchaBundle extends AbstractBundle
 {
-    public const string VERSION = '0.0.1';
+    public const string VERSION = '0.1.1';
 
     protected string $extensionAlias = Configuration::ALIAS;
 
