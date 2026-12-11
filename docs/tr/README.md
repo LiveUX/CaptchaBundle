@@ -445,6 +445,8 @@ Doğrulama başarısız olursa `$form->isValid()` otomatik `false` döner ve `fo
 
 ### Senaryo B: Symfony `form_login` Ekranlarında Otomatik Doğrulama
 
+`login_routes` hem `form_login` hem `json_login` ile çalışır. `json_login` kullanıyorsanız `_captcha_token` alanını (ve honeypot alanını) JSON gövdesinde gönderin.
+
 Symfony `form_login` kullanan giriş ekranlarında hiç PHP kodu yazmanıza gerek yoktur. `config/packages/liveux_captcha.yaml` içinde giriş rotanızı form koduna bağlayın:
 
 ```yaml

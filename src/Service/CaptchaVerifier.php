@@ -14,6 +14,7 @@ use Symfony\Contracts\Translation\TranslatorInterface;
 final readonly class CaptchaVerifier
 {
     public const string TRANSLATION_DOMAIN = 'LiveUXCaptchaBundle';
+    private const int MAX_JSON_BYTES = 65536;
 
     public function __construct(
         private CaptchaSettingsProviderInterface $settingsProvider,
@@ -46,7 +47,7 @@ final readonly class CaptchaVerifier
         ?string $tokenField = null,
         ?string $honeypotField = null,
     ): ?string {
-        $payload = $request->request->all();
+        $payload = $this->payloadOf($request);
         $primaryKey = $tokenField ?? $this->tokenField;
 
         $primaryToken = $this->extractString($payload[$primaryKey] ?? null);
@@ -70,7 +71,7 @@ final readonly class CaptchaVerifier
     public function extractHoneypotValue(Request $request, ?string $honeypotField = null): string
     {
         $honeypotKey = $honeypotField ?? $this->honeypotField;
-        $rawHoneypot = $request->request->all()[$honeypotKey] ?? null;
+        $rawHoneypot = $this->payloadOf($request)[$honeypotKey] ?? null;
 
         if (is_scalar($rawHoneypot)) {
             return (string) $rawHoneypot;
@@ -83,6 +84,33 @@ final readonly class CaptchaVerifier
     private function extractString(mixed $value): string
     {
         return is_string($value) ? trim($value) : '';
+    }
+
+    /**
+     * Returns form fields, or the decoded JSON body for json_login style requests.
+     * Invalid, oversized, or deeply nested JSON gives an empty payload instead of an exception.
+     *
+     * @return array<mixed>
+     */
+    private function payloadOf(Request $request): array
+    {
+        $form = $request->request->all();
+        if ($form !== [] || $request->getContentTypeFormat() !== 'json') {
+            return $form;
+        }
+
+        $content = $request->getContent();
+        if ($content === '' || strlen($content) > self::MAX_JSON_BYTES) {
+            return [];
+        }
+
+        try {
+            $data = json_decode($content, true, 16, \JSON_THROW_ON_ERROR);
+        } catch (\JsonException) {
+            return [];
+        }
+
+        return is_array($data) ? $data : [];
     }
 
     /**

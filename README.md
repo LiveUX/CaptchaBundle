@@ -445,6 +445,8 @@ If verification fails, `$form->isValid()` returns `false` and `form_errors(form.
 
 ### Scenario B: Automatic Symfony `form_login` Protection
 
+`login_routes` works for `form_login` and `json_login`. For `json_login`, send `_captcha_token` (and the honeypot field) in the JSON body.
+
 You do not need to write any PHP code for Symfony `form_login` pages. Map the login route name to a form code in `config/packages/liveux_captcha.yaml`:
 
 ```yaml

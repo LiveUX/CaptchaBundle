@@ -142,6 +142,35 @@ final class CaptchaSecurityHardeningTest extends TestCase
         self::assertNotSame($bodies[0]['idempotency_key'], $bodies[2]['idempotency_key']);
     }
 
+    public function testVerifyRequestReadsJsonLoginBodiesSafely(): void
+    {
+        $altcha = new AltchaService('strong-secret', new ArrayAdapter(), 600);
+        $verifier = new CaptchaVerifier(
+            new StaticCaptchaSettingsProvider(new CaptchaSettings(
+                provider: CaptchaProvider::ALTCHA,
+                altchaDifficulty: 5000,
+                enabledForms: ['api_login'],
+                honeypotEnabled: true,
+            )),
+            $altcha,
+            new TurnstileService(new MockHttpClient()),
+        );
+        $jsonRequest = static fn (string $body): Request => Request::create('/api/login', 'POST', server: ['CONTENT_TYPE' => 'application/json'], content: $body);
+
+        // json_login sends a JSON body, so the token must be read from it
+        $payload = $this->solve($altcha->createChallenge(5000, 'api_login'));
+        self::assertNotNull($payload);
+        self::assertNull($verifier->verifyRequest($jsonRequest(json_encode(['username' => 'a', '_captcha_token' => $payload], \JSON_THROW_ON_ERROR)), 'api_login'));
+
+        // A filled honeypot in the JSON body is rejected
+        self::assertNotNull($verifier->verifyRequest($jsonRequest('{"_captcha_token":"x","_hp_website":"bot"}'), 'api_login'));
+
+        // Malformed, scalar, and deeply nested JSON must not throw
+        self::assertNotNull($verifier->verifyRequest($jsonRequest('{not json'), 'api_login'));
+        self::assertNotNull($verifier->verifyRequest($jsonRequest('"just a string"'), 'api_login'));
+        self::assertNotNull($verifier->verifyRequest($jsonRequest(str_repeat('[', 40) . str_repeat(']', 40)), 'api_login'));
+    }
+
     public function testVerifyRequestHandlesArrayInjectionAndEmptyStringTurnstileFallback(): void
     {
         $settings = new CaptchaSettings(
