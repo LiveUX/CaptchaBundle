@@ -168,6 +168,47 @@ final class CaptchaBundleCompilationTest extends TestCase
         $firstAmConfig = $amConfigs[0];
         self::assertArrayHasKey('paths', $firstAmConfig);
 
+        // 3b. Explicitly disabled framework.asset_mapper (Webpack Encore with asset-mapper in vendor): must NOT prepend
+        $disabledFwContainer = $this->createBaseContainer();
+        $disabledFwContainer->setParameter('kernel.bundles_metadata', [
+            'AssetMapperBundle' => ['path' => __DIR__],
+        ]);
+        $disabledFwContainer->registerExtension($this->dummyExtension('framework'));
+        $disabledFwContainer->prependExtensionConfig('framework', ['asset_mapper' => ['enabled' => false]]);
+        $extension->prepend($disabledFwContainer);
+        self::assertCount(1, $disabledFwContainer->getExtensionConfig('framework'));
+
+        // 3c. Explicitly disabled top-level asset_mapper (Symfony 8.2+): must NOT prepend
+        $disabledTopContainer = $this->createBaseContainer();
+        $disabledTopContainer->registerExtension($this->dummyExtension('asset_mapper'));
+        $disabledTopContainer->prependExtensionConfig('asset_mapper', ['enabled' => false]);
+        $extension->prepend($disabledTopContainer);
+        self::assertCount(1, $disabledTopContainer->getExtensionConfig('asset_mapper'));
+
+        // 3d. Host-app Twig override directory (templates/bundles/CaptchaBundle) takes precedence over bundle templates
+        $tmpProjectDir = sys_get_temp_dir() . '/liveux_captcha_override_' . bin2hex(random_bytes(4));
+        $overrideDir = $tmpProjectDir . '/templates/bundles/CaptchaBundle';
+        mkdir($overrideDir, 0777, true);
+        try {
+            $twigContainer = $this->createBaseContainer();
+            $twigContainer->setParameter('kernel.project_dir', $tmpProjectDir);
+            $twigContainer->registerExtension($this->dummyExtension('twig'));
+            $extension->prepend($twigContainer);
+            $twigConfigs = $twigContainer->getExtensionConfig('twig');
+            /** @var array<string, mixed> $firstTwigConfig */
+            $firstTwigConfig = $twigConfigs[0];
+            /** @var array<string, string> $twigPaths */
+            $twigPaths = is_array($firstTwigConfig['paths'] ?? null) ? $firstTwigConfig['paths'] : [];
+            $pathKeys = array_keys($twigPaths);
+            self::assertSame($overrideDir, $pathKeys[0] ?? null);
+            self::assertSame('LiveUXCaptcha', $twigPaths[$overrideDir] ?? null);
+        } finally {
+            @rmdir($overrideDir);
+            @rmdir($tmpProjectDir . '/templates/bundles');
+            @rmdir($tmpProjectDir . '/templates');
+            @rmdir($tmpProjectDir);
+        }
+
         // 4. Bundle extension must enforce root-level validation rules (e.g. token_field !== honeypot_field)
         $invalidContainer = $this->createBaseContainer();
         $this->expectException(InvalidConfigurationException::class);

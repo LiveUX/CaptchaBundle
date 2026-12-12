@@ -341,10 +341,14 @@ final class CaptchaBundle extends AbstractBundle
     private function isAssetMapperAvailable(ContainerBuilder $builder): bool
     {
         if ($builder->hasExtension('asset_mapper')) {
-            return true;
+            return !$this->isAssetMapperExplicitlyDisabled($builder->getExtensionConfig('asset_mapper'), false);
         }
 
         if (!$builder->hasExtension('framework')) {
+            return false;
+        }
+
+        if ($this->isAssetMapperExplicitlyDisabled($builder->getExtensionConfig('framework'), true)) {
             return false;
         }
 
@@ -371,6 +375,36 @@ final class CaptchaBundle extends AbstractBundle
         return $frameworkPath !== '' && is_file($frameworkPath . '/Resources/config/asset_mapper.php');
     }
 
+    /**
+     * @param array<mixed> $extensionConfigs
+     */
+    private function isAssetMapperExplicitlyDisabled(array $extensionConfigs, bool $nested): bool
+    {
+        $disabled = false;
+        foreach ($extensionConfigs as $config) {
+            if (!is_array($config)) {
+                continue;
+            }
+            if ($nested) {
+                if (!array_key_exists('asset_mapper', $config)) {
+                    continue;
+                }
+                $am = $config['asset_mapper'];
+                if ($am === false) {
+                    $disabled = true;
+                } elseif (is_array($am) && array_key_exists('enabled', $am)) {
+                    $disabled = $am['enabled'] === false;
+                } elseif ($am === true) {
+                    $disabled = false;
+                }
+            } elseif (array_key_exists('enabled', $config)) {
+                $disabled = $config['enabled'] === false;
+            }
+        }
+
+        return $disabled;
+    }
+
     private function prependTwig(ContainerBuilder $builder): void
     {
         if (!$builder->hasExtension('twig')) {
@@ -382,10 +416,22 @@ final class CaptchaBundle extends AbstractBundle
             return;
         }
 
+        $paths = [];
+        if ($builder->hasParameter('kernel.project_dir')) {
+            $rawProjectDir = $builder->getParameter('kernel.project_dir');
+            if (is_string($rawProjectDir) && $rawProjectDir !== '') {
+                foreach (['LiveUXCaptchaBundle', 'CaptchaBundle'] as $overrideDirName) {
+                    $overridePath = $rawProjectDir . '/templates/bundles/' . $overrideDirName;
+                    if (is_dir($overridePath)) {
+                        $paths[$overridePath] = 'LiveUXCaptcha';
+                    }
+                }
+            }
+        }
+        $paths[$templatesPath] = 'LiveUXCaptcha';
+
         $twigConfig = [
-            'paths' => [
-                $templatesPath => 'LiveUXCaptcha',
-            ],
+            'paths' => $paths,
         ];
 
         if (class_exists(AbstractType::class)) {
