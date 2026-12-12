@@ -882,6 +882,15 @@ export default class extends Controller {
         return 'auto';
     }
 
+    #resolveTurnstileLanguage() {
+        const raw = (this.localeValue || '').trim().replace(/_/g, '-').toLowerCase();
+        if (raw === '' || raw === 'auto') {
+            return 'auto';
+        }
+
+        return /^[a-z]{2,3}(?:-[a-z]{2})?$/.test(raw) ? raw : 'auto';
+    }
+
     async #mountTurnstile() {
         if (this._mountingTurnstile) {
             return;
@@ -915,7 +924,7 @@ export default class extends Controller {
                 sitekey: cleanSiteKey,
                 theme: this.#resolveTurnstileTheme(),
                 size: this.turnstileSizeValue || 'normal',
-                language: this.localeValue || 'auto',
+                language: this.#resolveTurnstileLanguage(),
                 callback: (token) => {
                     if (this._disconnected) {
                         return;

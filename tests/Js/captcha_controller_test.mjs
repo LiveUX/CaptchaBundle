@@ -384,4 +384,45 @@ test('Stimulus controller executes solveAltcha, #setToken, reset, and disconnect
     assert.equal(ctrl._tokenExpiresAt, null);
     assert.equal(windowListeners.has('pageshow'), false);
     assert.equal(documentListeners.has('visibilitychange'), false);
+
+    // Turnstile locale normalization: Symfony underscore locales (e.g. tr_TR) must become BCP-47 hyphenated lowercase (tr-tr)
+    let capturedRenderOptions = null;
+    sandbox.window.turnstile = {
+        render: (_box, opts) => {
+            capturedRenderOptions = opts;
+            return 'ts-widget-1';
+        },
+        reset: () => {
+            throw new Error('detached iframe');
+        },
+        remove: () => {},
+    };
+    const tsRoot = createElementMock();
+    const tsBox = createElementMock();
+    tsBox.replaceChildren = () => {};
+    const tsToken = createElementMock();
+    const tsCtrl = new sandbox.CaptchaController(tsRoot);
+    tsCtrl.providerValue = 'turnstile';
+    tsCtrl.formValue = 'login';
+    tsCtrl.themeValue = 'light';
+    tsCtrl.turnstileSizeValue = 'normal';
+    tsCtrl.localeValue = 'tr_TR';
+    tsCtrl.hasSiteKeyValue = true;
+    tsCtrl.siteKeyValue = '1x00000000000000000000AA';
+    tsCtrl.hasTurnstileBoxTarget = true;
+    tsCtrl.turnstileBoxTarget = tsBox;
+    tsCtrl.hasTokenInputTarget = true;
+    tsCtrl.tokenInputTarget = tsToken;
+    tsCtrl.connect();
+    await new Promise((r) => setTimeout(r, 0));
+    assert.equal(capturedRenderOptions?.language, 'tr-tr');
+    assert.equal(capturedRenderOptions?.action, 'login');
+
+    // If turnstile.reset() throws (e.g. modal detached iframe), reset() must recover by re-mounting
+    capturedRenderOptions = null;
+    tsCtrl.localeValue = 'invalid locale!';
+    tsCtrl.reset();
+    await new Promise((r) => setTimeout(r, 0));
+    assert.equal(capturedRenderOptions?.language, 'auto');
+    tsCtrl.disconnect();
 });
