@@ -998,7 +998,11 @@ export default class extends Controller {
             if (cleanAction !== '') {
                 renderOptions.action = cleanAction;
             }
-            this._widgetId = turnstile.render(this.turnstileBoxTarget, renderOptions);
+            const widgetId = turnstile.render(this.turnstileBoxTarget, renderOptions);
+            if (widgetId === undefined || widgetId === null || widgetId === '') {
+                throw new Error('Turnstile widget failed to mount.');
+            }
+            this._widgetId = widgetId;
         } catch {
             if (!this._disconnected && this.hasTurnstileBoxTarget) {
                 const p = document.createElement('p');

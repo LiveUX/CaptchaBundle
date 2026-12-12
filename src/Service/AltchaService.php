@@ -14,8 +14,9 @@ use Symfony\Component\Lock\LockFactory;
  */
 final readonly class AltchaService
 {
-    private const string CACHE_PREFIX = 'liveux_captcha_altcha_used_sig_';
-    private const string LOCK_PREFIX = 'liveux_captcha_altcha_lock_';
+    // Keep PSR-6 cache and Lock keys within 64 characters (the PSR-6 guaranteed minimum length).
+    private const string CACHE_PREFIX = 'liveux_altcha_';
+    private const string LOCK_PREFIX = 'liveux_altcha_lock_';
 
     private string $derivedHmacKey;
     private bool $hasValidSecret;
@@ -177,14 +178,14 @@ final readonly class AltchaService
 
         try {
             if ($this->lockFactory !== null) {
-                $lock = $this->lockFactory->createLock(self::LOCK_PREFIX . $sigHash, 5.0);
+                $lock = $this->lockFactory->createLock(self::LOCK_PREFIX . substr($sigHash, 0, 45), 5.0);
                 if (!$lock->acquire(true)) {
                     return false;
                 }
                 $lockAcquired = true;
             }
 
-            $key = self::CACHE_PREFIX . $sigHash;
+            $key = self::CACHE_PREFIX . substr($sigHash, 0, 48);
             $item = $this->cachePool->getItem($key);
             if ($item->isHit()) {
                 return false;

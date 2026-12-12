@@ -769,6 +769,21 @@ final class CaptchaSecurityHardeningTest extends TestCase
         $subscriber->onCheckPassport(new CheckPassportEvent($auth, $passport));
     }
 
+    public function testAltchaReplayCacheKeyStaysWithinPsr6GuaranteedLengthLimit(): void
+    {
+        $pool = new ArrayAdapter();
+        $altcha = new AltchaService('strong-secret', $pool, 600);
+        $payload = $this->solve($altcha->createChallenge(5000, 'login'));
+        self::assertNotNull($payload);
+        self::assertTrue($altcha->verify($payload, 'login'));
+
+        $values = $pool->getValues();
+        self::assertCount(1, $values);
+        $cacheKey = (string) array_key_first($values);
+        self::assertLessThanOrEqual(64, strlen($cacheKey));
+        self::assertMatchesRegularExpression('/^[A-Za-z0-9_.-]{1,64}\z/', $cacheKey);
+    }
+
     /**
      * @param array{algorithm: string, challenge: string, maxnumber: int, salt: string, signature: string} $challenge
      */

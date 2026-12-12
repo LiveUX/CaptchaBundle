@@ -449,5 +449,23 @@ test('Stimulus controller executes solveAltcha, #setToken, reset, and disconnect
     tsCtrl.reset();
     await new Promise((r) => setTimeout(r, 0));
     assert.equal(capturedRenderOptions?.language, 'auto');
+
+    // If turnstile.render() silently returns undefined, _widgetId must remain null and fallback error must render
+    let renderedErrorNode = null;
+    sandbox.document.createElement = (tag) => {
+        const el = createElementMock();
+        el.tagName = tag.toUpperCase();
+        return el;
+    };
+    tsBox.replaceChildren = (...nodes) => {
+        renderedErrorNode = nodes[0] || null;
+    };
+    sandbox.window.turnstile.render = () => undefined;
+    tsCtrl.turnstileErrorValue = 'Turnstile failed to load.';
+    tsCtrl._widgetId = null;
+    tsCtrl.reset();
+    await new Promise((r) => setTimeout(r, 0));
+    assert.equal(tsCtrl._widgetId, null, '_widgetId must stay null when turnstile.render returns undefined');
+    assert.equal(renderedErrorNode?.textContent, 'Turnstile failed to load.');
     tsCtrl.disconnect();
 });
