@@ -495,4 +495,63 @@ test('Stimulus controller executes solveAltcha, #setToken, reset, and disconnect
     tsCtrl.reset();
     assert.equal(renderedErrorNode?.textContent, 'Turnstile failed to load.');
     tsCtrl.disconnect();
+
+    // Checkbox mode: clicking Submit while solveAltcha() is actively in-flight must await completion and call requestSubmit() without error flash
+    const formListeners = new Map();
+    let requestSubmitCount = 0;
+    const mockForm = {
+        addEventListener: (type, fn) => formListeners.set(type, fn),
+        removeEventListener: (type) => formListeners.delete(type),
+        contains: () => false,
+        requestSubmit: () => {
+            requestSubmitCount += 1;
+        },
+    };
+    const fastRoot = createElementMock();
+    const fastToken = createElementMock();
+    fastToken.form = mockForm;
+    const fastCtrl = new sandbox.CaptchaController(fastRoot);
+    fastCtrl.providerValue = 'altcha';
+    fastCtrl.formValue = 'login';
+    fastCtrl.modeValue = 'checkbox';
+    fastCtrl.hasChallengeValue = true;
+    const fastSalt = `112233445566778899aabbcc?expires=${Math.floor(Date.now() / 1000) + 300}&s=1&`;
+    fastCtrl.challengeValue = JSON.stringify({
+        algorithm: 'SHA-256',
+        challenge: crypto.createHash('sha256').update(fastSalt + 19).digest('hex'),
+        maxnumber: 200,
+        salt: fastSalt,
+        signature: signatureHex,
+    });
+    fastCtrl.hasChallengeUrlValue = false;
+    fastCtrl.hasTokenInputTarget = true;
+    fastCtrl.tokenInputTarget = fastToken;
+    fastCtrl.labelIdleValue = 'Idle';
+    fastCtrl.statusIdleValue = 'Idle';
+    fastCtrl.labelLoadingValue = 'Loading';
+    fastCtrl.statusLoadingValue = 'Loading';
+    fastCtrl.labelVerifiedValue = 'Verified';
+    fastCtrl.statusVerifiedValue = 'Verified';
+    fastCtrl.labelErrorValue = 'Error';
+    fastCtrl.statusErrorValue = 'Error';
+    fastCtrl.errorMissingValue = 'Missing';
+    fastCtrl.connect();
+
+    const inFlightSolve = fastCtrl.solveAltcha();
+    const submitHandler = formListeners.get('submit');
+    assert.equal(typeof submitHandler, 'function');
+    let submitPrevented = false;
+    submitHandler({
+        preventDefault: () => {
+            submitPrevented = true;
+        },
+        stopImmediatePropagation: () => {},
+        submitter: null,
+    });
+    assert.equal(submitPrevented, true);
+    assert.equal(fastRoot.classList.contains('liveux-captcha--error'), false, 'In-flight checkbox solve must not flash error on early submit');
+    await inFlightSolve;
+    await new Promise((r) => setTimeout(r, 0));
+    assert.equal(requestSubmitCount, 1, 'Form must auto-submit via requestSubmit() once in-flight checkbox solve finishes');
+    fastCtrl.disconnect();
 });

@@ -8,17 +8,54 @@ use LiveUX\CaptchaBundle\Enum\CaptchaProvider;
 
 final readonly class CaptchaSettings
 {
+    public int $altchaDifficulty;
+
     /**
-     * @param list<string> $enabledForms
+     * @var list<string>
+     */
+    public array $enabledForms;
+
+    private bool $wildcardEnabled;
+
+    /**
+     * @var array<string, true>
+     */
+    private array $enabledFormSet;
+
+    /**
+     * @param array<array-key, mixed> $enabledForms
      */
     public function __construct(
         public CaptchaProvider $provider = CaptchaProvider::DISABLED,
         public ?string $turnstileSiteKey = null,
         public ?string $turnstileSecretKey = null,
-        public int $altchaDifficulty = 20000,
-        public array $enabledForms = [],
+        int $altchaDifficulty = 20000,
+        array $enabledForms = [],
         public bool $honeypotEnabled = true,
     ) {
+        $this->altchaDifficulty = max(5000, min(200_000, $altchaDifficulty));
+
+        $normalizedForms = [];
+        $formSet = [];
+        $wildcard = false;
+        foreach ($enabledForms as $entry) {
+            if (!is_string($entry)) {
+                continue;
+            }
+            $clean = trim($entry);
+            if ($clean === '' || isset($formSet[$clean])) {
+                continue;
+            }
+            $normalizedForms[] = $clean;
+            $formSet[$clean] = true;
+            if ($clean === '*') {
+                $wildcard = true;
+            }
+        }
+
+        $this->enabledForms = $normalizedForms;
+        $this->enabledFormSet = $formSet;
+        $this->wildcardEnabled = $wildcard;
     }
 
     public function hasTurnstileKeys(): bool
@@ -53,13 +90,6 @@ final readonly class CaptchaSettings
             return false;
         }
 
-        foreach ($this->enabledForms as $enabledForm) {
-            $cleanEnabled = trim($enabledForm);
-            if ($cleanEnabled === '*' || $cleanEnabled === $cleanCode) {
-                return true;
-            }
-        }
-
-        return false;
+        return $this->wildcardEnabled || isset($this->enabledFormSet[$cleanCode]);
     }
 }

@@ -431,7 +431,7 @@ export default class extends Controller {
         this._lastInlineChallenge = this.hasChallengeValue ? this.challengeValue : '';
         this._inlineChallengeUsed = false;
         this._inlineChallengeSubmitted = false;
-        this._form = this.element.closest('form');
+        this._form = (this.hasTokenInputTarget && this.tokenInputTarget.form) || this.element.closest('form');
         this._onReset = (event) => {
             const targetForm = event?.detail?.form;
             if (targetForm && targetForm !== this.formValue) {
@@ -479,7 +479,7 @@ export default class extends Controller {
                 return;
             }
 
-            if (this.providerValue === 'altcha' && (this.modeValue === 'invisible' || this.modeValue === 'auto')) {
+            if (this.providerValue === 'altcha' && (this.modeValue === 'invisible' || this.modeValue === 'auto' || this._solvePromise !== null)) {
                 event.preventDefault();
                 event.stopImmediatePropagation();
                 if (this._pendingAutoSubmit) {

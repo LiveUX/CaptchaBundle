@@ -9,7 +9,7 @@ use LiveUX\CaptchaBundle\Enum\CaptchaProvider;
 use LiveUX\CaptchaBundle\Model\CaptchaSettings;
 use LiveUX\CaptchaBundle\Service\AltchaService;
 use Psr\Log\LoggerInterface;
-use Symfony\Component\Routing\Exception\RouteNotFoundException;
+use Symfony\Component\Routing\Exception\ExceptionInterface;
 use Symfony\Component\Routing\Generator\UrlGeneratorInterface;
 use Symfony\UX\TwigComponent\Attribute\AsTwigComponent;
 
@@ -187,7 +187,12 @@ final class CaptchaWidget
                 $challenge = $this->altchaService->createChallenge($this->getSettings()->altchaDifficulty, $cleanForm);
                 $this->cachedInlineChallengeJson = json_encode($challenge, \JSON_THROW_ON_ERROR);
                 $this->cachedInlineChallengeForm = $cleanForm;
-            } catch (\LogicException) {
+            } catch (\Throwable $e) {
+                $this->logger?->error('Failed to generate inline ALTCHA challenge.', [
+                    'form' => $cleanForm,
+                    'error' => $e->getMessage(),
+                ]);
+
                 return null;
             }
         }
@@ -212,11 +217,16 @@ final class CaptchaWidget
             return null;
         }
 
+        $cleanForm = trim($this->form);
+        if ($cleanForm !== '' && preg_match('/^[a-zA-Z0-9_.:-]{1,64}\z/', $cleanForm) !== 1) {
+            return null;
+        }
+
         try {
-            $params = trim($this->form) !== '' ? ['form' => trim($this->form)] : [];
+            $params = $cleanForm !== '' ? ['form' => $cleanForm] : [];
 
             return $this->urlGenerator->generate('liveux_captcha_altcha_challenge', $params);
-        } catch (RouteNotFoundException) {
+        } catch (ExceptionInterface) {
             return null;
         }
     }

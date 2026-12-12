@@ -37,6 +37,7 @@ use Symfony\Component\OptionsResolver\Exception\InvalidOptionsException;
 use Symfony\Component\RateLimiter\RateLimiterFactory;
 use Symfony\Component\RateLimiter\Storage\InMemoryStorage;
 use Symfony\Component\RateLimiter\Storage\StorageInterface;
+use Symfony\Component\Routing\Generator\UrlGeneratorInterface;
 use Symfony\Component\Routing\Matcher\UrlMatcher;
 use Symfony\Component\Routing\RequestContext;
 use Symfony\Component\Routing\Route;
@@ -1097,8 +1098,36 @@ final class CaptchaSecurityHardeningTest extends TestCase
         // Request without pre-populated _route attribute still matches hyphenated route via HttpUtils
         $unroutedReq = Request::create('/auth/sign-in', 'POST', ['_captcha_token' => '']);
         $stack->push($unroutedReq);
-        $this->expectException(CustomUserMessageAuthenticationException::class);
-        $subscriber->onCheckPassport(new CheckPassportEvent($auth, $passport));
+        try {
+            $subscriber->onCheckPassport(new CheckPassportEvent($auth, $passport));
+            self::fail('Expected exception for unrouted request matched via HttpUtils.');
+        } catch (CustomUserMessageAuthenticationException) {
+            $this->addToAssertionCount(1);
+        } finally {
+            $stack->pop();
+        }
+
+        // 5. CaptchaSettings normalizes dirty DB values and clamps out-of-range difficulty
+        $lowSettings = new CaptchaSettings(
+            provider: CaptchaProvider::ALTCHA,
+            altchaDifficulty: -100,
+            enabledForms: ['k1' => '  login  ', 'k2' => '', 'k3' => 'login', 'k4' => 42],
+        );
+        self::assertSame(5000, $lowSettings->altchaDifficulty);
+        self::assertSame(['login'], $lowSettings->enabledForms);
+        self::assertTrue($lowSettings->isFormEnabled('login'));
+
+        $highSettings = new CaptchaSettings(provider: CaptchaProvider::ALTCHA, altchaDifficulty: 999_999);
+        self::assertSame(200_000, $highSettings->altchaDifficulty);
+
+        // 6. CaptchaWidget::getChallengeUrl() rejects invalid form characters without generating 403 URLs
+        $urlGen = $this->createStub(UrlGeneratorInterface::class);
+        $urlGen->method('generate')->willReturn('/_captcha/altcha-challenge?form=login');
+        $urlWidget = new CaptchaWidget(new StaticCaptchaSettingsProvider($lowSettings), new AltchaService('secret', new ArrayAdapter()), $urlGen);
+        $urlWidget->form = 'bad|form';
+        self::assertNull($urlWidget->getChallengeUrl());
+        $urlWidget->form = 'login';
+        self::assertSame('/_captcha/altcha-challenge?form=login', $urlWidget->getChallengeUrl());
     }
 
     /**

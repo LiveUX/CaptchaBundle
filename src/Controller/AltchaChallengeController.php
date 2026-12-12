@@ -109,7 +109,12 @@ final readonly class AltchaChallengeController
 
         try {
             $challenge = $this->altchaService->createChallenge($settings->altchaDifficulty, $scope);
-        } catch (\LogicException) {
+        } catch (\Throwable $e) {
+            $this->logger?->error('Failed to create ALTCHA challenge on endpoint.', [
+                'form' => $scope,
+                'error' => $e->getMessage(),
+            ]);
+
             return new JsonResponse(
                 ['error' => 'CAPTCHA service is not properly configured.'],
                 Response::HTTP_SERVICE_UNAVAILABLE,

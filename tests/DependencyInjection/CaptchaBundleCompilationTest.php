@@ -43,6 +43,16 @@ final class CaptchaBundleCompilationTest extends TestCase
         $container->register('request_stack', RequestStack::class);
         $container->setAlias(RequestStack::class, 'request_stack');
         $container->register('profiler', \stdClass::class);
+        // Simulate another LiveUX bundle pre-registering the shared profiler hub collector before CaptchaBundle runs
+        $container->register(LiveUXProfilerHubPass::HUB_SERVICE_ID, LiveUXHubDataCollector::class)
+            ->setArguments([[
+                [
+                    'id' => 'liveux_page_builder',
+                    'label' => 'Page Builder',
+                    'template' => '@LiveUXPageBuilder/profiler/panel.html.twig',
+                    'priority' => 90,
+                ],
+            ]]);
 
         $bundle = new CaptchaBundle();
         $bundle->build($container);
@@ -125,8 +135,9 @@ final class CaptchaBundleCompilationTest extends TestCase
 
         $hub = $container->get(LiveUXProfilerHubPass::HUB_SERVICE_ID);
         self::assertInstanceOf(LiveUXHubDataCollector::class, $hub);
-        self::assertCount(1, $hub->getPanels());
-        self::assertSame('liveux_captcha', $hub->getPanels()[0]['id']);
+        self::assertCount(2, $hub->getPanels());
+        self::assertSame('liveux_page_builder', $hub->getPanels()[0]['id']);
+        self::assertSame('liveux_captcha', $hub->getPanels()[1]['id']);
     }
 
     public function testPrependSkipsDisabledAssetMapperAndTargetsTopLevelExtensionWhenPresent(): void
