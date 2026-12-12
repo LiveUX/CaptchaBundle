@@ -110,7 +110,10 @@ final class CaptchaBundleCompilationTest extends TestCase
         self::assertInstanceOf(AltchaService::class, $container->get(AltchaService::class));
         self::assertInstanceOf(TurnstileService::class, $container->get(TurnstileService::class));
         self::assertInstanceOf(AltchaChallengeController::class, $container->get(AltchaChallengeController::class));
-        self::assertInstanceOf(CaptchaWidget::class, $container->get(CaptchaWidget::class));
+        $firstWidget = $container->get(CaptchaWidget::class);
+        $secondWidget = $container->get(CaptchaWidget::class);
+        self::assertInstanceOf(CaptchaWidget::class, $firstWidget);
+        self::assertNotSame($firstWidget, $secondWidget, 'CaptchaWidget must not be shared across mounts.');
         self::assertInstanceOf(CaptchaExtension::class, $container->get(CaptchaExtension::class));
         self::assertInstanceOf(CaptchaType::class, $container->get(CaptchaType::class));
         self::assertInstanceOf(LoginCaptchaSubscriber::class, $container->get(LoginCaptchaSubscriber::class));

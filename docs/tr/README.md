@@ -39,10 +39,11 @@
 6. [Twig Bileşeni Kullanımı](#6-twig-bileşeni-kullanımı)
 7. [ALTCHA Görünüm ve Davranış Modları](#7-altcha-görünüm-ve-davranış-modları)
 8. [Bootstrap, Tailwind, Shadcn ve Form Düzenleri](#8-bootstrap-tailwind-shadcn-ve-form-düzenleri)
-9. [Sunucu Tarafı Doğrulama (3 Senaryo)](#9-sunucu-tarafı-doğrulama-3-senaryo)
+9. [Sunucu Tarafı Doğrulama (4 Senaryo)](#9-sunucu-tarafı-doğrulama-4-senaryo)
 10. [Ayarları Veritabanından / Yönetim Panelinden Okuma](#10-ayarları-veritabanından--yönetim-panelinden-okuma)
-11. [Dil Desteği ve Metinleri Özelleştirme](#11-dil-desteği-ve-metinleri-özelleştirme)
-12. [Sorun Giderme ve Sık Sorulan Sorular](#12-sorun-giderme-ve-sık-sorulan-sorular)
+11. [CLI Teşhis Komutu, Twig Yardımcıları ve Web Profiler](#11-cli-teşhis-komutu-twig-yardımcıları-ve-web-profiler)
+12. [Dil Desteği ve Metinleri Özelleştirme](#12-dil-desteği-ve-metinleri-özelleştirme)
+13. [Sorun Giderme ve Sık Sorulan Sorular](#13-sorun-giderme-ve-sık-sorulan-sorular)
 
 ---
 
@@ -692,7 +693,7 @@ error:
 
 ---
 
-## 12. Sorun Giderme ve Sık Sorulan Sorular
+## 13. Sorun Giderme ve Sık Sorulan Sorular
 
 **Bileşen sayfada hiç görünmüyor.**
 - `provider` değerinin `altcha` veya `turnstile` olduğundan emin olun (`disabled` ise gizlenir).
@@ -706,8 +707,8 @@ error:
 - `429` dönüyorsa rate limiter limitine ulaşılmıştır.
 
 **Bileşen görünüyor ama stilleri bozuk.**
-- `importmap.php` içinde `@liveux/captcha-bundle/styles/captcha.css` kaydının bulunduğundan ve `assets/app.js` içinde yüklendiğinden emin olun.
-- `php bin/console debug:asset-map @liveux/captcha-bundle` komutuyla hem JS hem CSS dosyalarının eşleştiğini doğrulayın.
+- `assets/controllers.json` içinde `@liveux/captcha-bundle` kaydının ve `autoimport` ayarının bulunduğundan (veya `importmap.php` ile `assets/app.js` içinde tanımlandığından) emin olun.
+- AssetMapper kullanıyorsanız `php bin/console debug:asset-map @liveux/captcha-bundle`, Webpack Encore kullanıyorsanız `npm run build` komutuyla hem JS hem CSS dosyalarının derlendiğini doğrulayın.
 
 **HTTPS olmayan yerel ağda (`http://192.168.x.x`) ALTCHA çalışır mı?**
 - Evet. Tarayıcıların `crypto.subtle` API'si yalnızca HTTPS ve `localhost` üzerinde çalışır; Stimulus controller içinde dahili saf JavaScript SHA-256 yedeği bulunduğu için HTTP yerel ağ adreslerinde de sorunsuz çalışır.

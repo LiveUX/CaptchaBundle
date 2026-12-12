@@ -476,5 +476,10 @@ test('Stimulus controller executes solveAltcha, #setToken, reset, and disconnect
     assert.equal(typeof beforeCacheHandler, 'function');
     beforeCacheHandler();
     assert.equal(renderedErrorNode, null, 'turbo:before-cache must wipe stale Turnstile error nodes');
+
+    // Empty Turnstile siteKey must render error message immediately instead of leaving loading spinner forever
+    tsCtrl.siteKeyValue = '   ';
+    tsCtrl.reset();
+    assert.equal(renderedErrorNode?.textContent, 'Turnstile failed to load.');
     tsCtrl.disconnect();
 });

@@ -8,6 +8,7 @@ use LiveUX\CaptchaBundle\Contract\CaptchaSettingsProviderInterface;
 use LiveUX\CaptchaBundle\Enum\CaptchaProvider;
 use LiveUX\CaptchaBundle\Model\CaptchaSettings;
 use LiveUX\CaptchaBundle\Service\AltchaService;
+use Psr\Log\LoggerInterface;
 use Symfony\Component\Routing\Exception\RouteNotFoundException;
 use Symfony\Component\Routing\Generator\UrlGeneratorInterface;
 use Symfony\UX\TwigComponent\Attribute\AsTwigComponent;
@@ -76,12 +77,28 @@ final class CaptchaWidget
         private readonly string $defaultTheme = 'auto',
         private readonly string $defaultTurnstileSize = 'normal',
         private readonly bool $defaultInlineChallenge = true,
+        private readonly ?LoggerInterface $logger = null,
     ) {
     }
 
     public function getSettings(): CaptchaSettings
     {
-        return $this->resolvedSettings ??= $this->settingsProvider->getSettings();
+        if ($this->resolvedSettings !== null) {
+            return $this->resolvedSettings;
+        }
+
+        try {
+            $this->resolvedSettings = $this->settingsProvider->getSettings();
+        } catch (\Throwable $e) {
+            // Degrade widget rendering cleanly so unmigrated or unreachable DB settings do not crash GET pages with HTTP 500.
+            $this->logger?->error('Failed to load CAPTCHA settings while rendering CaptchaWidget; falling back to disabled widget.', [
+                'form' => $this->form,
+                'error' => $e->getMessage(),
+            ]);
+            $this->resolvedSettings = new CaptchaSettings();
+        }
+
+        return $this->resolvedSettings;
     }
 
     public function isCaptchaEnabled(): bool

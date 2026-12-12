@@ -17,6 +17,8 @@ final readonly class AltchaService
     // Keep PSR-6 cache and Lock keys within 64 characters (the PSR-6 guaranteed minimum length).
     private const string CACHE_PREFIX = 'liveux_altcha_';
     private const string LOCK_PREFIX = 'liveux_altcha_lock_';
+    private const string SCOPE_PATTERN = '/^[a-zA-Z0-9_.:-]{1,64}\z/';
+    private const int MAX_NUMBER = 200_000;
 
     private string $derivedHmacKey;
     private bool $hasValidSecret;
@@ -31,9 +33,10 @@ final readonly class AltchaService
         private ?LoggerInterface $logger = null,
     ) {
         $cleanSecret = trim($secret);
+        $cleanNamespace = trim($hmacNamespace) !== '' ? trim($hmacNamespace) : 'liveux_captcha_altcha_hmac_v1';
         $this->hasValidSecret = $cleanSecret !== '';
         $this->derivedHmacKey = $this->hasValidSecret
-            ? hash_hkdf('sha256', $cleanSecret, 32, $hmacNamespace)
+            ? hash_hkdf('sha256', $cleanSecret, 32, $cleanNamespace)
             : '';
     }
 
@@ -53,10 +56,13 @@ final readonly class AltchaService
             throw new \LogicException('LiveUX CaptchaBundle requires a non-empty secret (APP_SECRET / kernel.secret) to sign ALTCHA challenges.');
         }
 
-        $safeMax = max(5000, min(200000, $maxNumber));
+        $safeMax = max(5000, min(self::MAX_NUMBER, $maxNumber));
         $secretNumber = random_int(100, $safeMax);
         $expires = $this->nowTimestamp() + max(60, min(3600, $this->ttl));
         $cleanScope = $scope !== null ? trim($scope) : '';
+        if ($cleanScope !== '' && preg_match(self::SCOPE_PATTERN, $cleanScope) !== 1) {
+            throw new \InvalidArgumentException('ALTCHA scope must be 1 to 64 characters matching [a-zA-Z0-9_.:-].');
+        }
         // Terminate salt with "&" so the appended integer solution can never merge with the last parameter value.
         $salt = bin2hex(random_bytes(12)) . '?expires=' . $expires . ($cleanScope !== '' ? '&s=1&' : '&');
 
@@ -92,6 +98,9 @@ final readonly class AltchaService
 
         $isScoped = $decoded['scoped'];
         $cleanScope = $expectedScope !== null ? trim($expectedScope) : '';
+        if ($cleanScope !== '' && preg_match(self::SCOPE_PATTERN, $cleanScope) !== 1) {
+            return false;
+        }
         // Enforce strict symmetric scope matching so unscoped tokens cannot be replayed into scoped forms.
         if ($isScoped !== ($cleanScope !== '')) {
             return false;
@@ -149,7 +158,7 @@ final readonly class AltchaService
             || preg_match('/^[0-9a-f]{24}\?expires=(\d{1,12})(&s=1)?&\z/', $salt, $saltMatches) !== 1
             || !is_int($number)
             || $number < 0
-            || $number > 1_000_000
+            || $number > self::MAX_NUMBER
         ) {
             return null;
         }

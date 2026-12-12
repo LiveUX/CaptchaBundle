@@ -30,7 +30,8 @@ return static function (ContainerConfigurator $container): void {
         ->arg('$logger', service('logger')->nullOnInvalid());
 
     $services->set(CaptchaVerifier::class)
-        ->arg('$translator', service('translator')->nullOnInvalid());
+        ->arg('$translator', service('translator')->nullOnInvalid())
+        ->arg('$logger', service('logger')->nullOnInvalid());
 
     $services->set(AltchaChallengeController::class)
         ->arg('$rateLimiter', null)
@@ -40,8 +41,11 @@ return static function (ContainerConfigurator $container): void {
         ->tag('controller.service_arguments');
 
     $services->set(CaptchaWidget::class)
-        ->arg('$urlGenerator', service('router')->nullOnInvalid());
+        ->share(false)
+        ->arg('$urlGenerator', service('router')->nullOnInvalid())
+        ->arg('$logger', service('logger')->nullOnInvalid());
 
     $services->set(CaptchaExtension::class)
+        ->arg('$logger', service('logger')->nullOnInvalid())
         ->tag('twig.extension');
 };

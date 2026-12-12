@@ -41,8 +41,9 @@
 8. [CSS Frameworks, Skins, and Form Layouts](#8-css-frameworks-skins-and-form-layouts)
 9. [Server-Side Verification](#9-server-side-verification)
 10. [Loading Settings from a Database](#10-loading-settings-from-a-database)
-11. [Translations and Custom Messages](#11-translations-and-custom-messages)
-12. [Troubleshooting](#12-troubleshooting)
+11. [CLI Diagnostics, Twig Helpers, and Web Profiler](#11-cli-diagnostics-twig-helpers-and-web-profiler)
+12. [Translations and Custom Messages](#12-translations-and-custom-messages)
+13. [Troubleshooting](#13-troubleshooting)
 
 ---
 
@@ -691,7 +692,7 @@ error:
 
 ---
 
-## 12. Troubleshooting
+## 13. Troubleshooting
 
 **The widget does not appear on the page.**
 - Check that `provider` is set to `altcha` or `turnstile` (not `disabled`).
@@ -705,8 +706,8 @@ error:
 - If it returns `429`, the configured rate limiter was exceeded.
 
 **The widget renders without styling.**
-- Confirm `@liveux/captcha-bundle/styles/captcha.css` is listed in `importmap.php` and imported in `assets/app.js`.
-- Run `php bin/console debug:asset-map @liveux/captcha-bundle` to verify both the JS controller and CSS file are mapped.
+- Confirm `@liveux/captcha-bundle` is enabled with `autoimport` in `assets/controllers.json` (or listed in `importmap.php` and imported in `assets/app.js`).
+- Run `php bin/console debug:asset-map @liveux/captcha-bundle` (AssetMapper) or rebuild your bundle (`npm run build` for Webpack Encore) to verify both the JS controller and CSS file are loaded.
 
 **ALTCHA works on `https://` and `localhost`, what about plain `http://192.168.x.x`?**
 - Web Crypto API (`crypto.subtle`) is only available in secure contexts. The Stimulus controller includes a built-in pure-JS SHA-256 fallback, so ALTCHA continues working on local network HTTP addresses.

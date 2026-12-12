@@ -819,7 +819,7 @@
           <div id="formAlert" class="alert-banner" role="alert"></div>
 
           <!-- Hidden Honeypot Input -->
-          <div aria-hidden="true" style="position:absolute;left:-10000px;top:auto;width:1px;height:1px;overflow:hidden;">
+          <div aria-hidden="true" hidden class="liveux-captcha__honeypot">
             <label for="liveux_hp_login">Website</label>
             <input id="liveux_hp_login" name="_hp_website" type="text" value="" tabindex="-1" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" data-form-type="other" />
           </div>
@@ -1089,6 +1089,16 @@
         return { algorithm: 'SHA-256', challenge, maxnumber: maxNumber, salt, signature };
       }
 
+      const writeUintAscii = (buf, offset, n) => {
+        if (n === 0) { buf[offset] = 48; return offset + 1; }
+        let digits = 0, tmp = n;
+        while (tmp > 0) { digits++; tmp = (tmp / 10) | 0; }
+        let pos = offset + digits - 1;
+        tmp = n;
+        while (tmp > 0) { buf[pos--] = 48 + (tmp % 10); tmp = (tmp / 10) | 0; }
+        return offset + digits;
+      };
+
       // Same zero-allocation 32-byte binary Web Worker PoW solver used by CaptchaBundle
       const WORKER_CODE = `
         const enc = new TextEncoder();
@@ -1103,25 +1113,52 @@
           for (let i = 1; i < b.length; i++) if (b[i] !== target[i]) return false;
           return true;
         };
+        const writeUint = (buf, offset, n) => {
+          if (n === 0) { buf[offset] = 48; return offset + 1; }
+          let digits = 0, tmp = n;
+          while (tmp > 0) { digits++; tmp = (tmp / 10) | 0; }
+          let pos = offset + digits - 1;
+          tmp = n;
+          while (tmp > 0) { buf[pos--] = 48 + (tmp % 10); tmp = (tmp / 10) | 0; }
+          return offset + digits;
+        };
         self.onmessage = async (e) => {
+          self.postMessage({ ready: true });
           const { salt, challenge, max } = e.data;
-          const target = hexToBytes(challenge);
-          const batch = 64;
-          for (let start = 0; start <= max; start += batch) {
-            const end = Math.min(max, start + batch - 1);
-            const promises = [];
-            for (let n = start; n <= end; n++) {
-              promises.push(self.crypto.subtle.digest('SHA-256', enc.encode(salt + n)));
-            }
-            const results = await Promise.all(promises);
-            for (let i = 0; i < results.length; i++) {
-              if (matches(results[i], target)) {
-                self.postMessage({ found: start + i });
-                return;
+          if (!self.crypto || !self.crypto.subtle) {
+            self.postMessage({ fallback: true });
+            return;
+          }
+          try {
+            const target = hexToBytes(challenge);
+            const batch = 64;
+            const saltBytes = enc.encode(salt);
+            const saltLen = saltBytes.length;
+            const slots = Array.from({ length: batch }, () => {
+              const b = new Uint8Array(saltLen + 10);
+              b.set(saltBytes);
+              return b;
+            });
+            for (let start = 0; start <= max; start += batch) {
+              const end = Math.min(max, start + batch - 1);
+              const promises = [];
+              for (let n = start, slot = 0; n <= end; n++, slot++) {
+                const buf = slots[slot];
+                const len = writeUint(buf, saltLen, n);
+                promises.push(self.crypto.subtle.digest('SHA-256', buf.subarray(0, len)));
+              }
+              const results = await Promise.all(promises);
+              for (let i = 0; i < results.length; i++) {
+                if (matches(results[i], target)) {
+                  self.postMessage({ found: start + i });
+                  return;
+                }
               }
             }
+            self.postMessage({ found: -1 });
+          } catch {
+            self.postMessage({ fallback: true });
           }
-          self.postMessage({ found: -1 });
         };
       `;
 
@@ -1131,11 +1168,20 @@
           target[i] = parseInt(challengeData.challenge.slice(i * 2, i * 2 + 2), 16);
         }
         const batch = 64;
+        const saltBytes = enc.encode(challengeData.salt);
+        const saltLen = saltBytes.length;
+        const slots = Array.from({ length: batch }, () => {
+          const b = new Uint8Array(saltLen + 10);
+          b.set(saltBytes);
+          return b;
+        });
         for (let start = 0; start <= challengeData.maxnumber; start += batch) {
           const end = Math.min(challengeData.maxnumber, start + batch - 1);
           const promises = [];
-          for (let n = start; n <= end; n++) {
-            promises.push(crypto.subtle.digest('SHA-256', enc.encode(challengeData.salt + n)));
+          for (let n = start, slot = 0; n <= end; n++, slot++) {
+            const buf = slots[slot];
+            const len = writeUintAscii(buf, saltLen, n);
+            promises.push(crypto.subtle.digest('SHA-256', buf.subarray(0, len)));
           }
           const results = await Promise.all(promises);
           for (let i = 0; i < results.length; i++) {
@@ -1162,9 +1208,14 @@
             let url = null;
             let worker = null;
             let settled = false;
+            let watchdog = null;
             const finish = (val) => {
               if (settled) return;
               settled = true;
+              if (watchdog !== null) {
+                clearTimeout(watchdog);
+                watchdog = null;
+              }
               if (worker) {
                 try { worker.terminate(); } catch {}
                 if (state.worker === worker) state.worker = null;
@@ -1177,7 +1228,16 @@
               url = URL.createObjectURL(blob);
               worker = new Worker(url);
               state.worker = worker;
-              worker.onmessage = (e) => finish(typeof e.data?.found === 'number' ? e.data.found : null);
+              watchdog = setTimeout(() => finish(null), 1500);
+              worker.onmessage = (e) => {
+                const msg = e.data || {};
+                if (msg.ready) {
+                  if (watchdog !== null) clearTimeout(watchdog);
+                  watchdog = setTimeout(() => finish(null), 15000);
+                  return;
+                }
+                finish(msg.fallback ? null : (typeof msg.found === 'number' ? msg.found : null));
+              };
               worker.onerror = () => finish(null);
               worker.onmessageerror = () => finish(null);
               worker.postMessage({
@@ -1209,11 +1269,12 @@
             return { ok: false, reason: 'token_expired' };
           }
           const isScoped = saltMatch[2] === '&s=1';
-          const cleanScope = state.scopeEnabled ? String(expectedScope || '').trim() : '';
+          const trimmedScope = String(expectedScope || '').trim();
+          const cleanScope = state.scopeEnabled ? trimmedScope : '';
           if (state.scopeEnabled && isScoped !== (cleanScope !== '')) {
             return { ok: false, reason: 'scope_mismatch' };
           }
-          const sigInput = isScoped ? `${decoded.challenge}|${expectedScope}` : decoded.challenge;
+          const sigInput = isScoped ? `${decoded.challenge}|${trimmedScope}` : decoded.challenge;
           const expectedSig = await hmacSha256Hex(sigInput, state.demoHmacSecret);
           if (expectedSig !== decoded.signature) {
             return { ok: false, reason: 'scope_mismatch' };

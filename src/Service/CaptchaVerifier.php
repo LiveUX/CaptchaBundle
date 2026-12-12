@@ -8,6 +8,7 @@ use LiveUX\CaptchaBundle\Contract\CaptchaSettingsProviderInterface;
 use LiveUX\CaptchaBundle\Enum\CaptchaProvider;
 use LiveUX\CaptchaBundle\Model\CaptchaSettings;
 use LiveUX\CaptchaBundle\Profiler\CaptchaProfilerRecorder;
+use Psr\Log\LoggerInterface;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Contracts\Translation\TranslatorInterface;
 
@@ -24,6 +25,7 @@ final readonly class CaptchaVerifier
         private ?CaptchaProfilerRecorder $profilerRecorder = null,
         private string $tokenField = '_captcha_token',
         private string $honeypotField = '_hp_website',
+        private ?LoggerInterface $logger = null,
     ) {
     }
 
@@ -34,7 +36,17 @@ final readonly class CaptchaVerifier
 
     public function isRequiredForForm(string $formCode): bool
     {
-        return $this->settingsProvider->getSettings()->isFormEnabled($formCode);
+        try {
+            return $this->settingsProvider->getSettings()->isFormEnabled($formCode);
+        } catch (\Throwable $e) {
+            // Fail closed so callers guarding verifyRequest() behind isRequiredForForm() never bypass verification on DB errors.
+            $this->logger?->error('Failed to load CAPTCHA settings in isRequiredForForm(); failing closed.', [
+                'form_code' => $formCode,
+                'error' => $e->getMessage(),
+            ]);
+
+            return true;
+        }
     }
 
     /**
@@ -131,7 +143,20 @@ final readonly class CaptchaVerifier
         ?string $honeypotValue = null,
     ): ?string {
         $startedAtNs = hrtime(true);
-        $settings = $this->settingsProvider->getSettings();
+        try {
+            $settings = $this->settingsProvider->getSettings();
+        } catch (\Throwable $e) {
+            $this->logger?->error('Failed to load CAPTCHA settings during verification; failing closed.', [
+                'form_code' => $formCode,
+                'error' => $e->getMessage(),
+            ]);
+            $this->record($formCode, 'unavailable', false, 'settings_error', $startedAtNs);
+
+            return $this->translate(
+                'error.service_unavailable',
+                'Security verification is temporarily unavailable. Please try again later.',
+            );
+        }
         $effectiveProvider = $settings->effectiveProvider();
 
         if ($settings->honeypotEnabled && $honeypotValue !== null && trim($honeypotValue) !== '') {

@@ -42,6 +42,9 @@ function loadTurnstileScript() {
             }
             settled = true;
             clearTimeout(timer);
+            if (targetScript && targetScript.dataset) {
+                targetScript.dataset.liveuxTurnstile = 'ready';
+            }
             resolve(window.turnstile);
         };
         const finishReject = (scriptEl) => {
@@ -58,6 +61,14 @@ function loadTurnstileScript() {
         };
 
         let targetScript = document.querySelector(`script[src="${TURNSTILE_SCRIPT_SRC}"]`);
+        if (targetScript && targetScript.dataset?.liveuxTurnstile !== 'loading') {
+            // A pre-existing script tag without window.turnstile has already failed before this lazy controller loaded; replace it immediately instead of waiting 15s.
+            if (targetScript.parentNode) {
+                targetScript.parentNode.removeChild(targetScript);
+            }
+            targetScript = null;
+        }
+
         const timer = setTimeout(() => finishReject(targetScript), 15000);
 
         if (targetScript) {
@@ -71,6 +82,9 @@ function loadTurnstileScript() {
         script.src = TURNSTILE_SCRIPT_SRC;
         script.async = true;
         script.defer = true;
+        if (script.dataset) {
+            script.dataset.liveuxTurnstile = 'loading';
+        }
         const cspNonce = document.querySelector('script[nonce]')?.nonce
             || document.querySelector('meta[name="csp-nonce"], meta[property="csp-nonce"]')?.getAttribute('content')
             || '';
@@ -965,7 +979,14 @@ export default class extends Controller {
             return;
         }
         const cleanSiteKey = this.hasSiteKeyValue ? this.siteKeyValue.trim() : '';
-        if (!this.hasTurnstileBoxTarget || !cleanSiteKey) {
+        if (!this.hasTurnstileBoxTarget) {
+            return;
+        }
+        if (!cleanSiteKey) {
+            const p = document.createElement('p');
+            p.className = 'liveux-captcha__turnstile-error';
+            p.textContent = this.turnstileErrorValue;
+            this.turnstileBoxTarget.replaceChildren(p);
             return;
         }
 

@@ -16,6 +16,7 @@ use LiveUX\CaptchaBundle\Provider\StaticCaptchaSettingsProvider;
 use LiveUX\CaptchaBundle\Service\AltchaService;
 use LiveUX\CaptchaBundle\Service\CaptchaVerifier;
 use LiveUX\CaptchaBundle\Service\TurnstileService;
+use LiveUX\CaptchaBundle\Twig\CaptchaExtension;
 use LiveUX\CaptchaBundle\Twig\Components\CaptchaWidget;
 use PHPUnit\Framework\TestCase;
 use Psr\Cache\CacheItemInterface;
@@ -819,6 +820,61 @@ final class CaptchaSecurityHardeningTest extends TestCase
         self::assertSame(503, $response->getStatusCode());
         self::assertSame('nosniff', $response->headers->get('X-Content-Type-Options'));
         self::assertStringContainsString('no-store', (string) $response->headers->get('Cache-Control'));
+    }
+
+    public function testVerifierFailsClosedWhileTwigDegradesCleanlyOnSettingsErrorAndAltchaValidatesScope(): void
+    {
+        $brokenProvider = new class implements CaptchaSettingsProviderInterface {
+            public function getSettings(): CaptchaSettings
+            {
+                throw new \RuntimeException('Settings database offline');
+            }
+
+            public function clearCache(): void
+            {
+            }
+        };
+
+        $altcha = new AltchaService('strong-secret', new ArrayAdapter(), 600, hmacNamespace: '   ');
+        $recorder = new CaptchaProfilerRecorder();
+        $verifier = new CaptchaVerifier(
+            $brokenProvider,
+            $altcha,
+            new TurnstileService(new MockHttpClient()),
+            profilerRecorder: $recorder,
+        );
+
+        // Security verifier must fail closed on settings outage so DB errors never bypass CAPTCHA
+        self::assertTrue($verifier->isRequiredForForm('login'));
+        $error = $verifier->verify('any-token', 'login');
+        self::assertNotNull($error);
+        self::assertSame('settings_error', $recorder->getVerifications()[0]['reason'] ?? null);
+
+        // Twig component and Twig extension must degrade cleanly on GET renders without HTTP 500
+        $widget = new CaptchaWidget($brokenProvider, $altcha);
+        $widget->form = 'login';
+        self::assertFalse($widget->isCaptchaEnabled());
+        self::assertSame(CaptchaProvider::DISABLED, $widget->getProvider());
+
+        $twigExt = new CaptchaExtension($brokenProvider);
+        self::assertFalse($twigExt->isCaptchaEnabled('login'));
+        self::assertSame('disabled', $twigExt->getEffectiveProvider());
+
+        // AltchaService must enforce scope grammar and 200k max number at the cryptographic layer
+        self::assertFalse($altcha->verify('anything', 'bad|scope'));
+
+        $validChallenge = $altcha->createChallenge(5000, 'login');
+        $overMaxPayload = base64_encode(json_encode([
+            'algorithm' => 'SHA-256',
+            'challenge' => $validChallenge['challenge'],
+            'number' => 250_000,
+            'salt' => $validChallenge['salt'],
+            'signature' => $validChallenge['signature'],
+        ], \JSON_THROW_ON_ERROR));
+        self::assertFalse($altcha->verify($overMaxPayload, 'login'));
+
+        $this->expectException(\InvalidArgumentException::class);
+        $altcha->createChallenge(5000, 'bad|scope');
     }
 
     /**
