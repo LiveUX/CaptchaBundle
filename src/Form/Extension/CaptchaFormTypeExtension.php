@@ -10,13 +10,20 @@ use Symfony\Component\Form\Extension\Core\Type\FormType;
 use Symfony\Component\Form\FormBuilderInterface;
 use Symfony\Component\Form\FormEvent;
 use Symfony\Component\Form\FormEvents;
+use Symfony\Component\Form\FormInterface;
+use Symfony\Component\Form\Util\ServerParams;
 
 /**
- * Ensures compound forms submitted with clearMissing=false (HTTP PATCH or partial submit)
- * cannot bypass an enabled CaptchaType child by omitting its key from the request payload.
+ * Ensures compound forms (including nested sub-forms) submitted with clearMissing=false
+ * (HTTP PATCH or partial submit) cannot bypass an enabled CaptchaType field by omitting its key.
  */
 final class CaptchaFormTypeExtension extends AbstractTypeExtension
 {
+    public function __construct(
+        private readonly ServerParams $serverParams = new ServerParams(),
+    ) {
+    }
+
     public static function getExtendedTypes(): iterable
     {
         return [FormType::class];
@@ -28,21 +35,30 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
             return;
         }
 
-        $builder->addEventListener(FormEvents::PRE_SUBMIT, static function (FormEvent $event): void {
+        $builder->addEventListener(FormEvents::PRE_SUBMIT, function (FormEvent $event): void {
+            $form = $event->getForm();
+            if ($form->isRoot() && $form->getConfig()->getMethod() === 'POST' && $this->serverParams->hasPostMaxSizeBeenExceeded()) {
+                return;
+            }
+
             $data = $event->getData();
             if ($data !== null && !is_array($data)) {
                 return;
             }
 
             $patched = false;
-            foreach ($event->getForm()->all() as $name => $child) {
-                if (
-                    !$child->isDisabled()
-                    && $child->getConfig()->getType()->getInnerType() instanceof CaptchaType
-                    && (!is_array($data) || !array_key_exists($name, $data))
-                ) {
+            foreach ($form->all() as $name => $child) {
+                if ($child->isDisabled() || (is_array($data) && array_key_exists($name, $data))) {
+                    continue;
+                }
+
+                if ($child->getConfig()->getType()->getInnerType() instanceof CaptchaType) {
                     $data = is_array($data) ? $data : [];
                     $data[$name] = '';
+                    $patched = true;
+                } elseif ($child->getConfig()->getCompound() && self::hasEnabledCaptchaDescendant($child)) {
+                    $data = is_array($data) ? $data : [];
+                    $data[$name] = [];
                     $patched = true;
                 }
             }
@@ -51,5 +67,22 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
                 $event->setData($data);
             }
         });
+    }
+
+    private static function hasEnabledCaptchaDescendant(FormInterface $form): bool
+    {
+        foreach ($form->all() as $child) {
+            if ($child->isDisabled()) {
+                continue;
+            }
+            if ($child->getConfig()->getType()->getInnerType() instanceof CaptchaType) {
+                return true;
+            }
+            if ($child->getConfig()->getCompound() && self::hasEnabledCaptchaDescendant($child)) {
+                return true;
+            }
+        }
+
+        return false;
     }
 }

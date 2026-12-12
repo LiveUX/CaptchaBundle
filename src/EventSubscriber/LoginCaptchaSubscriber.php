@@ -93,12 +93,18 @@ final readonly class LoginCaptchaSubscriber implements EventSubscriberInterface
             }
 
             // Support Symfony localized routes (e.g. "app_login.tr" when login_routes maps "app_login").
-            $locale = $request->getLocale();
-            $localeSuffix = '.' . $locale;
-            if ($locale !== '' && str_ends_with($route, $localeSuffix)) {
-                $baseRoute = substr($route, 0, -strlen($localeSuffix));
-                if ($baseRoute !== '' && isset($this->routeFormMap[$baseRoute])) {
-                    return $this->routeFormMap[$baseRoute];
+            $routeLocale = $request->attributes->get('_locale');
+            $candidates = array_unique(array_filter([
+                $request->getLocale(),
+                is_string($routeLocale) ? $routeLocale : '',
+            ]));
+            foreach ($candidates as $locale) {
+                $localeSuffix = '.' . $locale;
+                if (str_ends_with($route, $localeSuffix)) {
+                    $baseRoute = substr($route, 0, -strlen($localeSuffix));
+                    if ($baseRoute !== '' && isset($this->routeFormMap[$baseRoute])) {
+                        return $this->routeFormMap[$baseRoute];
+                    }
                 }
             }
         }
@@ -116,6 +122,18 @@ final readonly class LoginCaptchaSubscriber implements EventSubscriberInterface
         $decoded = rawurldecode($path);
         $collapsed = preg_replace('#/+#', '/', $decoded) ?? $decoded;
 
-        return $collapsed !== '/' ? rtrim($collapsed, '/') : '/';
+        $segments = [];
+        foreach (explode('/', $collapsed) as $segment) {
+            if ($segment === '' || $segment === '.') {
+                continue;
+            }
+            if ($segment === '..') {
+                array_pop($segments);
+                continue;
+            }
+            $segments[] = $segment;
+        }
+
+        return '/' . implode('/', $segments);
     }
 }

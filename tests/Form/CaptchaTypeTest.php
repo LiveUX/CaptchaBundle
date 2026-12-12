@@ -266,6 +266,22 @@ final class CaptchaTypeTest extends TestCase
             ->getForm();
         $disabledPatchForm->submit(['name' => 'Jane Doe'], false);
         self::assertTrue($disabledPatchForm->isValid());
+        $requestStack->pop();
+
+        // 4. Nested compound sub-form omitted in PATCH / clearMissing=false must also enforce CaptchaType
+        $requestStack->push(Request::create('/checkout', 'PATCH'));
+        $shippingSub = $factory->createNamedBuilder('shipping', FormType::class)
+            ->add('address', TextType::class);
+        $billingSub = $factory->createNamedBuilder('billing', FormType::class)
+            ->add('captcha', CaptchaType::class, ['form_code' => 'profile']);
+        $nestedPatchForm = $factory->createNamedBuilder('checkout', FormType::class)
+            ->setMethod('PATCH')
+            ->add($shippingSub)
+            ->add($billingSub)
+            ->getForm();
+        $nestedPatchForm->submit(['shipping' => ['address' => '123 Street']], false);
+        self::assertFalse($nestedPatchForm->isValid(), 'Omitting parent sub-form in PATCH must not bypass nested CaptchaType.');
+        self::assertCount(1, $nestedPatchForm->get('billing')->get('captcha')->getErrors());
     }
 
     /**

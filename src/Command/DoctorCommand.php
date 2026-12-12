@@ -96,6 +96,11 @@ final class DoctorCommand extends Command
             $io->warning('CAPTCHA provider is active, but enabled_forms is empty. No forms are currently protected.');
         }
 
+        if ($effective === CaptchaProvider::ALTCHA && !$this->altchaService->hasValidSecret()) {
+            $io->error('Provider is set to "altcha" but kernel.secret (APP_SECRET) is empty. Configure a strong non-empty APP_SECRET.');
+            $hasError = true;
+        }
+
         if ($effective === CaptchaProvider::TURNSTILE && $this->turnstileService !== null && !$this->turnstileService->hasHttpClient()) {
             $io->error('Provider is set to "turnstile" but no Symfony HttpClient is configured. Install "symfony/http-client" so Turnstile tokens can be verified.');
             $hasError = true;

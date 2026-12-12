@@ -45,6 +45,11 @@ final readonly class AltchaService
         return $this->lockFactory !== null;
     }
 
+    public function hasValidSecret(): bool
+    {
+        return $this->hasValidSecret;
+    }
+
     /**
      * @param ?string $scope optional form code bound into the HMAC signature to prevent cross-form replay
      *

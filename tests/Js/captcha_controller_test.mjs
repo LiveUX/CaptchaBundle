@@ -427,13 +427,15 @@ test('Stimulus controller executes solveAltcha, #setToken, reset, and disconnect
         remove: () => {},
     };
     const tsRoot = createElementMock();
+    let darkAncestorPresent = false;
+    tsRoot.closest = (sel) => (darkAncestorPresent && sel.includes('.dark') ? {} : null);
     const tsBox = createElementMock();
     tsBox.replaceChildren = () => {};
     const tsToken = createElementMock();
     const tsCtrl = new sandbox.CaptchaController(tsRoot);
     tsCtrl.providerValue = 'turnstile';
     tsCtrl.formValue = 'login';
-    tsCtrl.themeValue = 'light';
+    tsCtrl.themeValue = 'auto';
     tsCtrl.turnstileSizeValue = 'normal';
     tsCtrl.localeValue = 'tr_TR';
     tsCtrl.hasSiteKeyValue = true;
@@ -442,10 +444,20 @@ test('Stimulus controller executes solveAltcha, #setToken, reset, and disconnect
     tsCtrl.turnstileBoxTarget = tsBox;
     tsCtrl.hasTokenInputTarget = true;
     tsCtrl.tokenInputTarget = tsToken;
+    darkAncestorPresent = true;
     tsCtrl.connect();
     await new Promise((r) => setTimeout(r, 0));
     assert.equal(capturedRenderOptions?.language, 'tr-tr');
     assert.equal(capturedRenderOptions?.action, 'login');
+    assert.equal(capturedRenderOptions?.theme, 'dark', 'Ancestor .dark / data-bs-theme=dark must resolve Turnstile theme to dark');
+
+    // Turnstile callback + timeout-callback must set and clear token cleanly
+    capturedRenderOptions.callback('ts-solved-token');
+    assert.equal(tsToken.value, 'ts-solved-token');
+    assert.equal(tsRoot.classList.contains('liveux-captcha--verified'), true);
+    capturedRenderOptions['timeout-callback']();
+    assert.equal(tsToken.value, '');
+    assert.equal(tsRoot.classList.contains('liveux-captcha--verified'), false);
 
     // If turnstile.reset() throws (e.g. modal detached iframe), reset() must recover by re-mounting
     capturedRenderOptions = null;

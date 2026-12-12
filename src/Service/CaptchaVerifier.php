@@ -119,14 +119,16 @@ final readonly class CaptchaVerifier
             return $form;
         }
 
-        // Reject oversized JSON bodies via Content-Length before buffering php://input into memory.
+        // Reject oversized JSON bodies via Content-Length before reading php://input.
         $contentLength = $request->headers->get('Content-Length');
         if ($contentLength !== null && is_numeric($contentLength) && (int) $contentLength > self::MAX_JSON_BYTES) {
             return [];
         }
 
-        $content = $request->getContent();
-        if ($content === '' || strlen($content) > self::MAX_JSON_BYTES) {
+        // Stream at most MAX_JSON_BYTES + 1 bytes so chunked requests without Content-Length cannot exhaust memory.
+        $stream = $request->getContent(true);
+        $content = stream_get_contents($stream, self::MAX_JSON_BYTES + 1);
+        if (!is_string($content) || $content === '' || strlen($content) > self::MAX_JSON_BYTES) {
             return [];
         }
 

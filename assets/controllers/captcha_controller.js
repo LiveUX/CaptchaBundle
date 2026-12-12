@@ -955,6 +955,9 @@ export default class extends Controller {
         if (configured !== 'auto') {
             return configured;
         }
+        if (this.element.closest?.('.dark, [data-bs-theme="dark"], [data-theme="dark"]')) {
+            return 'dark';
+        }
         const root = document.documentElement;
         if (
             root.classList.contains('dark')
@@ -1024,6 +1027,13 @@ export default class extends Controller {
                     this.#setToken(token || '');
                 },
                 'expired-callback': () => {
+                    if (this._disconnected) {
+                        return;
+                    }
+                    this.element.classList.remove('liveux-captcha--verified');
+                    this.#setToken('');
+                },
+                'timeout-callback': () => {
                     if (this._disconnected) {
                         return;
                     }

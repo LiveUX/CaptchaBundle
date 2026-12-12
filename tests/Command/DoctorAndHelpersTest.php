@@ -108,6 +108,11 @@ final class DoctorAndHelpersTest extends TestCase
         self::assertSame(Command::FAILURE, $exitCode);
         $normalized = (string) preg_replace('/\s+/', ' ', $tester->getDisplay());
         self::assertStringContainsString('requires a non-empty secret', $normalized);
+
+        // Fast readiness checks with --skip-self-test must also detect an empty APP_SECRET when ALTCHA is active
+        $skipExitCode = $tester->execute(['--skip-self-test' => true]);
+        self::assertSame(Command::FAILURE, $skipExitCode);
+        self::assertStringContainsString('APP_SECRET', (string) preg_replace('/\s+/', ' ', $tester->getDisplay()));
     }
 
     public function testDoctorCommandFailsWhenInlineDisabledAndRouteMissing(): void

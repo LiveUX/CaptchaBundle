@@ -947,6 +947,56 @@ final class CaptchaSecurityHardeningTest extends TestCase
         self::assertSame(503, $res->getStatusCode());
         self::assertSame('nosniff', $res->headers->get('X-Content-Type-Options'));
         self::assertStringContainsString('no-store', (string) $res->headers->get('Cache-Control'));
+
+        // 5. Chunked JSON stream without Content-Length stops reading at 64 KB + 1 bytes
+        $chunkedStream = fopen('php://temp', 'r+');
+        self::assertIsResource($chunkedStream);
+        fwrite($chunkedStream, '{"pad":"' . str_repeat('x', 80_000) . '"}');
+        rewind($chunkedStream);
+        $chunkedReq = Request::create(
+            '/api/login',
+            'POST',
+            server: ['CONTENT_TYPE' => 'application/json'],
+            content: $chunkedStream,
+        );
+        self::assertNotNull($verifier->verifyRequest($chunkedReq, 'api_login'));
+        self::assertLessThanOrEqual(65537, ftell($chunkedStream));
+        fclose($chunkedStream);
+
+        // 6. LoginCaptchaSubscriber blocks dot-segment path traversal and honors _locale when getLocale() differs
+        $loginVerifier = new CaptchaVerifier(
+            new StaticCaptchaSettingsProvider(new CaptchaSettings(
+                provider: CaptchaProvider::ALTCHA,
+                enabledForms: ['login'],
+            )),
+            $altcha,
+            new TurnstileService(new MockHttpClient()),
+        );
+        $stack = new RequestStack();
+        $pathSub = new LoginCaptchaSubscriber($loginVerifier, $stack, ['/auth/login_check' => 'login', 'app_login' => 'login']);
+        $auth = $this->createStub(AuthenticatorInterface::class);
+        $passport = new SelfValidatingPassport(new UserBadge('user@example.com'));
+
+        foreach (['/auth/%2e/login_check', '/public/../auth/login_check'] as $traversalPath) {
+            $req = Request::create($traversalPath, 'POST', ['_captcha_token' => '']);
+            $stack->push($req);
+            try {
+                $pathSub->onCheckPassport(new CheckPassportEvent($auth, $passport));
+                self::fail('Expected CustomUserMessageAuthenticationException for traversal path: ' . $traversalPath);
+            } catch (CustomUserMessageAuthenticationException) {
+                $this->addToAssertionCount(1);
+            } finally {
+                $stack->pop();
+            }
+        }
+
+        $mutatedLocaleReq = Request::create('/tr/giris', 'POST', ['_captcha_token' => '']);
+        $mutatedLocaleReq->setLocale('en');
+        $mutatedLocaleReq->attributes->set('_locale', 'tr');
+        $mutatedLocaleReq->attributes->set('_route', 'app_login.tr');
+        $stack->push($mutatedLocaleReq);
+        $this->expectException(CustomUserMessageAuthenticationException::class);
+        $pathSub->onCheckPassport(new CheckPassportEvent($auth, $passport));
     }
 
     /**
