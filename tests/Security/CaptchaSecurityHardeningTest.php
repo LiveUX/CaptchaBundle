@@ -682,6 +682,51 @@ final class CaptchaSecurityHardeningTest extends TestCase
         self::assertSame(200, $controller(Request::create('/_captcha/altcha-challenge?form=app.contact-1:v2', 'GET'))->getStatusCode());
     }
 
+    public function testConfigurationAndCaptchaTypeRejectInvalidFormCodes(): void
+    {
+        $processor = new Processor();
+        $config = new Configuration();
+
+        // Wildcard "*" and standard form code characters remain valid.
+        $valid = $processor->processConfiguration($config, [[
+            'enabled_forms' => ['*', 'app.contact-1:v2'],
+            'login_routes' => ['app_login' => 'user_login'],
+        ]]);
+        self::assertSame(['*', 'app.contact-1:v2'], $valid['enabled_forms']);
+
+        try {
+            $processor->processConfiguration($config, [[
+                'enabled_forms' => ['bad|form'],
+            ]]);
+            self::fail('Expected InvalidConfigurationException for invalid enabled_forms entry.');
+        } catch (InvalidConfigurationException) {
+            $this->addToAssertionCount(1);
+        }
+
+        try {
+            $processor->processConfiguration($config, [[
+                'login_routes' => ['app_login' => 'has space'],
+            ]]);
+            self::fail('Expected InvalidConfigurationException for invalid login_routes form code.');
+        } catch (InvalidConfigurationException) {
+            $this->addToAssertionCount(1);
+        }
+
+        $verifier = new CaptchaVerifier(
+            new StaticCaptchaSettingsProvider(new CaptchaSettings()),
+            new AltchaService('secret', new ArrayAdapter()),
+            new TurnstileService(new MockHttpClient()),
+        );
+        $factory = Forms::createFormFactoryBuilder()
+            ->addExtension(new PreloadedExtension([new CaptchaType($verifier, new RequestStack())], []))
+            ->getFormFactory();
+
+        $this->expectException(InvalidOptionsException::class);
+        $factory->createBuilder(FormType::class)
+            ->add('captcha', CaptchaType::class, ['form_code' => 'bad|code'])
+            ->getForm();
+    }
+
     /**
      * @param array{algorithm: string, challenge: string, maxnumber: int, salt: string, signature: string} $challenge
      */

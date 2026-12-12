@@ -40,18 +40,8 @@
         data-liveux--captcha-form-value="{{ this.form|trim }}"
         data-liveux--captcha-mode-value="{{ widgetMode }}"
         data-liveux--captcha-theme-value="{{ widgetTheme }}"
-        data-liveux--captcha-turnstile-size-value="{{ widgetTurnstileSize }}"
         data-liveux--captcha-locale-value="{{ widgetLocale }}"
-        data-liveux--captcha-label-idle-value="{{ 'widget.altcha.label_idle'|trans }}"
-        data-liveux--captcha-status-idle-value="{{ 'widget.altcha.status_idle'|trans }}"
-        data-liveux--captcha-label-loading-value="{{ 'widget.altcha.label_loading'|trans }}"
-        data-liveux--captcha-status-loading-value="{{ 'widget.altcha.status_loading'|trans }}"
-        data-liveux--captcha-label-verified-value="{{ 'widget.altcha.label_verified'|trans }}"
-        data-liveux--captcha-status-verified-value="{{ 'widget.altcha.status_verified'|trans }}"
-        data-liveux--captcha-label-error-value="{{ 'widget.altcha.label_error'|trans }}"
-        data-liveux--captcha-status-error-value="{{ 'widget.altcha.status_error'|trans }}"
         data-liveux--captcha-error-missing-value="{{ 'error.token_missing'|trans }}"
-        data-liveux--captcha-turnstile-error-value="{{ 'widget.turnstile.load_error'|trans }}"
         {% set resetNonce = this.resetNonce %}
         {% if resetNonce %}
             data-liveux--captcha-reset-nonce-value="{{ resetNonce }}"
@@ -61,7 +51,17 @@
         {% endif %}
         {% if provider.value == 'turnstile' %}
             data-liveux--captcha-site-key-value="{{ settings.turnstileSiteKey|default('')|trim }}"
+            data-liveux--captcha-turnstile-size-value="{{ widgetTurnstileSize }}"
+            data-liveux--captcha-turnstile-error-value="{{ 'widget.turnstile.load_error'|trans }}"
         {% elseif provider.value == 'altcha' %}
+            data-liveux--captcha-label-idle-value="{{ 'widget.altcha.label_idle'|trans }}"
+            data-liveux--captcha-status-idle-value="{{ 'widget.altcha.status_idle'|trans }}"
+            data-liveux--captcha-label-loading-value="{{ 'widget.altcha.label_loading'|trans }}"
+            data-liveux--captcha-status-loading-value="{{ 'widget.altcha.status_loading'|trans }}"
+            data-liveux--captcha-label-verified-value="{{ 'widget.altcha.label_verified'|trans }}"
+            data-liveux--captcha-status-verified-value="{{ 'widget.altcha.status_verified'|trans }}"
+            data-liveux--captcha-label-error-value="{{ 'widget.altcha.label_error'|trans }}"
+            data-liveux--captcha-status-error-value="{{ 'widget.altcha.status_error'|trans }}"
             {% set inlineChallenge = this.inlineChallengeJson %}
             {% set challengeUrl = this.challengeUrl %}
             {% if inlineChallenge %}

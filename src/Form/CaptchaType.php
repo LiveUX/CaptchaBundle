@@ -141,7 +141,10 @@ final class CaptchaType extends AbstractType
         $resolver->setAllowedTypes('locale', ['null', 'string']);
         $resolver->setAllowedTypes('widget_class', 'string');
 
-        $resolver->setAllowedValues('form_code', static fn (string $v): bool => trim($v) !== '');
+        $resolver->setAllowedValues(
+            'form_code',
+            static fn (string $v): bool => preg_match('/^[a-zA-Z0-9_.:-]{1,64}\z/', trim($v)) === 1,
+        );
         $resolver->setAllowedValues('mode', [null, 'checkbox', 'compact', 'auto', 'invisible']);
         $resolver->setAllowedValues('skin', [null, 'default', 'shadcn', 'bootstrap', 'minimal', 'unstyled']);
         $resolver->setAllowedValues('theme', [null, 'auto', 'light', 'dark']);

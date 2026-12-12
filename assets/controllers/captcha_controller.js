@@ -430,6 +430,7 @@ export default class extends Controller {
                 }
             } else if (this.providerValue === 'turnstile') {
                 this.element.classList.add('liveux-captcha--error');
+                this.#showMessage(this.errorMissingValue);
             }
         };
 
@@ -496,7 +497,10 @@ export default class extends Controller {
                 try {
                     window.turnstile.reset(this._widgetId);
                 } catch {
-                    // ignore reset errors
+                    this._widgetId = null;
+                    if (!this._disconnected) {
+                        void this.#mountTurnstile();
+                    }
                 }
             } else if (!this._disconnected) {
                 void this.#mountTurnstile();
@@ -936,6 +940,7 @@ export default class extends Controller {
         }
         if (token) {
             this.element.classList.remove('liveux-captcha--error');
+            this.#showMessage('');
         }
         if (this.tokenInputTarget.value === token) {
             return;

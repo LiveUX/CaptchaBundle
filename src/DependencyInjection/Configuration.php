@@ -67,13 +67,23 @@ final class Configuration implements ConfigurationInterface
 
         $children->arrayNode('enabled_forms')
             ->defaultValue([])
-            ->scalarPrototype();
+            ->scalarPrototype()
+                ->validate()
+                    ->ifTrue(static fn (mixed $v): bool => !is_string($v) || (trim($v) !== '*' && preg_match('/^[a-zA-Z0-9_.:-]{1,64}\z/', trim($v)) !== 1))
+                    ->thenInvalid('enabled_forms entries must be "*" or 1 to 64 characters matching [a-zA-Z0-9_.:-].')
+                ->end()
+            ->end();
 
         $children->arrayNode('login_routes')
             ->useAttributeAsKey('route')
             ->defaultValue([])
             ->info('Map of form_login route names to CAPTCHA form codes (e.g. app_login: login).')
-            ->scalarPrototype();
+            ->scalarPrototype()
+                ->validate()
+                    ->ifTrue(static fn (mixed $v): bool => !is_string($v) || preg_match('/^[a-zA-Z0-9_.:-]{1,64}\z/', trim($v)) !== 1)
+                    ->thenInvalid('login_routes form codes must be 1 to 64 characters matching [a-zA-Z0-9_.:-].')
+                ->end()
+            ->end();
 
         $altchaChildren = $children->arrayNode('altcha')
             ->addDefaultsIfNotSet()

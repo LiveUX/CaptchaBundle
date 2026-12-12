@@ -305,6 +305,13 @@ test('Stimulus controller executes solveAltcha, #setToken, reset, and disconnect
     assert.equal(messageEl.textContent, '');
     assert.equal(messageEl.hidden, true, 'Manual reset() must clear any visible error message');
 
+    // Solving (setting a non-empty token) must also hide any visible missing-token error banner
+    ctrl.messageTarget.textContent = 'Please complete the security verification.';
+    ctrl.messageTarget.hidden = false;
+    assert.equal(await ctrl.solveAltcha(), true);
+    assert.equal(messageEl.textContent, '');
+    assert.equal(messageEl.hidden, true, 'Setting a solved token must clear any visible error message');
+
     // Race condition: in mode=auto when resetNonceValueChanged fires BEFORE challengeValueChanged during a DOM morph,
     // #acquireAltchaChallenge must still recognize the new challengeValue instead of reusing stale submitted flags.
     const prevMode = ctrl.modeValue;
