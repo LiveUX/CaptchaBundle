@@ -21,6 +21,7 @@ final readonly class AltchaChallengeController
     private const array SECURITY_HEADERS = [
         'Cache-Control' => 'no-store, no-cache, must-revalidate, private',
         'Pragma' => 'no-cache',
+        'Expires' => '0',
         'X-Content-Type-Options' => 'nosniff',
         'X-Robots-Tag' => 'noindex, nofollow',
     ];

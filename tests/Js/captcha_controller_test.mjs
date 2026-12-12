@@ -76,6 +76,7 @@ test('Controller cleans up all event listeners, workers, and abort controllers o
 test('CSS exposes compact error message, Turnstile state borders, and reduced-motion rule', () => {
     assert.match(cssCode, /\.liveux-captcha__message\[hidden\]/);
     assert.match(cssCode, /\.liveux-captcha:where\(/);
+    assert.match(cssCode, /--_liveux-fb-bg:/);
     assert.match(cssCode, /font-family:\s*inherit;/);
     assert.match(cssCode, /text-align:\s*start;/);
     assert.match(cssCode, /\.liveux-captcha--loading \.liveux-captcha__altcha/);
@@ -477,6 +478,16 @@ test('Stimulus controller executes solveAltcha, #setToken, reset, and disconnect
     await new Promise((r) => setTimeout(r, 0));
     assert.equal(tsRoot.dataset.liveuxTheme, 'light');
     assert.equal(capturedRenderOptions?.theme, 'light');
+
+    // siteKeyValueChanged while Turnstile mount is in-flight must pick up the latest siteKey instead of dropping the update
+    tsCtrl._mountingTurnstile = true;
+    tsCtrl.siteKeyValue = '3x00000000000000000000FF';
+    tsCtrl.siteKeyValueChanged();
+    assert.equal(tsCtrl._remountTurnstileQueued, true);
+    tsCtrl._mountingTurnstile = false;
+    tsCtrl.siteKeyValueChanged();
+    await new Promise((r) => setTimeout(r, 0));
+    assert.equal(capturedRenderOptions?.sitekey, '3x00000000000000000000FF');
 
     // If turnstile.reset() throws (e.g. modal detached iframe), reset() must recover by re-mounting
     capturedRenderOptions = null;

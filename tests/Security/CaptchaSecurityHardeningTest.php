@@ -268,6 +268,7 @@ final class CaptchaSecurityHardeningTest extends TestCase
         $response = $controller(Request::create('/_captcha/altcha-challenge', 'GET'));
         self::assertSame(403, $response->getStatusCode());
         self::assertSame('noindex, nofollow', $response->headers->get('X-Robots-Tag'));
+        self::assertSame('0', $response->headers->get('Expires'));
         self::assertStringContainsString('no-store', (string) $response->headers->get('Cache-Control'));
     }
 

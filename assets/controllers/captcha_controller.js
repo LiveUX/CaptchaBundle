@@ -440,6 +440,7 @@ export default class extends Controller {
         this._disconnected = false;
         this._pendingAutoSubmit = false;
         this._mountingTurnstile = false;
+        this._remountTurnstileQueued = false;
         this._widgetId = null;
         this._solvePromise = null;
         this._activeWorker = null;
@@ -570,6 +571,7 @@ export default class extends Controller {
     disconnect() {
         this._disconnected = true;
         this._pendingAutoSubmit = false;
+        this._remountTurnstileQueued = false;
         this.#abortInFlight();
         window.removeEventListener('liveux:captcha:reset', this._onReset);
         window.removeEventListener('captcha:reset', this._onReset);
@@ -629,6 +631,7 @@ export default class extends Controller {
 
     #resetForCache() {
         this._pendingAutoSubmit = false;
+        this._remountTurnstileQueued = false;
         this.#abortInFlight();
         this.#setToken('');
         this.#showMessage('');
@@ -997,14 +1000,15 @@ export default class extends Controller {
     }
 
     async #mountTurnstile() {
-        if (this._mountingTurnstile) {
-            return;
-        }
-        const cleanSiteKey = this.hasSiteKeyValue ? this.siteKeyValue.trim() : '';
         if (!this.hasTurnstileBoxTarget) {
             return;
         }
-        if (!cleanSiteKey) {
+        if (this._mountingTurnstile) {
+            this._remountTurnstileQueued = true;
+            return;
+        }
+        const initialSiteKey = this.hasSiteKeyValue ? this.siteKeyValue.trim() : '';
+        if (!initialSiteKey) {
             const p = document.createElement('p');
             p.className = 'liveux-captcha__turnstile-error';
             p.textContent = this.turnstileErrorValue;
@@ -1013,9 +1017,21 @@ export default class extends Controller {
         }
 
         this._mountingTurnstile = true;
+        this._remountTurnstileQueued = false;
         try {
             const turnstile = await loadTurnstileScript();
             if (this._disconnected || !turnstile || !this.hasTurnstileBoxTarget) {
+                return;
+            }
+
+            // Re-read dynamic Stimulus values after script load in case theme or siteKey changed while loading.
+            this._remountTurnstileQueued = false;
+            const cleanSiteKey = this.hasSiteKeyValue ? this.siteKeyValue.trim() : '';
+            if (!cleanSiteKey) {
+                const p = document.createElement('p');
+                p.className = 'liveux-captcha__turnstile-error';
+                p.textContent = this.turnstileErrorValue;
+                this.turnstileBoxTarget.replaceChildren(p);
                 return;
             }
 
@@ -1084,6 +1100,10 @@ export default class extends Controller {
             }
         } finally {
             this._mountingTurnstile = false;
+            if (this._remountTurnstileQueued && !this._disconnected) {
+                this._remountTurnstileQueued = false;
+                void this.#mountTurnstile();
+            }
         }
     }
 
