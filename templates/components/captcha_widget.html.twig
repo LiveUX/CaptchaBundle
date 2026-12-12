@@ -23,7 +23,8 @@
             data-lpignore="true"
             data-bwignore="true"
             data-form-type="other"
-            {% if this.honeypotLiveModel %}data-model="norender|{{ this.honeypotLiveModel }}"{% endif %}
+            {% set hpLiveModel = this.resolvedHoneypotLiveModel %}
+            {% if hpLiveModel %}data-model="norender|{{ hpLiveModel }}"{% endif %}
         />
     </div>
 {% endif %}
@@ -78,7 +79,8 @@
             name="{{ this.tokenInputName }}"
             value=""
             data-liveux--captcha-target="tokenInput"
-            {% if this.liveModel %}data-model="norender|{{ this.liveModel }}"{% endif %}
+            {% set tokenLiveModel = this.resolvedLiveModel %}
+            {% if tokenLiveModel %}data-model="norender|{{ tokenLiveModel }}"{% endif %}
         />
 
         <div data-live-ignore>

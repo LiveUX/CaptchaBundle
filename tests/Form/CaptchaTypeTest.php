@@ -125,28 +125,32 @@ final class CaptchaTypeTest extends TestCase
         $payload = $this->solveChallenge($altcha->createChallenge(5000, 'contact'));
         self::assertNotNull($payload);
 
-        // Plain re-render (ComponentWithFormTrait::submitFormOnRender) must skip verification.
-        $reRender = Request::create('/_components/ContactForm', 'POST', ['_captcha_token' => $payload]);
+        // Plain re-render (ComponentWithFormTrait::submitFormOnRender) must skip verification and preserve submitted field value.
+        $reRender = Request::create('/_components/ContactForm', 'POST');
         $reRender->attributes->set('_component_default_action', true);
         $requestStack->push($reRender);
         $reRenderForm = $createForm();
-        $reRenderForm->submit(['name' => 'Jane Doe']);
+        $reRenderForm->submit(['name' => 'Jane Doe', 'captcha' => $payload]);
         self::assertTrue($reRenderForm->isValid());
-        self::assertFalse($reRenderForm->createView()['captcha']->vars['captcha_token_used'], 'An unchecked token must not reset the widget');
+        $reRenderView = $reRenderForm->createView()['captcha'];
+        self::assertFalse($reRenderView->vars['captcha_token_used'], 'An unchecked token must not reset the widget');
+        self::assertSame($payload, $reRenderView->vars['value'], 'Unchecked token must stay in FormView so LiveComponent extractFormValues() keeps it');
         $requestStack->pop();
 
-        // The LiveAction that saves the form must still accept the same token exactly once.
-        $requestStack->push(Request::create('/_components/ContactForm/save', 'POST', ['_captcha_token' => $payload]));
+        // The LiveAction that saves the form must accept the same token once and clear FormView value so consumed tokens leave props.
+        $requestStack->push(Request::create('/_components/ContactForm/save', 'POST'));
         $saveForm = $createForm();
-        $saveForm->submit(['name' => 'Jane Doe']);
+        $saveForm->submit(['name' => 'Jane Doe', 'captcha' => $payload]);
         self::assertTrue($saveForm->isValid());
-        self::assertTrue($saveForm->createView()['captcha']->vars['captcha_token_used'], 'A checked token is used up, so the widget must reset');
+        $saveView = $saveForm->createView()['captcha'];
+        self::assertTrue($saveView->vars['captcha_token_used'], 'A checked token is used up, so the widget must reset');
+        self::assertSame('', $saveView->vars['value'], 'Consumed single-use token must be cleared from FormView vars');
 
         // LiveComponent resetForm() builds a new form after a successful save; it must still reset the widget.
         self::assertTrue($createForm()->createView()['captcha']->vars['captcha_token_used'], 'A form rebuilt in the same request must reset the widget');
 
         $replayForm = $createForm();
-        $replayForm->submit(['name' => 'Jane Doe']);
+        $replayForm->submit(['name' => 'Jane Doe', 'captcha' => $payload]);
         self::assertFalse($replayForm->isValid());
     }
 
@@ -181,9 +185,12 @@ final class CaptchaTypeTest extends TestCase
         self::assertSame('contact[captcha]', $form->createView()['captcha']->vars['full_name']);
 
         $root = \dirname(__DIR__, 2);
-        self::assertStringContainsString(':tokenName="full_name"', (string) file_get_contents($root . '/templates/form/captcha_widget.html.twig'));
-        self::assertStringContainsString(':resetToken="captcha_token_used"', (string) file_get_contents($root . '/templates/form/captcha_widget.html.twig'));
-        self::assertStringContainsString(':serverError="captcha_token_used', (string) file_get_contents($root . '/templates/form/captcha_widget.html.twig'));
+        $formTheme = (string) file_get_contents($root . '/templates/form/captcha_widget.html.twig');
+        self::assertStringContainsString(':tokenName="full_name"', $formTheme);
+        self::assertStringContainsString(':liveModel="is_live_form', $formTheme);
+        self::assertStringContainsString(':renderHoneypot="not is_live_form"', $formTheme);
+        self::assertStringContainsString(':resetToken="captcha_token_used"', $formTheme);
+        self::assertStringContainsString(':serverError="captcha_token_used', $formTheme);
         self::assertStringContainsString('data-liveux--captcha-server-error-value', (string) file_get_contents($root . '/templates/components/captcha_widget.html.twig'));
         self::assertStringContainsString('data-liveux--captcha-reset-nonce-value', (string) file_get_contents($root . '/templates/components/captcha_widget.html.twig'));
         self::assertStringContainsString('name="{{ this.tokenInputName }}"', (string) file_get_contents($root . '/templates/components/captcha_widget.html.twig'));

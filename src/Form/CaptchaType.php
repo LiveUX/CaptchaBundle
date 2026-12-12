@@ -108,6 +108,10 @@ final class CaptchaType extends AbstractType
         $checked = $this->requestStack->getCurrentRequest()?->attributes->get(self::CHECKED_ATTRIBUTE);
         $view->vars['captcha_token_used'] = is_array($checked)
             && isset($checked[self::checkedKey($form, $view->vars['captcha_form_code'])]);
+        if ($view->vars['captcha_token_used']) {
+            // Clear consumed single-use tokens so LiveComponent extractFormValues() does not keep them in props.
+            $view->vars['value'] = '';
+        }
     }
 
     private static function checkedKey(FormInterface $form, string $formCode): string

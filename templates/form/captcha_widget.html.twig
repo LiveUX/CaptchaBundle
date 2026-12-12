@@ -1,7 +1,16 @@
 {% block liveux_captcha_widget %}
+    {% set root_form = form %}
+    {% for _ in 0..16 %}
+        {% if root_form.parent is not null %}
+            {% set root_form = root_form.parent %}
+        {% endif %}
+    {% endfor %}
+    {% set is_live_form = root_form.vars.attr['data-model'] is defined and root_form.vars.attr['data-model'] is not same as(false) and root_form.vars.attr['data-model'] != '' %}
     <twig:LiveUX:CaptchaWidget
         :form="captcha_form_code"
         :tokenName="full_name"
+        :liveModel="is_live_form and full_name != '' ? full_name : null"
+        :renderHoneypot="not is_live_form"
         :resetToken="captcha_token_used"
         :serverError="captcha_token_used and errors|length > 0 ? (errors|first).message : null"
         :mode="captcha_mode"

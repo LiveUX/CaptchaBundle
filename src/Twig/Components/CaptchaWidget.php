@@ -40,6 +40,8 @@ final class CaptchaWidget
 
     public ?string $honeypotLiveModel = null;
 
+    public bool $renderHoneypot = true;
+
     /** @var 'checkbox'|'compact'|'auto'|'invisible'|null */
     public ?string $mode = null;
 
@@ -113,7 +115,30 @@ final class CaptchaWidget
 
     public function isHoneypotEnabled(): bool
     {
-        return $this->getSettings()->honeypotEnabled;
+        if (!$this->renderHoneypot || !$this->getSettings()->honeypotEnabled) {
+            return false;
+        }
+
+        // In LiveComponent mode (liveModel set), omit the honeypot unless honeypotLiveModel binds it to a LiveProp.
+        if ($this->getResolvedLiveModel() !== null && $this->getResolvedHoneypotLiveModel() === null) {
+            return false;
+        }
+
+        return true;
+    }
+
+    public function getResolvedLiveModel(): ?string
+    {
+        $clean = $this->liveModel !== null ? trim($this->liveModel) : '';
+
+        return $clean !== '' ? $clean : null;
+    }
+
+    public function getResolvedHoneypotLiveModel(): ?string
+    {
+        $clean = $this->honeypotLiveModel !== null ? trim($this->honeypotLiveModel) : '';
+
+        return $clean !== '' ? $clean : null;
     }
 
     public function getTokenField(): string

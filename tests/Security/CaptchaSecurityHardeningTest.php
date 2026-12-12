@@ -557,6 +557,20 @@ final class CaptchaSecurityHardeningTest extends TestCase
         self::assertTrue($widget->isCaptchaEnabled());
         self::assertSame(CaptchaProvider::ALTCHA, $widget->getProvider());
         self::assertTrue($widget->isHoneypotEnabled());
+        $widget->renderHoneypot = false;
+        self::assertFalse($widget->isHoneypotEnabled());
+        $widget->renderHoneypot = true;
+        $widget->liveModel = '  captchaToken  ';
+        self::assertSame('captchaToken', $widget->getResolvedLiveModel());
+        self::assertFalse($widget->isHoneypotEnabled(), 'LiveComponent mode without honeypotLiveModel must omit unbound honeypot input');
+        $widget->honeypotLiveModel = '  honeypot  ';
+        self::assertSame('honeypot', $widget->getResolvedHoneypotLiveModel());
+        self::assertTrue($widget->isHoneypotEnabled(), 'LiveComponent mode with honeypotLiveModel must render bound honeypot input');
+        $widget->liveModel = '   ';
+        $widget->honeypotLiveModel = '   ';
+        self::assertNull($widget->getResolvedLiveModel());
+        self::assertNull($widget->getResolvedHoneypotLiveModel());
+        self::assertTrue($widget->isHoneypotEnabled());
         self::assertNotNull($widget->getInlineChallengeJson());
         self::assertSame(1, $calls);
 
@@ -1129,6 +1143,51 @@ final class CaptchaSecurityHardeningTest extends TestCase
         self::assertNull($urlWidget->getChallengeUrl());
         $urlWidget->form = 'login';
         self::assertSame('/_captcha/altcha-challenge?form=login', $urlWidget->getChallengeUrl());
+
+        // 7. CaptchaVerifier rejects malformed/negative/smuggled/overflow Content-Length headers on JSON requests (RFC 9110)
+        $jsonAltcha = new AltchaService('strong-secret', new ArrayAdapter(), 600);
+        $jsonToken = $this->solve($jsonAltcha->createChallenge(5000, 'login'));
+        self::assertNotNull($jsonToken);
+        $jsonBody = json_encode(['_captcha_token' => $jsonToken], \JSON_THROW_ON_ERROR);
+        $jsonVerifier = new CaptchaVerifier(
+            new StaticCaptchaSettingsProvider(new CaptchaSettings(
+                provider: CaptchaProvider::ALTCHA,
+                enabledForms: ['login'],
+            )),
+            $jsonAltcha,
+            new TurnstileService(new MockHttpClient()),
+        );
+        foreach (['-10', '12, 12', '1e4', '+100', '99999999999999999999999'] as $badContentLength) {
+            $badJsonReq = Request::create('/api/login', 'POST', server: [
+                'CONTENT_TYPE' => 'application/json',
+                'HTTP_CONTENT_LENGTH' => $badContentLength,
+            ], content: $jsonBody);
+            self::assertNotNull($jsonVerifier->verifyRequest($badJsonReq, 'login'), 'Malformed Content-Length must reject JSON body: ' . $badContentLength);
+        }
+        $zeroPaddedReq = Request::create('/api/login', 'POST', server: [
+            'CONTENT_TYPE' => 'application/json',
+            'HTTP_CONTENT_LENGTH' => '00' . strlen($jsonBody),
+        ], content: $jsonBody);
+        self::assertNull($jsonVerifier->verifyRequest($zeroPaddedReq, 'login'));
+
+        // 8. Configuration rejects wildcard Turnstile allowed_hostnames and blank altcha.hmac_namespace
+        try {
+            $processor->processConfiguration($configuration, [[
+                'turnstile' => ['allowed_hostnames' => ['*.example.com']],
+            ]]);
+            self::fail('Wildcard Turnstile allowed_hostnames must be rejected at compile time.');
+        } catch (InvalidConfigurationException) {
+            $this->addToAssertionCount(1);
+        }
+
+        try {
+            $processor->processConfiguration($configuration, [[
+                'altcha' => ['hmac_namespace' => '   '],
+            ]]);
+            self::fail('Blank altcha.hmac_namespace must be rejected at compile time.');
+        } catch (InvalidConfigurationException) {
+            $this->addToAssertionCount(1);
+        }
     }
 
     /**

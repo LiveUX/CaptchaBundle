@@ -530,6 +530,7 @@ test('Stimulus controller executes solveAltcha, #setToken, reset, and disconnect
     const formListeners = new Map();
     let requestSubmitCount = 0;
     const mockForm = {
+        dataset: { model: 'on(change)|*' },
         addEventListener: (type, fn) => formListeners.set(type, fn),
         removeEventListener: (type) => formListeners.delete(type),
         contains: () => false,
@@ -539,6 +540,8 @@ test('Stimulus controller executes solveAltcha, #setToken, reset, and disconnect
     };
     const fastRoot = createElementMock();
     const fastToken = createElementMock();
+    fastToken.name = 'contact[captcha]';
+    fastToken.dataset = {};
     fastToken.form = mockForm;
     const fastCtrl = new sandbox.CaptchaController(fastRoot);
     fastCtrl.providerValue = 'altcha';
@@ -566,22 +569,32 @@ test('Stimulus controller executes solveAltcha, #setToken, reset, and disconnect
     fastCtrl.statusErrorValue = 'Error';
     fastCtrl.errorMissingValue = 'Missing';
     fastCtrl.connect();
+    try {
+        assert.equal(fastToken.dataset.model, 'norender|contact[captcha]', 'Token input inside <form data-model="*"> must default to norender binding');
 
-    const inFlightSolve = fastCtrl.solveAltcha();
-    const submitHandler = formListeners.get('submit');
-    assert.equal(typeof submitHandler, 'function');
-    let submitPrevented = false;
-    submitHandler({
-        preventDefault: () => {
-            submitPrevented = true;
-        },
-        stopImmediatePropagation: () => {},
-        submitter: null,
-    });
-    assert.equal(submitPrevented, true);
-    assert.equal(fastRoot.classList.contains('liveux-captcha--error'), false, 'In-flight checkbox solve must not flash error on early submit');
-    await inFlightSolve;
-    await new Promise((r) => setTimeout(r, 0));
-    assert.equal(requestSubmitCount, 1, 'Form must auto-submit via requestSubmit() once in-flight checkbox solve finishes');
-    fastCtrl.disconnect();
+        const inFlightSolve = fastCtrl.solveAltcha();
+        const submitHandler = formListeners.get('submit');
+        assert.equal(typeof submitHandler, 'function');
+        let submitPrevented = false;
+        submitHandler({
+            preventDefault: () => {
+                submitPrevented = true;
+            },
+            stopImmediatePropagation: () => {},
+            submitter: null,
+        });
+        assert.equal(submitPrevented, true);
+        assert.equal(fastRoot.classList.contains('liveux-captcha--error'), false, 'In-flight checkbox solve must not flash error on early submit');
+        await inFlightSolve;
+        await new Promise((r) => setTimeout(r, 0));
+        assert.equal(requestSubmitCount, 1, 'Form must auto-submit via requestSubmit() once in-flight checkbox solve finishes');
+
+        // Even if Idiomorph already synced tokenInput.value to "" during a LiveComponent re-render, reset() must notify valueStore
+        fastToken.value = '';
+        const eventsBeforeReset = fastToken._dispatched.length;
+        fastCtrl.reset();
+        assert.equal(fastToken._dispatched.length, eventsBeforeReset + 2, 'reset() must force-dispatch input and change so LiveComponent valueStore clears stale tokens');
+    } finally {
+        fastCtrl.disconnect();
+    }
 });

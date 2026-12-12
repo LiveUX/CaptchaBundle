@@ -103,7 +103,11 @@ final class Configuration implements ConfigurationInterface
             ->max(3600);
         $altchaChildren->scalarNode('hmac_namespace')
             ->defaultValue('liveux_captcha_altcha_hmac_v1')
-            ->cannotBeEmpty();
+            ->cannotBeEmpty()
+            ->validate()
+                ->ifTrue(static fn (mixed $v): bool => !is_string($v) || trim($v) === '')
+                ->thenInvalid('altcha.hmac_namespace cannot be blank.')
+            ->end();
         $altchaChildren->booleanNode('inline_challenge')
             ->defaultTrue()
             ->info('Embeds a signed ALTCHA challenge directly into the HTML widget so solving requires zero extra HTTP requests.');
@@ -119,8 +123,8 @@ final class Configuration implements ConfigurationInterface
             ->info('Optional list of hostnames accepted from Cloudflare Turnstile siteverify responses.')
             ->scalarPrototype()
                 ->validate()
-                    ->ifTrue(static fn (mixed $v): bool => !is_string($v) || trim($v) === '' || preg_match('#[/:?\s]#', trim($v)) === 1)
-                    ->thenInvalid('turnstile.allowed_hostnames entries must be bare hostnames without scheme, port, or path (e.g. "example.com").')
+                    ->ifTrue(static fn (mixed $v): bool => !is_string($v) || trim($v) === '' || preg_match('#[/:?\s*\#@]#', trim($v)) === 1)
+                    ->thenInvalid('turnstile.allowed_hostnames entries must be exact bare hostnames without wildcards, scheme, port, or path (e.g. "example.com").')
                 ->end()
             ->end();
         $turnstileChildren->booleanNode('enforce_action')

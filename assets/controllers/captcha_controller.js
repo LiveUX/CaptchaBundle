@@ -451,6 +451,18 @@ export default class extends Controller {
         this._inlineChallengeUsed = false;
         this._inlineChallengeSubmitted = false;
         this._form = (this.hasTokenInputTarget && this.tokenInputTarget.form) || this.element.closest('form');
+        if (
+            this._form
+            && this._form.dataset
+            && 'model' in this._form.dataset
+            && this.hasTokenInputTarget
+            && this.tokenInputTarget.dataset
+            && !this.tokenInputTarget.dataset.model
+            && this.tokenInputTarget.name
+        ) {
+            // Prevent extra LiveComponent AJAX re-renders when a solved token updates inside <form data-model="*">.
+            this.tokenInputTarget.dataset.model = `norender|${this.tokenInputTarget.name}`;
+        }
         this._onReset = (event) => {
             const targetForm = event?.detail?.form;
             if (targetForm && targetForm !== this.formValue) {
@@ -597,7 +609,7 @@ export default class extends Controller {
     reset() {
         this._pendingAutoSubmit = false;
         this.#abortInFlight();
-        this.#setToken('');
+        this.#setToken('', true);
         this.#showMessage('');
         this.element.classList.remove(
             'liveux-captcha--loading',
@@ -1107,7 +1119,7 @@ export default class extends Controller {
         }
     }
 
-    #setToken(token) {
+    #setToken(token, forceNotify = false) {
         if (!this.hasTokenInputTarget) {
             return;
         }
@@ -1115,7 +1127,7 @@ export default class extends Controller {
             this.element.classList.remove('liveux-captcha--error');
             this.#showMessage('');
         }
-        if (this.tokenInputTarget.value === token) {
+        if (this.tokenInputTarget.value === token && !forceNotify) {
             return;
         }
         this.tokenInputTarget.value = token;
