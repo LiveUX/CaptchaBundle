@@ -201,6 +201,7 @@ liveux_captcha:
         secret_key: '%env(default::TURNSTILE_SECRET_KEY)%'
         timeout: 5.0           # HTTP timeout in seconds (1.0..30.0)
         allowed_hostnames: []  # Optional hostname allowlist verified against siteverify response
+        enforce_action: false  # Reject responses missing a matching action (keep false for Cloudflare test keys)
 ```
 
 ### Understanding `enabled_forms`

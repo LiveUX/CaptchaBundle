@@ -459,7 +459,7 @@ export default class extends Controller {
                 this.solveAltcha()
                     .then((ok) => {
                         if (ok && !this._disconnected && this._form) {
-                            const validSubmitter = submitter && submitter.isConnected && this._form.contains(submitter)
+                            const validSubmitter = submitter && submitter.isConnected && !submitter.disabled && submitter.form === this._form
                                 ? submitter
                                 : undefined;
                             if (typeof this._form.requestSubmit === 'function') {

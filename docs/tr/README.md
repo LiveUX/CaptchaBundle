@@ -201,6 +201,7 @@ liveux_captcha:
         secret_key: '%env(default::TURNSTILE_SECRET_KEY)%'
         timeout: 5.0           # HTTP zaman aşımı (saniye, 1.0..30.0)
         allowed_hostnames: []  # Opsiyonel: siteverify yanıtındaki hostname doğrulama listesi
+        enforce_action: false  # Form koduyla eşleşen action eksikse reddet (Cloudflare test anahtarlarında false bırakın)
 ```
 
 ### `enabled_forms` Nasıl Çalışır?
