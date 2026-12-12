@@ -115,8 +115,14 @@ final readonly class CaptchaVerifier
     private function payloadOf(Request $request): array
     {
         $form = $request->request->all();
-        if ($form !== [] || $request->getContentTypeFormat() !== 'json') {
+        if ($form !== [] || !$this->isJsonRequest($request)) {
             return $form;
+        }
+
+        // Reject oversized JSON bodies via Content-Length before buffering php://input into memory.
+        $contentLength = $request->headers->get('Content-Length');
+        if ($contentLength !== null && is_numeric($contentLength) && (int) $contentLength > self::MAX_JSON_BYTES) {
+            return [];
         }
 
         $content = $request->getContent();
@@ -131,6 +137,18 @@ final readonly class CaptchaVerifier
         }
 
         return is_array($data) ? $data : [];
+    }
+
+    private function isJsonRequest(Request $request): bool
+    {
+        $format = $request->getContentTypeFormat();
+        if ($format === 'json' || ($format !== null && str_ends_with($format, 'json'))) {
+            return true;
+        }
+
+        $contentType = strtolower((string) $request->headers->get('Content-Type', ''));
+
+        return str_contains($contentType, 'application/json') || str_contains($contentType, '+json');
     }
 
     /**

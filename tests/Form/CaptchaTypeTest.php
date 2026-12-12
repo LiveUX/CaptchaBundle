@@ -6,6 +6,7 @@ namespace LiveUX\CaptchaBundle\Tests\Form;
 
 use LiveUX\CaptchaBundle\Enum\CaptchaProvider;
 use LiveUX\CaptchaBundle\Form\CaptchaType;
+use LiveUX\CaptchaBundle\Form\Extension\CaptchaFormTypeExtension;
 use LiveUX\CaptchaBundle\Model\CaptchaSettings;
 use LiveUX\CaptchaBundle\Provider\StaticCaptchaSettingsProvider;
 use LiveUX\CaptchaBundle\Service\AltchaService;
@@ -207,6 +208,64 @@ final class CaptchaTypeTest extends TestCase
         $checkoutView = $checkoutForm->createView();
         self::assertTrue($checkoutView['billing']['captcha']->vars['captcha_token_used']);
         self::assertFalse($checkoutView['shipping']['captcha']->vars['captcha_token_used']);
+    }
+
+    public function testPatchAndClearMissingFalseCannotBypassCaptchaTypeByOmittingField(): void
+    {
+        $altcha = new AltchaService('form-test-secret', new ArrayAdapter(), 600);
+        $verifier = new CaptchaVerifier(
+            new StaticCaptchaSettingsProvider(new CaptchaSettings(
+                provider: CaptchaProvider::ALTCHA,
+                altchaDifficulty: 5000,
+                enabledForms: ['profile'],
+            )),
+            $altcha,
+            new TurnstileService(new MockHttpClient()),
+        );
+        $requestStack = new RequestStack();
+        $factory = Forms::createFormFactoryBuilder()
+            ->addExtension(new PreloadedExtension(
+                [new CaptchaType($verifier, $requestStack)],
+                [FormType::class => [new CaptchaFormTypeExtension()]],
+            ))
+            ->getFormFactory();
+
+        // 1. Direct partial submit ($clearMissing = false) omitting "captcha" must NOT bypass CAPTCHA
+        $requestStack->push(Request::create('/profile', 'PATCH'));
+        $partialForm = $factory->createNamedBuilder('profile', FormType::class)
+            ->setMethod('PATCH')
+            ->add('name', TextType::class)
+            ->add('captcha', CaptchaType::class, ['form_code' => 'profile'])
+            ->getForm();
+        $partialForm->submit(['name' => 'Attacker'], false);
+
+        self::assertTrue($partialForm->isSubmitted());
+        self::assertFalse($partialForm->isValid(), 'Omitting captcha in PATCH / clearMissing=false must not bypass CaptchaType.');
+        self::assertCount(1, $partialForm->get('captcha')->getErrors());
+        $requestStack->pop();
+
+        // 2. PATCH submission with a valid solved token passes
+        $validToken = $this->solveChallenge($altcha->createChallenge(5000, 'profile'));
+        self::assertNotNull($validToken);
+        $requestStack->push(Request::create('/profile', 'PATCH'));
+        $validPatchForm = $factory->createNamedBuilder('profile', FormType::class)
+            ->setMethod('PATCH')
+            ->add('name', TextType::class)
+            ->add('captcha', CaptchaType::class, ['form_code' => 'profile'])
+            ->getForm();
+        $validPatchForm->submit(['name' => 'Jane Doe', 'captcha' => $validToken], false);
+        self::assertTrue($validPatchForm->isValid());
+        $requestStack->pop();
+
+        // 3. Disabled CaptchaType in PATCH form still skips verification
+        $requestStack->push(Request::create('/profile', 'PATCH'));
+        $disabledPatchForm = $factory->createNamedBuilder('profile', FormType::class)
+            ->setMethod('PATCH')
+            ->add('name', TextType::class)
+            ->add('captcha', CaptchaType::class, ['form_code' => 'profile', 'disabled' => true])
+            ->getForm();
+        $disabledPatchForm->submit(['name' => 'Jane Doe'], false);
+        self::assertTrue($disabledPatchForm->isValid());
     }
 
     /**

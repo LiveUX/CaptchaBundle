@@ -39,8 +39,21 @@ final readonly class AltchaChallengeController
     {
         // Enforce rate limit before querying the settings provider (avoids DB load during floods).
         if ($this->rateLimiter !== null) {
-            $ip = $request->getClientIp() ?? 'unknown';
-            $limit = $this->rateLimiter->create($ip)->consume(1);
+            try {
+                $ip = $request->getClientIp() ?? 'unknown';
+                $limit = $this->rateLimiter->create($ip)->consume(1);
+            } catch (\Throwable $e) {
+                $this->logger?->error('Rate limiter failed on ALTCHA challenge endpoint; failing closed.', [
+                    'error' => $e->getMessage(),
+                ]);
+
+                return new JsonResponse(
+                    ['error' => 'CAPTCHA service is temporarily unavailable.'],
+                    Response::HTTP_SERVICE_UNAVAILABLE,
+                    self::SECURITY_HEADERS,
+                );
+            }
+
             if (!$limit->isAccepted()) {
                 $message = $this->translator !== null
                     ? $this->translator->trans('error.rate_limited', [], CaptchaVerifier::TRANSLATION_DOMAIN)

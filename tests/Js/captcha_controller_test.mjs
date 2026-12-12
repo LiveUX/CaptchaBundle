@@ -353,15 +353,16 @@ test('Stimulus controller executes solveAltcha, #setToken, reset, and disconnect
         const bSalt = `abcdef0123456789abcdef01?expires=${Math.floor(Date.now() / 1000) + 300}&s=1&`;
         ctrl.challengeValue = JSON.stringify({
             algorithm: 'SHA-256',
-            challenge: crypto.createHash('sha256').update(bSalt + boundaryN).digest('hex'),
+            challenge: crypto.createHash('sha256').update(bSalt + boundaryN).digest('hex').toUpperCase(),
             maxnumber: 1500,
             salt: bSalt,
-            signature: signatureHex,
+            signature: signatureHex.toUpperCase(),
         });
         ctrl.reset();
         assert.equal(await ctrl.solveAltcha(), true, `Zero-alloc solver must solve n=${boundaryN}`);
         const solvedObj = JSON.parse(Buffer.from(tokenInput.value, 'base64').toString('utf8'));
         assert.equal(solvedObj.number, boundaryN);
+        assert.equal(solvedObj.signature, signatureHex, 'Uppercase signature hex must be normalized to lowercase');
     }
 
     // Simulated laptop sleep: returning to tab after ALTCHA token expired must reset the stale verified widget

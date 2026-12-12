@@ -36,6 +36,7 @@ use Symfony\Component\Lock\Store\InMemoryStore;
 use Symfony\Component\OptionsResolver\Exception\InvalidOptionsException;
 use Symfony\Component\RateLimiter\RateLimiterFactory;
 use Symfony\Component\RateLimiter\Storage\InMemoryStorage;
+use Symfony\Component\RateLimiter\Storage\StorageInterface;
 use Symfony\Component\Security\Core\Exception\CustomUserMessageAuthenticationException;
 use Symfony\Component\Security\Http\Authenticator\AuthenticatorInterface;
 use Symfony\Component\Security\Http\Authenticator\Passport\Badge\UserBadge;
@@ -875,6 +876,77 @@ final class CaptchaSecurityHardeningTest extends TestCase
 
         $this->expectException(\InvalidArgumentException::class);
         $altcha->createChallenge(5000, 'bad|scope');
+    }
+
+    public function testOversizedJsonContentLengthPlusJsonMediaTypesTurnstileSizeCapAndLimiterOutage(): void
+    {
+        $altcha = new AltchaService('strong-secret', new ArrayAdapter(), 600);
+        $verifier = new CaptchaVerifier(
+            new StaticCaptchaSettingsProvider(new CaptchaSettings(
+                provider: CaptchaProvider::ALTCHA,
+                altchaDifficulty: 5000,
+                enabledForms: ['api_login'],
+            )),
+            $altcha,
+            new TurnstileService(new MockHttpClient()),
+        );
+
+        // 1. Oversized Content-Length header rejects before buffering body
+        $validPayload = $this->solve($altcha->createChallenge(5000, 'api_login'));
+        self::assertNotNull($validPayload);
+        $oversizedHeaderReq = Request::create(
+            '/api/login',
+            'POST',
+            server: [
+                'CONTENT_TYPE' => 'application/json',
+                'CONTENT_LENGTH' => '100000',
+            ],
+            content: json_encode(['_captcha_token' => $validPayload], \JSON_THROW_ON_ERROR),
+        );
+        self::assertNotNull($verifier->verifyRequest($oversizedHeaderReq, 'api_login'));
+
+        // 2. RFC 6839 +json media types (e.g. application/merge-patch+json) are parsed cleanly
+        $mergePatchReq = Request::create(
+            '/api/login',
+            'PATCH',
+            server: ['CONTENT_TYPE' => 'application/merge-patch+json'],
+            content: json_encode(['_captcha_token' => $validPayload], \JSON_THROW_ON_ERROR),
+        );
+        self::assertNull($verifier->verifyRequest($mergePatchReq, 'api_login'));
+
+        // 3. TurnstileService aborts oversized (>16 KB) 200 OK responses in a single attempt without retrying
+        $turnstileCalls = 0;
+        $giantHttpClient = new MockHttpClient(static function () use (&$turnstileCalls): MockResponse {
+            ++$turnstileCalls;
+
+            return new MockResponse(str_repeat('A', 20_000), ['http_code' => 200]);
+        });
+        $turnstile = new TurnstileService(httpClient: $giantHttpClient);
+        self::assertFalse($turnstile->verify('secret', 'tok-giant'));
+        self::assertSame(1, $turnstileCalls, 'Oversized Turnstile response must abort immediately without retrying.');
+
+        // 4. AltchaChallengeController fails closed with 503 + security headers when rate-limiter storage throws
+        $throwingStorage = $this->createStub(StorageInterface::class);
+        $throwingStorage->method('fetch')->willThrowException(new \RuntimeException('Redis timeout'));
+        $brokenLimiter = new RateLimiterFactory([
+            'id' => 'broken_captcha_limiter',
+            'policy' => 'fixed_window',
+            'limit' => 5,
+            'interval' => '1 minute',
+        ], $throwingStorage);
+
+        $controller = new AltchaChallengeController(
+            $altcha,
+            new StaticCaptchaSettingsProvider(new CaptchaSettings(
+                provider: CaptchaProvider::ALTCHA,
+                enabledForms: ['login'],
+            )),
+            $brokenLimiter,
+        );
+        $res = $controller(Request::create('/_captcha/altcha-challenge?form=login', 'GET'));
+        self::assertSame(503, $res->getStatusCode());
+        self::assertSame('nosniff', $res->headers->get('X-Content-Type-Options'));
+        self::assertStringContainsString('no-store', (string) $res->headers->get('Cache-Control'));
     }
 
     /**

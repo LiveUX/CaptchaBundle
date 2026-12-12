@@ -13,6 +13,7 @@ use LiveUX\CaptchaBundle\DependencyInjection\Configuration;
 use LiveUX\CaptchaBundle\Enum\CaptchaProvider;
 use LiveUX\CaptchaBundle\EventSubscriber\LoginCaptchaSubscriber;
 use LiveUX\CaptchaBundle\Form\CaptchaType;
+use LiveUX\CaptchaBundle\Form\Extension\CaptchaFormTypeExtension;
 use LiveUX\CaptchaBundle\Model\CaptchaSettings;
 use LiveUX\CaptchaBundle\Profiler\CaptchaProfilerRecorder;
 use LiveUX\CaptchaBundle\Provider\StaticCaptchaSettingsProvider;
@@ -241,6 +242,9 @@ final class CaptchaBundle extends AbstractBundle
                     '$tokenField' => $tokenField,
                     '$honeypotField' => $honeypotField,
                 ]);
+
+            $services->set(CaptchaFormTypeExtension::class)
+                ->autoconfigure();
         }
 
         if (class_exists(Command::class)) {

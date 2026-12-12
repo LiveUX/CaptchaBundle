@@ -13,6 +13,7 @@ use LiveUX\CaptchaBundle\DataCollector\LiveUXHubDataCollector;
 use LiveUX\CaptchaBundle\DependencyInjection\Compiler\LiveUXProfilerHubPass;
 use LiveUX\CaptchaBundle\EventSubscriber\LoginCaptchaSubscriber;
 use LiveUX\CaptchaBundle\Form\CaptchaType;
+use LiveUX\CaptchaBundle\Form\Extension\CaptchaFormTypeExtension;
 use LiveUX\CaptchaBundle\Service\AltchaService;
 use LiveUX\CaptchaBundle\Service\CaptchaVerifier;
 use LiveUX\CaptchaBundle\Service\TurnstileService;
@@ -76,6 +77,7 @@ final class CaptchaBundleCompilationTest extends TestCase
             CaptchaWidget::class,
             CaptchaExtension::class,
             CaptchaType::class,
+            CaptchaFormTypeExtension::class,
             LoginCaptchaSubscriber::class,
             DoctorCommand::class,
             CaptchaDataCollector::class,
@@ -116,6 +118,7 @@ final class CaptchaBundleCompilationTest extends TestCase
         self::assertNotSame($firstWidget, $secondWidget, 'CaptchaWidget must not be shared across mounts.');
         self::assertInstanceOf(CaptchaExtension::class, $container->get(CaptchaExtension::class));
         self::assertInstanceOf(CaptchaType::class, $container->get(CaptchaType::class));
+        self::assertInstanceOf(CaptchaFormTypeExtension::class, $container->get(CaptchaFormTypeExtension::class));
         self::assertInstanceOf(LoginCaptchaSubscriber::class, $container->get(LoginCaptchaSubscriber::class));
         self::assertInstanceOf(DoctorCommand::class, $container->get(DoctorCommand::class));
         self::assertInstanceOf(CaptchaDataCollector::class, $container->get(CaptchaDataCollector::class));

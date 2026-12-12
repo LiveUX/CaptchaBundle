@@ -716,16 +716,17 @@ export default class extends Controller {
                     ? Math.min(200000, Math.max(100, parsedMax))
                     : 20000;
                 const salt = typeof data?.salt === 'string' ? data.salt : '';
-                const rawChallenge = typeof data?.challenge === 'string' ? data.challenge : '';
-                const signature = typeof data?.signature === 'string' ? data.signature : '';
+                const rawChallenge = typeof data?.challenge === 'string' ? data.challenge.trim() : '';
+                const rawSignature = typeof data?.signature === 'string' ? data.signature.trim() : '';
                 if (
                     salt === ''
                     || !/^[0-9a-f]{64}$/i.test(rawChallenge)
-                    || !/^[0-9a-f]{64}$/i.test(signature)
+                    || !/^[0-9a-f]{64}$/i.test(rawSignature)
                 ) {
                     throw new Error('Invalid challenge payload.');
                 }
                 const targetChallenge = rawChallenge.toLowerCase();
+                const signature = rawSignature.toLowerCase();
                 const foundNumber = await this.#solvePow(salt, targetChallenge, max, controller.signal);
 
                 if (this._disconnected || controller.signal.aborted) {

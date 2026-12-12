@@ -12,6 +12,7 @@ final readonly class TurnstileService
 {
     private const string VERIFY_URL = 'https://challenges.cloudflare.com/turnstile/v0/siteverify';
     private const int MAX_TOKEN_LENGTH = 4096;
+    private const int MAX_RESPONSE_BYTES = 16384;
     private const int MAX_ATTEMPTS = 2;
 
     /**
@@ -109,6 +110,12 @@ final readonly class TurnstileService
                 return false;
             }
 
+            if (strlen($result['content']) > self::MAX_RESPONSE_BYTES) {
+                $this->logger?->warning('Cloudflare Turnstile response exceeded maximum allowed size.');
+
+                return false;
+            }
+
             $data = json_decode($result['content'], true, 16, \JSON_THROW_ON_ERROR);
             if (!is_array($data) || ($data['success'] ?? false) !== true) {
                 $errorCodes = is_array($data) && is_array($data['error-codes'] ?? null)
@@ -182,6 +189,11 @@ final readonly class TurnstileService
                     'timeout' => $attemptTimeout,
                     'max_duration' => $attemptTimeout,
                     'max_redirects' => 0,
+                    'on_progress' => static function (int $dlNow, int $dlSize): void {
+                        if ($dlNow > self::MAX_RESPONSE_BYTES || $dlSize > self::MAX_RESPONSE_BYTES) {
+                            throw new \OverflowException('Turnstile response exceeded maximum allowed size.');
+                        }
+                    },
                 ]);
                 // Read both status and body inside the retry block so mid-stream network resets also retry idempotently.
                 $status = $response->getStatusCode();
@@ -189,6 +201,11 @@ final readonly class TurnstileService
 
                 return ['status' => $status, 'content' => $content];
             } catch (TransportExceptionInterface $e) {
+                if ($e->getPrevious() instanceof \OverflowException) {
+                    $this->logger?->warning('Cloudflare Turnstile response aborted due to excessive size.');
+
+                    return null;
+                }
                 if ($attempt >= self::MAX_ATTEMPTS) {
                     $this->logger?->warning('Cloudflare Turnstile verification request failed.', [
                         'exception_class' => $e::class,
