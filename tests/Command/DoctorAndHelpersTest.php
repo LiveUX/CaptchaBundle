@@ -9,6 +9,7 @@ use LiveUX\CaptchaBundle\Enum\CaptchaProvider;
 use LiveUX\CaptchaBundle\Model\CaptchaSettings;
 use LiveUX\CaptchaBundle\Provider\StaticCaptchaSettingsProvider;
 use LiveUX\CaptchaBundle\Service\AltchaService;
+use LiveUX\CaptchaBundle\Service\TurnstileService;
 use LiveUX\CaptchaBundle\Twig\CaptchaExtension;
 use PHPUnit\Framework\TestCase;
 use Symfony\Component\Cache\Adapter\ArrayAdapter;
@@ -50,6 +51,21 @@ final class DoctorAndHelpersTest extends TestCase
         $realTester = new CommandTester($realKeys);
         $realTester->execute(['--skip-self-test' => true]);
         self::assertStringNotContainsString('dummy test keys', (string) preg_replace('/\s+/', ' ', $realTester->getDisplay()));
+
+        // Missing HttpClient when Turnstile is active must fail doctor with an explicit lockout warning.
+        $missingHttpCommand = new DoctorCommand(
+            new StaticCaptchaSettingsProvider(new CaptchaSettings(
+                provider: CaptchaProvider::TURNSTILE,
+                turnstileSiteKey: '0x4AAAAAAAreal-site-key',
+                turnstileSecretKey: '0x4AAAAAAAreal-secret-key',
+                enabledForms: ['login'],
+            )),
+            new AltchaService('doctor-secret', new ArrayAdapter(), 600),
+            turnstileService: new TurnstileService(httpClient: null),
+        );
+        $missingHttpTester = new CommandTester($missingHttpCommand);
+        self::assertSame(Command::FAILURE, $missingHttpTester->execute(['--skip-self-test' => true]));
+        self::assertStringContainsString('symfony/http-client', (string) preg_replace('/\s+/', ' ', $missingHttpTester->getDisplay()));
     }
 
     public function testDoctorCommandPassesAltchaSelfTest(): void

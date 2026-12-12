@@ -727,6 +727,48 @@ final class CaptchaSecurityHardeningTest extends TestCase
             ->getForm();
     }
 
+    public function testLoginCaptchaSubscriberProtectsLocalizedAndCanonicalRoutes(): void
+    {
+        $settings = new CaptchaSettings(
+            provider: CaptchaProvider::ALTCHA,
+            altchaDifficulty: 5000,
+            enabledForms: ['login'],
+        );
+        $verifier = new CaptchaVerifier(
+            new StaticCaptchaSettingsProvider($settings),
+            new AltchaService('strong-secret', new ArrayAdapter(), 600),
+            new TurnstileService(new MockHttpClient()),
+        );
+        $requestStack = new RequestStack();
+        $subscriber = new LoginCaptchaSubscriber($verifier, $requestStack, ['app_login' => 'login']);
+        $auth = $this->createStub(AuthenticatorInterface::class);
+        $passport = new SelfValidatingPassport(new UserBadge('user@example.com'));
+
+        // Symfony localized route "app_login.tr" must match "app_login" in login_routes.
+        $localizedRequest = Request::create('/giris', 'POST', ['_captcha_token' => '']);
+        $localizedRequest->setLocale('tr');
+        $localizedRequest->attributes->set('_route', 'app_login.tr');
+        $requestStack->push($localizedRequest);
+
+        try {
+            $subscriber->onCheckPassport(new CheckPassportEvent($auth, $passport));
+            self::fail('Expected CustomUserMessageAuthenticationException for localized login route.');
+        } catch (CustomUserMessageAuthenticationException) {
+            $this->addToAssertionCount(1);
+        } finally {
+            $requestStack->pop();
+        }
+
+        // Canonical route fallback must also match "app_login".
+        $canonicalRequest = Request::create('/auth/sign-in', 'POST', ['_captcha_token' => '']);
+        $canonicalRequest->attributes->set('_route', 'custom_alias');
+        $canonicalRequest->attributes->set('_canonical_route', 'app_login');
+        $requestStack->push($canonicalRequest);
+
+        $this->expectException(CustomUserMessageAuthenticationException::class);
+        $subscriber->onCheckPassport(new CheckPassportEvent($auth, $passport));
+    }
+
     /**
      * @param array{algorithm: string, challenge: string, maxnumber: int, salt: string, signature: string} $challenge
      */

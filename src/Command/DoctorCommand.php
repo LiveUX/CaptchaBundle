@@ -8,6 +8,7 @@ use LiveUX\CaptchaBundle\CaptchaBundle;
 use LiveUX\CaptchaBundle\Contract\CaptchaSettingsProviderInterface;
 use LiveUX\CaptchaBundle\Enum\CaptchaProvider;
 use LiveUX\CaptchaBundle\Service\AltchaService;
+use LiveUX\CaptchaBundle\Service\TurnstileService;
 use Symfony\Component\Console\Attribute\AsCommand;
 use Symfony\Component\Console\Command\Command;
 use Symfony\Component\Console\Input\InputInterface;
@@ -35,6 +36,7 @@ final class DoctorCommand extends Command
         private readonly string $defaultSkin = 'default',
         private readonly bool $hasRateLimiter = false,
         private readonly array $allowedHostnames = [],
+        private readonly ?TurnstileService $turnstileService = null,
     ) {
         parent::__construct();
     }
@@ -86,6 +88,11 @@ final class DoctorCommand extends Command
 
         if ($effective !== CaptchaProvider::DISABLED && $settings->enabledForms === []) {
             $io->warning('CAPTCHA provider is active, but enabled_forms is empty. No forms are currently protected.');
+        }
+
+        if ($effective === CaptchaProvider::TURNSTILE && $this->turnstileService !== null && !$this->turnstileService->hasHttpClient()) {
+            $io->error('Provider is set to "turnstile" but no Symfony HttpClient is configured. Install "symfony/http-client" so Turnstile tokens can be verified.');
+            $hasError = true;
         }
 
         if ($effective === CaptchaProvider::TURNSTILE && ($this->isTurnstileTestKey($settings->turnstileSiteKey) || $this->isTurnstileTestKey($settings->turnstileSecretKey))) {

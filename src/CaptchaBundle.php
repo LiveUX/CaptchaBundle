@@ -156,18 +156,26 @@ final class CaptchaBundle extends AbstractBundle
         $builder->registerForAutoconfiguration(CaptchaSettingsProviderInterface::class)
             ->addTag('kernel.reset', ['method' => 'clearCache']);
 
-        // Default lock.default.factory is optional when framework.lock is not enabled; custom lock IDs fail fast on typos.
+        // Default lock.default.factory is optional when framework.lock is not enabled; custom lock IDs fail fast on typos or missing package.
         $lockServiceRef = null;
-        if ($lockFactoryId !== null && class_exists(LockFactory::class)) {
-            $lockServiceRef = $lockFactoryId === 'lock.default.factory'
-                ? service($lockFactoryId)->nullOnInvalid()
-                : service($lockFactoryId);
+        if ($lockFactoryId !== null) {
+            if (class_exists(LockFactory::class)) {
+                $lockServiceRef = $lockFactoryId === 'lock.default.factory'
+                    ? service($lockFactoryId)->nullOnInvalid()
+                    : service($lockFactoryId);
+            } elseif ($lockFactoryId !== 'lock.default.factory') {
+                throw new \LogicException('Configuring a custom "liveux_captcha.lock_factory" requires "symfony/lock". Run "composer require symfony/lock".');
+            }
         }
 
-        // Explicit rate_limiter service IDs fail fast at compile time so typos never leave the endpoint unprotected.
-        $rateLimiterRef = $rateLimiterId !== null && class_exists(RateLimiterFactory::class)
-            ? service($rateLimiterId)
-            : null;
+        // Explicit rate_limiter service IDs fail fast at compile time so typos or missing packages never leave the endpoint unprotected.
+        $rateLimiterRef = null;
+        if ($rateLimiterId !== null) {
+            if (!class_exists(RateLimiterFactory::class)) {
+                throw new \LogicException('Configuring "liveux_captcha.rate_limiter" requires "symfony/rate-limiter". Run "composer require symfony/rate-limiter".');
+            }
+            $rateLimiterRef = service($rateLimiterId);
+        }
 
         $services->get(AltchaService::class)
             ->arg('$cachePool', service($cachePool))
@@ -211,7 +219,10 @@ final class CaptchaBundle extends AbstractBundle
             }
         }
 
-        if ($loginRoutes !== [] && class_exists(CheckPassportEvent::class)) {
+        if ($loginRoutes !== []) {
+            if (!class_exists(CheckPassportEvent::class)) {
+                throw new \LogicException('Configuring "liveux_captcha.login_routes" requires "symfony/security-http". Run "composer require symfony/security-http".');
+            }
             $services->set(LoginCaptchaSubscriber::class)
                 ->autowire()
                 ->autoconfigure()

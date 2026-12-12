@@ -195,6 +195,26 @@ export function sha256FallbackHex(ascii) {
     return result;
 }
 
+function writeUintAscii(buf, offset, n) {
+    if (n === 0) {
+        buf[offset] = 48;
+        return offset + 1;
+    }
+    let digits = 0;
+    let tmp = n;
+    while (tmp > 0) {
+        digits++;
+        tmp = (tmp / 10) | 0;
+    }
+    let pos = offset + digits - 1;
+    tmp = n;
+    while (tmp > 0) {
+        buf[pos--] = 48 + (tmp % 10);
+        tmp = (tmp / 10) | 0;
+    }
+    return offset + digits;
+}
+
 // Inline Web Worker source for off-main-thread batched SHA-256 Proof-of-Work solving.
 const WORKER_SOURCE = `
 const enc = new TextEncoder();
@@ -209,6 +229,15 @@ const matches = (buf, target) => {
     for (let i = 1; i < b.length; i++) if (b[i] !== target[i]) return false;
     return true;
 };
+const writeUint = (buf, offset, n) => {
+    if (n === 0) { buf[offset] = 48; return offset + 1; }
+    let digits = 0, tmp = n;
+    while (tmp > 0) { digits++; tmp = (tmp / 10) | 0; }
+    let pos = offset + digits - 1;
+    tmp = n;
+    while (tmp > 0) { buf[pos--] = 48 + (tmp % 10); tmp = (tmp / 10) | 0; }
+    return offset + digits;
+};
 self.onmessage = async (e) => {
     self.postMessage({ ready: true });
     const { salt, challenge, max } = e.data;
@@ -219,11 +248,20 @@ self.onmessage = async (e) => {
     try {
         const target = hexToBytes(challenge);
         const batch = ${BATCH_SIZE};
+        const saltBytes = enc.encode(salt);
+        const saltLen = saltBytes.length;
+        const slots = Array.from({ length: batch }, () => {
+            const b = new Uint8Array(saltLen + 10);
+            b.set(saltBytes);
+            return b;
+        });
         for (let start = 0; start <= max; start += batch) {
             const end = Math.min(max, start + batch - 1);
             const promises = [];
-            for (let n = start; n <= end; n++) {
-                promises.push(self.crypto.subtle.digest('SHA-256', enc.encode(salt + n)));
+            for (let n = start, slot = 0; n <= end; n++, slot++) {
+                const buf = slots[slot];
+                const len = writeUint(buf, saltLen, n);
+                promises.push(self.crypto.subtle.digest('SHA-256', buf.subarray(0, len)));
             }
             const results = await Promise.all(promises);
             for (let i = 0; i < results.length; i++) {
@@ -243,14 +281,23 @@ self.onmessage = async (e) => {
 async function solvePowInMainThread(salt, targetChallenge, max, signal) {
     if (typeof crypto !== 'undefined' && crypto.subtle && TEXT_ENCODER) {
         const targetBytes = hexToBytes(targetChallenge);
+        const saltBytes = TEXT_ENCODER.encode(salt);
+        const saltLen = saltBytes.length;
+        const slots = Array.from({ length: BATCH_SIZE }, () => {
+            const b = new Uint8Array(saltLen + 10);
+            b.set(saltBytes);
+            return b;
+        });
         for (let start = 0; start <= max; start += BATCH_SIZE) {
             if (signal?.aborted) {
                 return -1;
             }
             const end = Math.min(max, start + BATCH_SIZE - 1);
             const promises = [];
-            for (let n = start; n <= end; n++) {
-                promises.push(crypto.subtle.digest('SHA-256', TEXT_ENCODER.encode(salt + n)));
+            for (let n = start, slot = 0; n <= end; n++, slot++) {
+                const buf = slots[slot];
+                const len = writeUintAscii(buf, saltLen, n);
+                promises.push(crypto.subtle.digest('SHA-256', buf.subarray(0, len)));
             }
             const buffers = await Promise.all(promises);
             for (let i = 0; i < buffers.length; i++) {
@@ -356,7 +403,7 @@ export default class extends Controller {
         this._form = this.element.closest('form');
         this._onReset = (event) => {
             const targetForm = event?.detail?.form;
-            if (targetForm && this.formValue && targetForm !== this.formValue) {
+            if (targetForm && targetForm !== this.formValue) {
                 return;
             }
             this.reset();

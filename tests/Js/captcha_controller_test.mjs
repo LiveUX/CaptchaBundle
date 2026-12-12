@@ -336,6 +336,31 @@ test('Stimulus controller executes solveAltcha, #setToken, reset, and disconnect
     assert.equal(rootEl.classList.contains('liveux-captcha--verified'), true);
     ctrl.modeValue = prevMode;
 
+    // Targeted reset for a different form must NOT reset a widget with empty formValue or different formValue
+    const resetHandler = windowListeners.get('liveux:captcha:reset');
+    assert.equal(typeof resetHandler, 'function');
+    const prevFormVal = ctrl.formValue;
+    ctrl.formValue = '';
+    resetHandler({ detail: { form: 'other_form' } });
+    assert.ok(tokenInput.value.length > 0, 'Targeted reset for other_form must not clear widget with empty formValue');
+    ctrl.formValue = prevFormVal;
+
+    // Zero-allocation ASCII integer encoding boundary check (n = 0 and multi-digit n = 1005)
+    for (const boundaryN of [0, 1005]) {
+        const bSalt = `abcdef0123456789abcdef01?expires=${Math.floor(Date.now() / 1000) + 300}&s=1&`;
+        ctrl.challengeValue = JSON.stringify({
+            algorithm: 'SHA-256',
+            challenge: crypto.createHash('sha256').update(bSalt + boundaryN).digest('hex'),
+            maxnumber: 1500,
+            salt: bSalt,
+            signature: signatureHex,
+        });
+        ctrl.reset();
+        assert.equal(await ctrl.solveAltcha(), true, `Zero-alloc solver must solve n=${boundaryN}`);
+        const solvedObj = JSON.parse(Buffer.from(tokenInput.value, 'base64').toString('utf8'));
+        assert.equal(solvedObj.number, boundaryN);
+    }
+
     // Simulated laptop sleep: returning to tab after ALTCHA token expired must reset the stale verified widget
     assert.ok(ctrl._tokenExpiresAt !== null);
     ctrl._tokenExpiresAt = Math.floor(Date.now() / 1000) - 10;

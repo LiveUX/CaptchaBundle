@@ -39,6 +39,11 @@ final readonly class TurnstileService
         $this->allowedHostnames = array_values(array_unique($normalized));
     }
 
+    public function hasHttpClient(): bool
+    {
+        return $this->httpClient !== null;
+    }
+
     public static function normalizeAction(?string $action): ?string
     {
         if ($action === null) {

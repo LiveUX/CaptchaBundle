@@ -6,6 +6,7 @@ namespace LiveUX\CaptchaBundle\EventSubscriber;
 
 use LiveUX\CaptchaBundle\Service\CaptchaVerifier;
 use Symfony\Component\EventDispatcher\EventSubscriberInterface;
+use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\RequestStack;
 use Symfony\Component\Security\Core\Exception\CustomUserMessageAuthenticationException;
 use Symfony\Component\Security\Http\Authenticator\RememberMeAuthenticator;
@@ -67,8 +68,7 @@ final readonly class LoginCaptchaSubscriber implements EventSubscriberInterface
 
         $rawRoute = $request->attributes->get('_route');
         $route = is_string($rawRoute) ? $rawRoute : '';
-        $formCode = ($route !== '' ? ($this->routeFormMap[$route] ?? null) : null)
-            ?? ($this->routeFormMap[self::normalizePath($request->getPathInfo())] ?? null);
+        $formCode = $this->resolveFormCode($route, $request);
         if ($formCode === null) {
             return;
         }
@@ -83,6 +83,32 @@ final readonly class LoginCaptchaSubscriber implements EventSubscriberInterface
         if ($error !== null) {
             throw new CustomUserMessageAuthenticationException($error);
         }
+    }
+
+    private function resolveFormCode(string $route, Request $request): ?string
+    {
+        if ($route !== '') {
+            if (isset($this->routeFormMap[$route])) {
+                return $this->routeFormMap[$route];
+            }
+
+            // Support Symfony localized routes (e.g. "app_login.tr" when login_routes maps "app_login").
+            $locale = $request->getLocale();
+            $localeSuffix = '.' . $locale;
+            if ($locale !== '' && str_ends_with($route, $localeSuffix)) {
+                $baseRoute = substr($route, 0, -strlen($localeSuffix));
+                if ($baseRoute !== '' && isset($this->routeFormMap[$baseRoute])) {
+                    return $this->routeFormMap[$baseRoute];
+                }
+            }
+        }
+
+        $canonicalRoute = $request->attributes->get('_canonical_route');
+        if (is_string($canonicalRoute) && $canonicalRoute !== '' && isset($this->routeFormMap[$canonicalRoute])) {
+            return $this->routeFormMap[$canonicalRoute];
+        }
+
+        return $this->routeFormMap[self::normalizePath($request->getPathInfo())] ?? null;
     }
 
     private static function normalizePath(string $path): string
