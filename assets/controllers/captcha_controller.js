@@ -400,6 +400,24 @@ export default class extends Controller {
         this._inlineChallengeSubmitted = false;
     }
 
+    themeValueChanged(value) {
+        if (this._disconnected === false) {
+            if (this.element.dataset) {
+                this.element.dataset.liveuxTheme = value || 'auto';
+            }
+            if (this.providerValue === 'turnstile') {
+                void this.#mountTurnstile();
+            }
+        }
+    }
+
+    siteKeyValueChanged() {
+        if (this._disconnected === false && this.providerValue === 'turnstile') {
+            this.#setToken('');
+            void this.#mountTurnstile();
+        }
+    }
+
     // The server renders a new nonce after it checked (and so used up) the token, e.g. after a failed LiveAction save.
     // Stimulus also reports the initial value before connect(); a fresh page has no used token, so that call is ignored.
     resetNonceValueChanged(value) {
@@ -689,7 +707,7 @@ export default class extends Controller {
         if (event) {
             event.preventDefault();
         }
-        if (this._disconnected) {
+        if (this._disconnected || (this.hasAltchaButtonTarget && this.altchaButtonTarget.disabled)) {
             return false;
         }
         if (this._solvePromise) {

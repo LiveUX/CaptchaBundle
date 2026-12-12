@@ -1,7 +1,8 @@
 /* LiveUX CaptchaBundle — Framework-agnostic styles (Tailwind, Shadcn, Bootstrap 5, Vanilla CSS) */
 
-/* The honeypot wrapper uses the HTML hidden attribute so it stays hidden without this stylesheet; this rule guards against CSS resets that override [hidden]. */
-.liveux-captcha__honeypot[hidden] {
+/* The honeypot wrapper and empty error message use the HTML hidden attribute; this rule guards against CSS resets that override [hidden]. */
+.liveux-captcha__honeypot[hidden],
+.liveux-captcha__message[hidden] {
     display: none !important;
 }
 
@@ -35,9 +36,9 @@
     box-sizing: border-box;
 }
 
-/* Automatic dark mode */
+/* Automatic dark mode (:where keeps specificity at 0,1,0 so skin overrides below continue to win) */
 @media (prefers-color-scheme: dark) {
-    .liveux-captcha[data-liveux-theme="auto"] {
+    .liveux-captcha:where([data-liveux-theme="auto"]) {
         --liveux-captcha-bg: #1e293b;
         --liveux-captcha-bg-hover: #273449;
         --liveux-captcha-surface: #0f172a;
@@ -49,10 +50,12 @@
     }
 }
 
-.dark .liveux-captcha[data-liveux-theme="auto"],
-[data-bs-theme="dark"] .liveux-captcha[data-liveux-theme="auto"],
-[data-theme="dark"] .liveux-captcha[data-liveux-theme="auto"],
-.liveux-captcha[data-liveux-theme="dark"] {
+.liveux-captcha:where(
+    .dark [data-liveux-theme="auto"],
+    [data-bs-theme="dark"] [data-liveux-theme="auto"],
+    [data-theme="dark"] [data-liveux-theme="auto"],
+    [data-liveux-theme="dark"]
+) {
     --liveux-captcha-bg: #1e293b;
     --liveux-captcha-bg-hover: #273449;
     --liveux-captcha-surface: #0f172a;
@@ -118,15 +121,22 @@
     border-radius: var(--liveux-captcha-radius);
     background: var(--liveux-captcha-bg);
     color: var(--liveux-captcha-text);
-    text-align: left;
+    font-family: inherit;
+    font-size: inherit;
+    text-align: start;
     cursor: pointer;
     transition: background-color 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
     appearance: none;
     line-height: 1.3;
 }
 
-.liveux-captcha__altcha:hover {
+.liveux-captcha__altcha:hover:not(:disabled) {
     background: var(--liveux-captcha-bg-hover);
+}
+
+.liveux-captcha__altcha:disabled {
+    opacity: 0.6;
+    cursor: not-allowed;
 }
 
 .liveux-captcha__altcha:focus-visible {
@@ -284,6 +294,8 @@
     justify-content: center;
     min-height: 65px;
     width: 100%;
+    max-width: 100%;
+    overflow-x: auto;
     padding: 0.5rem;
     border: 1px solid var(--liveux-captcha-border);
     border-radius: var(--liveux-captcha-radius);

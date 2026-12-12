@@ -74,6 +74,10 @@ test('Controller cleans up all event listeners, workers, and abort controllers o
 });
 
 test('CSS exposes compact error message, Turnstile state borders, and reduced-motion rule', () => {
+    assert.match(cssCode, /\.liveux-captcha__message\[hidden\]/);
+    assert.match(cssCode, /\.liveux-captcha:where\(/);
+    assert.match(cssCode, /font-family:\s*inherit;/);
+    assert.match(cssCode, /text-align:\s*start;/);
     assert.match(cssCode, /\.liveux-captcha--loading \.liveux-captcha__altcha/);
     assert.match(cssCode, /\.liveux-captcha--mode-compact\.liveux-captcha--error \.liveux-captcha__status/);
     assert.match(cssCode, /\.liveux-captcha--error \.liveux-captcha__turnstile/);
@@ -365,6 +369,13 @@ test('Stimulus controller executes solveAltcha, #setToken, reset, and disconnect
         assert.equal(solvedObj.signature, signatureHex, 'Uppercase signature hex must be normalized to lowercase');
     }
 
+    // Disabled button (e.g. inside <fieldset disabled>) must refuse solveAltcha()
+    ctrl.reset();
+    altchaButton.disabled = true;
+    assert.equal(await ctrl.solveAltcha(), false, 'Disabled altchaButton must not solve');
+    altchaButton.disabled = false;
+    assert.equal(await ctrl.solveAltcha(), true);
+
     // Simulated laptop sleep: returning to tab after ALTCHA token expired must reset the stale verified widget
     assert.ok(ctrl._tokenExpiresAt !== null);
     ctrl._tokenExpiresAt = Math.floor(Date.now() / 1000) - 10;
@@ -458,6 +469,14 @@ test('Stimulus controller executes solveAltcha, #setToken, reset, and disconnect
     capturedRenderOptions['timeout-callback']();
     assert.equal(tsToken.value, '');
     assert.equal(tsRoot.classList.contains('liveux-captcha--verified'), false);
+
+    // Dynamic themeValueChanged after connect must sync dataset.liveuxTheme and re-mount Turnstile
+    tsRoot.dataset = {};
+    tsCtrl.themeValue = 'light';
+    tsCtrl.themeValueChanged('light');
+    await new Promise((r) => setTimeout(r, 0));
+    assert.equal(tsRoot.dataset.liveuxTheme, 'light');
+    assert.equal(capturedRenderOptions?.theme, 'light');
 
     // If turnstile.reset() throws (e.g. modal detached iframe), reset() must recover by re-mounting
     capturedRenderOptions = null;

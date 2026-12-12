@@ -180,6 +180,12 @@ final class DoctorAndHelpersTest extends TestCase
         self::assertTrue($extension->isCaptchaEnabled('login'));
         self::assertFalse($extension->isCaptchaEnabled('contact'));
         self::assertSame('altcha', $extension->getEffectiveProvider());
+
+        self::assertSame(['disabled', 'altcha', 'turnstile'], CaptchaProvider::values());
+        self::assertSame('provider.altcha.label', CaptchaProvider::ALTCHA->labelKey());
+        self::assertSame('provider.turnstile.short', CaptchaProvider::TURNSTILE->shortLabelKey());
+        self::assertSame('provider.disabled.label', CaptchaProvider::DISABLED->labelKey());
+        self::assertSame('provider.disabled.short', CaptchaProvider::DISABLED->shortLabelKey());
     }
 
     public function testAltchaChallengeExpiresDeterministicallyWithClock(): void
