@@ -231,6 +231,7 @@ final class CaptchaBundle extends AbstractBundle
                     '$routeFormMap' => $loginRoutes,
                     '$tokenField' => $tokenField,
                     '$honeypotField' => $honeypotField,
+                    '$httpUtils' => service('security.http_utils')->nullOnInvalid(),
                 ]);
         }
 
@@ -258,6 +259,7 @@ final class CaptchaBundle extends AbstractBundle
                     '$defaultSkin' => $defaultSkin,
                     '$hasRateLimiter' => $rateLimiterRef !== null,
                     '$allowedHostnames' => $turnstileAllowedHostnames,
+                    '$loginRoutes' => $loginRoutes,
                 ]);
         }
 

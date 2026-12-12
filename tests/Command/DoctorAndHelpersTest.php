@@ -153,6 +153,20 @@ final class DoctorAndHelpersTest extends TestCase
 
         $lockedAltcha = new AltchaService('doctor-secret', new ArrayAdapter(), 600, lockFactory: new LockFactory(new InMemoryStore()));
         self::assertTrue($lockedAltcha->hasReplayLock());
+
+        // Doctor must warn when login_routes references a form code missing from enabled_forms
+        $mismatchCommand = new DoctorCommand(
+            new StaticCaptchaSettingsProvider(new CaptchaSettings(
+                provider: CaptchaProvider::ALTCHA,
+                enabledForms: ['contact'],
+            )),
+            new AltchaService('doctor-secret', new ArrayAdapter(), 600),
+            loginRoutes: ['app_login' => 'user_login'],
+        );
+        $mismatchTester = new CommandTester($mismatchCommand);
+        $mismatchTester->execute(['--skip-self-test' => true]);
+        $mismatchDisplay = (string) preg_replace('/\s+/', ' ', $mismatchTester->getDisplay());
+        self::assertStringContainsString('app_login (user_login)', $mismatchDisplay);
     }
 
     public function testTwigExtensionExposesHelperFunctions(): void

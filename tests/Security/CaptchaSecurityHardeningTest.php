@@ -37,12 +37,17 @@ use Symfony\Component\OptionsResolver\Exception\InvalidOptionsException;
 use Symfony\Component\RateLimiter\RateLimiterFactory;
 use Symfony\Component\RateLimiter\Storage\InMemoryStorage;
 use Symfony\Component\RateLimiter\Storage\StorageInterface;
+use Symfony\Component\Routing\Matcher\UrlMatcher;
+use Symfony\Component\Routing\RequestContext;
+use Symfony\Component\Routing\Route;
+use Symfony\Component\Routing\RouteCollection;
 use Symfony\Component\Security\Core\Exception\CustomUserMessageAuthenticationException;
 use Symfony\Component\Security\Http\Authenticator\AuthenticatorInterface;
 use Symfony\Component\Security\Http\Authenticator\Passport\Badge\UserBadge;
 use Symfony\Component\Security\Http\Authenticator\Passport\SelfValidatingPassport;
 use Symfony\Component\Security\Http\Authenticator\RememberMeAuthenticator;
 use Symfony\Component\Security\Http\Event\CheckPassportEvent;
+use Symfony\Component\Security\Http\HttpUtils;
 
 final class CaptchaSecurityHardeningTest extends TestCase
 {
@@ -997,6 +1002,103 @@ final class CaptchaSecurityHardeningTest extends TestCase
         $stack->push($mutatedLocaleReq);
         $this->expectException(CustomUserMessageAuthenticationException::class);
         $pathSub->onCheckPassport(new CheckPassportEvent($auth, $passport));
+    }
+
+    public function testHyphenatedLoginRoutesAllowedHostnamesRegionLocaleAndHttpUtilsFallback(): void
+    {
+        $processor = new Processor();
+        $configuration = new Configuration();
+
+        // 1. Hyphenated login_routes keys (both route names and URL paths) must NOT be rewritten to underscores
+        $processed = $processor->processConfiguration($configuration, [[
+            'login_routes' => [
+                'admin-login' => 'admin_login',
+                '/auth/sign-in' => 'user_login',
+            ],
+            'turnstile' => [
+                'allowed_hostnames' => ['example.com', 'sub.example.com.'],
+            ],
+        ]]);
+        self::assertSame([
+            'admin-login' => 'admin_login',
+            '/auth/sign-in' => 'user_login',
+        ], $processed['login_routes']);
+
+        // 2. allowed_hostnames must reject URLs with scheme, port, or path to prevent accidental production lockouts
+        foreach (['https://example.com', 'example.com:8443', 'example.com/login'] as $badHost) {
+            try {
+                $processor->processConfiguration($configuration, [[
+                    'turnstile' => ['allowed_hostnames' => [$badHost]],
+                ]]);
+                self::fail('Expected InvalidConfigurationException for invalid allowed_hostnames entry: ' . $badHost);
+            } catch (InvalidConfigurationException) {
+                $this->addToAssertionCount(1);
+            }
+        }
+
+        // 3. TurnstileService normalizes trailing FQDN dots on allowed_hostnames and siteverify responses
+        $fqdnTurnstile = new TurnstileService(
+            httpClient: new MockHttpClient([
+                new MockResponse(json_encode(['success' => true, 'hostname' => 'app.example.'], \JSON_THROW_ON_ERROR)),
+            ]),
+            allowedHostnames: ['APP.EXAMPLE.'],
+        );
+        self::assertTrue($fqdnTurnstile->verify('secret', 'tok-fqdn'));
+
+        // 4. LoginCaptchaSubscriber supports region-qualified locale (tr_TR -> app_login.tr), %5c backslashes, and HttpUtils fallback
+        $verifier = new CaptchaVerifier(
+            new StaticCaptchaSettingsProvider(new CaptchaSettings(
+                provider: CaptchaProvider::ALTCHA,
+                enabledForms: ['login'],
+            )),
+            new AltchaService('strong-secret', new ArrayAdapter(), 600),
+            new TurnstileService(new MockHttpClient()),
+        );
+        $routes = new RouteCollection();
+        $routes->add('app-login', new Route('/auth/sign-in'));
+        $httpUtils = new HttpUtils(urlMatcher: new UrlMatcher($routes, new RequestContext()));
+
+        $stack = new RequestStack();
+        $subscriber = new LoginCaptchaSubscriber(
+            $verifier,
+            $stack,
+            ['app_login' => 'login', 'app-login' => 'login', '/auth/login_check' => 'login'],
+            httpUtils: $httpUtils,
+        );
+        $auth = $this->createStub(AuthenticatorInterface::class);
+        $passport = new SelfValidatingPassport(new UserBadge('user@example.com'));
+
+        // Region-qualified tr_TR matches app_login.tr
+        $regionReq = Request::create('/giris', 'POST', ['_captcha_token' => '']);
+        $regionReq->setLocale('tr_TR');
+        $regionReq->attributes->set('_route', 'app_login.tr');
+        $stack->push($regionReq);
+        try {
+            $subscriber->onCheckPassport(new CheckPassportEvent($auth, $passport));
+            self::fail('Expected exception for region-qualified localized route.');
+        } catch (CustomUserMessageAuthenticationException) {
+            $this->addToAssertionCount(1);
+        } finally {
+            $stack->pop();
+        }
+
+        // Encoded backslash %5c normalizes to /auth/login_check
+        $backslashReq = Request::create('/auth%5clogin_check', 'POST', ['_captcha_token' => '']);
+        $stack->push($backslashReq);
+        try {
+            $subscriber->onCheckPassport(new CheckPassportEvent($auth, $passport));
+            self::fail('Expected exception for backslash-encoded login path.');
+        } catch (CustomUserMessageAuthenticationException) {
+            $this->addToAssertionCount(1);
+        } finally {
+            $stack->pop();
+        }
+
+        // Request without pre-populated _route attribute still matches hyphenated route via HttpUtils
+        $unroutedReq = Request::create('/auth/sign-in', 'POST', ['_captcha_token' => '']);
+        $stack->push($unroutedReq);
+        $this->expectException(CustomUserMessageAuthenticationException::class);
+        $subscriber->onCheckPassport(new CheckPassportEvent($auth, $passport));
     }
 
     /**

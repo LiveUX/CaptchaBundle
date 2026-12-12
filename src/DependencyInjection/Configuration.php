@@ -80,8 +80,9 @@ final class Configuration implements ConfigurationInterface
 
         $children->arrayNode('login_routes')
             ->useAttributeAsKey('route')
+            ->normalizeKeys(false)
             ->defaultValue([])
-            ->info('Map of form_login route names to CAPTCHA form codes (e.g. app_login: login).')
+            ->info('Map of form_login route names or check_path URLs to CAPTCHA form codes (e.g. app_login: login).')
             ->scalarPrototype()
                 ->validate()
                     ->ifTrue(static fn (mixed $v): bool => !is_string($v) || preg_match('/^[a-zA-Z0-9_.:-]{1,64}\z/', trim($v)) !== 1)
@@ -116,7 +117,12 @@ final class Configuration implements ConfigurationInterface
         $turnstileChildren->arrayNode('allowed_hostnames')
             ->defaultValue([])
             ->info('Optional list of hostnames accepted from Cloudflare Turnstile siteverify responses.')
-            ->scalarPrototype();
+            ->scalarPrototype()
+                ->validate()
+                    ->ifTrue(static fn (mixed $v): bool => !is_string($v) || trim($v) === '' || preg_match('#[/:?\s]#', trim($v)) === 1)
+                    ->thenInvalid('turnstile.allowed_hostnames entries must be bare hostnames without scheme, port, or path (e.g. "example.com").')
+                ->end()
+            ->end();
         $turnstileChildren->booleanNode('enforce_action')
             ->defaultFalse()
             ->info('When true, rejects Turnstile responses that omit an action matching the form code (disable when using Cloudflare dummy test keys).');

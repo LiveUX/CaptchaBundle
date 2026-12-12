@@ -25,7 +25,8 @@ use Symfony\Component\Routing\Generator\UrlGeneratorInterface;
 final class DoctorCommand extends Command
 {
     /**
-     * @param list<string> $allowedHostnames
+     * @param list<string>          $allowedHostnames
+     * @param array<string, string> $loginRoutes
      */
     public function __construct(
         private readonly CaptchaSettingsProviderInterface $settingsProvider,
@@ -37,6 +38,7 @@ final class DoctorCommand extends Command
         private readonly bool $hasRateLimiter = false,
         private readonly array $allowedHostnames = [],
         private readonly ?TurnstileService $turnstileService = null,
+        private readonly array $loginRoutes = [],
     ) {
         parent::__construct();
     }
@@ -84,6 +86,7 @@ final class DoctorCommand extends Command
             ['Turnstile Hostnames' => $this->allowedHostnames !== [] ? implode(', ', $this->allowedHostnames) : 'unrestricted'],
             ['Widget Default Mode / Skin' => sprintf('%s / %s', $this->defaultMode, $this->defaultSkin)],
             ['Protected Forms' => $settings->enabledForms !== [] ? implode(', ', $settings->enabledForms) : '(none)'],
+            ['Login Routes' => $this->loginRoutes !== [] ? implode(', ', array_map(static fn (string $r, string $f): string => sprintf('%s -> %s', $r, $f), array_keys($this->loginRoutes), array_values($this->loginRoutes))) : '(none)'],
         );
 
         $hasError = false;
@@ -94,6 +97,18 @@ final class DoctorCommand extends Command
 
         if ($effective !== CaptchaProvider::DISABLED && $settings->enabledForms === []) {
             $io->warning('CAPTCHA provider is active, but enabled_forms is empty. No forms are currently protected.');
+        }
+
+        if ($effective !== CaptchaProvider::DISABLED && $this->loginRoutes !== []) {
+            $inactiveLoginForms = [];
+            foreach ($this->loginRoutes as $route => $formCode) {
+                if (!$settings->isFormEnabled($formCode)) {
+                    $inactiveLoginForms[] = sprintf('%s (%s)', $route, $formCode);
+                }
+            }
+            if ($inactiveLoginForms !== []) {
+                $io->warning('The following login_routes map to form codes missing from enabled_forms and will not enforce CAPTCHA: ' . implode(', ', $inactiveLoginForms));
+            }
         }
 
         if ($effective === CaptchaProvider::ALTCHA && !$this->altchaService->hasValidSecret()) {

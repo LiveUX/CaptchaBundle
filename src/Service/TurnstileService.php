@@ -32,7 +32,7 @@ final readonly class TurnstileService
     ) {
         $normalized = [];
         foreach ($allowedHostnames as $host) {
-            $clean = strtolower(trim($host));
+            $clean = rtrim(strtolower(trim($host)), '.');
             if ($clean !== '') {
                 $normalized[] = $clean;
             }
@@ -129,7 +129,7 @@ final readonly class TurnstileService
             }
 
             if ($this->allowedHostnames !== []) {
-                $hostname = is_string($data['hostname'] ?? null) ? strtolower(trim($data['hostname'])) : '';
+                $hostname = is_string($data['hostname'] ?? null) ? rtrim(strtolower(trim($data['hostname'])), '.') : '';
                 if ($hostname === '' || !in_array($hostname, $this->allowedHostnames, true)) {
                     $this->logger?->warning('Cloudflare Turnstile hostname mismatch.', [
                         'hostname' => $hostname,

@@ -11,6 +11,7 @@ use Symfony\Component\HttpFoundation\RequestStack;
 use Symfony\Component\Security\Core\Exception\CustomUserMessageAuthenticationException;
 use Symfony\Component\Security\Http\Authenticator\RememberMeAuthenticator;
 use Symfony\Component\Security\Http\Event\CheckPassportEvent;
+use Symfony\Component\Security\Http\HttpUtils;
 
 /**
  * Verifies Hybrid CAPTCHA and Honeypot fields before password checking on configured form_login routes.
@@ -31,6 +32,7 @@ final readonly class LoginCaptchaSubscriber implements EventSubscriberInterface
         array $routeFormMap = [],
         private string $tokenField = '_captcha_token',
         private string $honeypotField = '_hp_website',
+        private ?HttpUtils $httpUtils = null,
     ) {
         $normalized = [];
         foreach ($routeFormMap as $routeOrPath => $formCode) {
@@ -92,13 +94,21 @@ final readonly class LoginCaptchaSubscriber implements EventSubscriberInterface
                 return $this->routeFormMap[$route];
             }
 
-            // Support Symfony localized routes (e.g. "app_login.tr" when login_routes maps "app_login").
+            // Support Symfony localized routes (e.g. "app_login.tr" even when request locale is region-qualified like "tr_TR").
             $routeLocale = $request->attributes->get('_locale');
-            $candidates = array_unique(array_filter([
+            $rawLocales = array_filter([
                 $request->getLocale(),
                 is_string($routeLocale) ? $routeLocale : '',
-            ]));
-            foreach ($candidates as $locale) {
+            ]);
+            $candidates = [];
+            foreach ($rawLocales as $loc) {
+                $candidates[] = $loc;
+                $langPrefix = strstr(str_replace('-', '_', $loc), '_', true);
+                if ($langPrefix !== false && $langPrefix !== '') {
+                    $candidates[] = $langPrefix;
+                }
+            }
+            foreach (array_unique($candidates) as $locale) {
                 $localeSuffix = '.' . $locale;
                 if (str_ends_with($route, $localeSuffix)) {
                     $baseRoute = substr($route, 0, -strlen($localeSuffix));
@@ -114,12 +124,25 @@ final readonly class LoginCaptchaSubscriber implements EventSubscriberInterface
             return $this->routeFormMap[$canonicalRoute];
         }
 
-        return $this->routeFormMap[self::normalizePath($request->getPathInfo())] ?? null;
+        $matchedByPath = $this->routeFormMap[self::normalizePath($request->getPathInfo())] ?? null;
+        if ($matchedByPath !== null) {
+            return $matchedByPath;
+        }
+
+        if ($this->httpUtils !== null) {
+            foreach ($this->routeFormMap as $configuredRouteOrPath => $formCode) {
+                if (!str_starts_with($configuredRouteOrPath, '/') && $this->httpUtils->checkRequestPath($request, $configuredRouteOrPath)) {
+                    return $formCode;
+                }
+            }
+        }
+
+        return null;
     }
 
     private static function normalizePath(string $path): string
     {
-        $decoded = rawurldecode($path);
+        $decoded = str_replace('\\', '/', rawurldecode($path));
         $collapsed = preg_replace('#/+#', '/', $decoded) ?? $decoded;
 
         $segments = [];

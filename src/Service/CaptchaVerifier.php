@@ -127,6 +127,9 @@ final readonly class CaptchaVerifier
 
         // Stream at most MAX_JSON_BYTES + 1 bytes so chunked requests without Content-Length cannot exhaust memory.
         $stream = $request->getContent(true);
+        if (!is_resource($stream)) {
+            return [];
+        }
         $content = stream_get_contents($stream, self::MAX_JSON_BYTES + 1);
         if (!is_string($content) || $content === '' || strlen($content) > self::MAX_JSON_BYTES) {
             return [];
