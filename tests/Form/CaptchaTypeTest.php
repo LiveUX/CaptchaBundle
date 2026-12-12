@@ -186,6 +186,27 @@ final class CaptchaTypeTest extends TestCase
         self::assertStringContainsString('data-liveux--captcha-server-error-value', (string) file_get_contents($root . '/templates/components/captcha_widget.html.twig'));
         self::assertStringContainsString('data-liveux--captcha-reset-nonce-value', (string) file_get_contents($root . '/templates/components/captcha_widget.html.twig'));
         self::assertStringContainsString('name="{{ this.tokenInputName }}"', (string) file_get_contents($root . '/templates/components/captcha_widget.html.twig'));
+
+        // Nested sub-forms sharing root and leaf field names must not collide on captcha_token_used
+        $requestStack->pop();
+        $nestedPayload = $this->solveChallenge($altcha->createChallenge(5000, 'contact'));
+        self::assertNotNull($nestedPayload);
+        $requestStack->push(Request::create('/checkout', 'POST'));
+
+        $billingGroup = $factory->createNamedBuilder('billing', FormType::class)
+            ->add('captcha', CaptchaType::class, ['form_code' => 'contact']);
+        $shippingGroup = $factory->createNamedBuilder('shipping', FormType::class)
+            ->add('captcha', CaptchaType::class, ['form_code' => 'contact']);
+
+        $checkoutForm = $factory->createNamedBuilder('checkout', FormType::class)
+            ->add($billingGroup)
+            ->add($shippingGroup)
+            ->getForm();
+
+        $checkoutForm->get('billing')->submit(['captcha' => $nestedPayload]);
+        $checkoutView = $checkoutForm->createView();
+        self::assertTrue($checkoutView['billing']['captcha']->vars['captcha_token_used']);
+        self::assertFalse($checkoutView['shipping']['captcha']->vars['captcha_token_used']);
     }
 
     /**

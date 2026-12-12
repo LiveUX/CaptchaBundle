@@ -26,8 +26,6 @@ final class CaptchaDataCollector extends DataCollector
 
     public function collect(Request $request, Response $response, ?\Throwable $exception = null): void
     {
-        $settings = $this->settingsProvider->getSettings();
-        $effective = $settings->effectiveProvider();
         $verifications = $this->recorder->getVerifications();
 
         $passedCount = 0;
@@ -42,21 +40,36 @@ final class CaptchaDataCollector extends DataCollector
             $totalDurationMs += $entry['durationMs'];
         }
 
-        $this->data = [
-            'configured_provider' => $settings->provider->value,
-            'effective_provider' => $effective->value,
-            'lockout_fallback' => $settings->provider === CaptchaProvider::TURNSTILE && !$settings->hasTurnstileKeys(),
-            'honeypot_enabled' => $settings->honeypotEnabled,
-            'altcha_difficulty' => $settings->altchaDifficulty,
-            'inline_challenge' => $this->inlineChallenge,
-            'default_mode' => $this->defaultMode,
-            'default_skin' => $this->defaultSkin,
-            'enabled_forms' => $settings->enabledForms,
-            'verifications' => $verifications,
-            'passed_count' => $passedCount,
-            'failed_count' => $failedCount,
-            'total_duration_ms' => round($totalDurationMs, 3),
-        ];
+        try {
+            $settings = $this->settingsProvider->getSettings();
+            $effective = $settings->effectiveProvider();
+
+            $this->data = [
+                'configured_provider' => $settings->provider->value,
+                'effective_provider' => $effective->value,
+                'lockout_fallback' => $settings->provider === CaptchaProvider::TURNSTILE && !$settings->hasTurnstileKeys(),
+                'honeypot_enabled' => $settings->honeypotEnabled,
+                'altcha_difficulty' => $settings->altchaDifficulty,
+                'inline_challenge' => $this->inlineChallenge,
+                'default_mode' => $this->defaultMode,
+                'default_skin' => $this->defaultSkin,
+                'enabled_forms' => $settings->enabledForms,
+                'settings_error' => null,
+                'verifications' => $verifications,
+                'passed_count' => $passedCount,
+                'failed_count' => $failedCount,
+                'total_duration_ms' => round($totalDurationMs, 3),
+            ];
+        } catch (\Throwable $e) {
+            // Never let a broken or unmigrated DB settings provider crash Symfony Profiler or exception pages.
+            $this->data = array_replace($this->emptyData(), [
+                'settings_error' => $e->getMessage(),
+                'verifications' => $verifications,
+                'passed_count' => $passedCount,
+                'failed_count' => $failedCount,
+                'total_duration_ms' => round($totalDurationMs, 3),
+            ]);
+        }
     }
 
     public function getName(): string
@@ -83,6 +96,13 @@ final class CaptchaDataCollector extends DataCollector
     public function isLockoutFallback(): bool
     {
         return (bool) ($this->data['lockout_fallback'] ?? false);
+    }
+
+    public function getSettingsError(): ?string
+    {
+        $err = $this->data['settings_error'] ?? null;
+
+        return is_string($err) && $err !== '' ? $err : null;
     }
 
     public function isHoneypotEnabled(): bool
@@ -172,11 +192,12 @@ final class CaptchaDataCollector extends DataCollector
         $total = $this->getVerificationCount();
         $effective = $this->getEffectiveProvider();
         $fallback = $this->isLockoutFallback();
+        $settingsError = $this->getSettingsError();
 
         $status = 'normal';
         if ($failed > 0) {
             $status = 'error';
-        } elseif ($fallback) {
+        } elseif ($fallback || $settingsError !== null) {
             $status = 'warning';
         } elseif ($passed > 0) {
             $status = 'success';
@@ -185,6 +206,8 @@ final class CaptchaDataCollector extends DataCollector
         $badge = strtoupper($effective);
         if ($failed > 0) {
             $badge = sprintf('%d failed', $failed);
+        } elseif ($settingsError !== null) {
+            $badge = 'settings error';
         } elseif ($total > 0) {
             $badge = sprintf('%d ok', $passed);
         }
@@ -225,6 +248,7 @@ final class CaptchaDataCollector extends DataCollector
             'default_mode' => $this->defaultMode,
             'default_skin' => $this->defaultSkin,
             'enabled_forms' => [],
+            'settings_error' => null,
             'verifications' => [],
             'passed_count' => 0,
             'failed_count' => 0,

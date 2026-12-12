@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace LiveUX\CaptchaBundle\Tests\DataCollector;
 
+use LiveUX\CaptchaBundle\Contract\CaptchaSettingsProviderInterface;
 use LiveUX\CaptchaBundle\DataCollector\CaptchaDataCollector;
 use LiveUX\CaptchaBundle\DataCollector\LiveUXHubDataCollector;
 use LiveUX\CaptchaBundle\Enum\CaptchaProvider;
@@ -110,5 +111,46 @@ final class CaptchaDataCollectorTest extends TestCase
         $normalized = $hub->summarize($fakeCollector, 'Fallback');
         self::assertSame('green', $normalized['metrics'][0]['status'] ?? null);
         self::assertArrayNotHasKey('status', $normalized['metrics'][1]);
+    }
+
+    public function testCollectorAndHubDegradeGracefullyWhenSettingsProviderOrSubCollectorThrows(): void
+    {
+        $recorder = new CaptchaProfilerRecorder();
+        $recorder->recordVerification('login', 'altcha', true, 'verified', 1.25);
+
+        $brokenProvider = new class implements CaptchaSettingsProviderInterface {
+            public function getSettings(): CaptchaSettings
+            {
+                throw new \RuntimeException('SQLSTATE[42S02]: Base table not found');
+            }
+
+            public function clearCache(): void
+            {
+            }
+        };
+
+        $collector = new CaptchaDataCollector($brokenProvider, $recorder);
+        $collector->collect(new Request(), new Response());
+
+        self::assertSame('SQLSTATE[42S02]: Base table not found', $collector->getSettingsError());
+        self::assertSame(1, $collector->getPassedCount());
+        self::assertSame('warning', $collector->getLiveuxProfilerSummary()['status']);
+        self::assertSame('settings error', $collector->getLiveuxProfilerSummary()['badge']);
+
+        $hub = new LiveUXHubDataCollector();
+        $throwingSubCollector = new class {
+            /**
+             * @return array<string, mixed>
+             */
+            public function getLiveuxProfilerSummary(): array
+            {
+                throw new \RuntimeException('Corrupted collector state');
+            }
+        };
+
+        $hubSummary = $hub->summarize($throwingSubCollector, 'BrokenBundle');
+        self::assertSame('BrokenBundle', $hubSummary['label']);
+        self::assertSame('warning', $hubSummary['status']);
+        self::assertSame('error', $hubSummary['badge']);
     }
 }

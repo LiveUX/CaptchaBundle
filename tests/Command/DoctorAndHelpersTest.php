@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace LiveUX\CaptchaBundle\Tests\Command;
 
 use LiveUX\CaptchaBundle\Command\DoctorCommand;
+use LiveUX\CaptchaBundle\Contract\CaptchaSettingsProviderInterface;
 use LiveUX\CaptchaBundle\Enum\CaptchaProvider;
 use LiveUX\CaptchaBundle\Model\CaptchaSettings;
 use LiveUX\CaptchaBundle\Provider\StaticCaptchaSettingsProvider;
@@ -185,5 +186,32 @@ final class DoctorAndHelpersTest extends TestCase
 
         $clock->sleep(65);
         self::assertFalse($altcha->verify($payload), 'Expired ALTCHA payload must be rejected.');
+    }
+
+    public function testDoctorCommandFailsGracefullyWhenSettingsProviderThrows(): void
+    {
+        $brokenProvider = new class implements CaptchaSettingsProviderInterface {
+            public function getSettings(): CaptchaSettings
+            {
+                throw new \RuntimeException('Database connection refused');
+            }
+
+            public function clearCache(): void
+            {
+            }
+        };
+
+        $command = new DoctorCommand(
+            $brokenProvider,
+            new AltchaService('doctor-secret', new ArrayAdapter(), 600),
+        );
+
+        $tester = new CommandTester($command);
+        $exitCode = $tester->execute(['--skip-self-test' => true]);
+
+        self::assertSame(Command::FAILURE, $exitCode);
+        $normalized = (string) preg_replace('/\s+/', ' ', $tester->getDisplay());
+        self::assertStringContainsString('Failed to load CAPTCHA settings', $normalized);
+        self::assertStringContainsString('Database connection refused', $normalized);
     }
 }

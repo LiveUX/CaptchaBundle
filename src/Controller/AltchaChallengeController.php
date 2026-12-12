@@ -9,6 +9,7 @@ use LiveUX\CaptchaBundle\Enum\CaptchaProvider;
 use LiveUX\CaptchaBundle\Service\AltchaService;
 use LiveUX\CaptchaBundle\Service\CaptchaVerifier;
 use Psr\Clock\ClockInterface;
+use Psr\Log\LoggerInterface;
 use Symfony\Component\HttpFoundation\JsonResponse;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\Response;
@@ -30,6 +31,7 @@ final readonly class AltchaChallengeController
         private ?RateLimiterFactory $rateLimiter = null,
         private ?TranslatorInterface $translator = null,
         private ?ClockInterface $clock = null,
+        private ?LoggerInterface $logger = null,
     ) {
     }
 
@@ -59,7 +61,20 @@ final readonly class AltchaChallengeController
             }
         }
 
-        $settings = $this->settingsProvider->getSettings();
+        try {
+            $settings = $this->settingsProvider->getSettings();
+        } catch (\Throwable $e) {
+            $this->logger?->error('Failed to load CAPTCHA settings for ALTCHA challenge endpoint.', [
+                'error' => $e->getMessage(),
+            ]);
+
+            return new JsonResponse(
+                ['error' => 'CAPTCHA service is temporarily unavailable.'],
+                Response::HTTP_SERVICE_UNAVAILABLE,
+                self::SECURITY_HEADERS,
+            );
+        }
+
         if ($settings->effectiveProvider() !== CaptchaProvider::ALTCHA || $settings->enabledForms === []) {
             return new JsonResponse(
                 ['error' => 'ALTCHA provider is not active.'],

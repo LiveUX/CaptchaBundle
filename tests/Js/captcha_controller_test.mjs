@@ -35,8 +35,10 @@ test('Pure-JS SHA-256 fallback matches node:crypto bit-for-bit across boundary l
         'a'.repeat(56),
         'a'.repeat(63),
         'a'.repeat(64),
+        'a'.repeat(119),
         'a'.repeat(120),
-        '0123456789abcdef01234567?expires=1796910000&s=1' + '13610',
+        'a'.repeat(200),
+        '0123456789abcdef01234567?expires=1796910000&s=1&' + '13610',
         'deadbeefcafebabe00112233?expires=1796910000' + '0',
         'deadbeefcafebabe00112233?expires=1796910000&s=1' + '200000',
     ];
@@ -186,6 +188,7 @@ test('Stimulus controller executes solveAltcha, #setToken, reset, and disconnect
         String,
         Boolean,
         Array,
+        Int32Array,
         Uint8Array,
         Promise,
         Error,
@@ -467,5 +470,11 @@ test('Stimulus controller executes solveAltcha, #setToken, reset, and disconnect
     await new Promise((r) => setTimeout(r, 0));
     assert.equal(tsCtrl._widgetId, null, '_widgetId must stay null when turnstile.render returns undefined');
     assert.equal(renderedErrorNode?.textContent, 'Turnstile failed to load.');
+
+    // turbo:before-cache must clear stale Turnstile error DOM even when _widgetId is null
+    const beforeCacheHandler = documentListeners.get('turbo:before-cache');
+    assert.equal(typeof beforeCacheHandler, 'function');
+    beforeCacheHandler();
+    assert.equal(renderedErrorNode, null, 'turbo:before-cache must wipe stale Turnstile error nodes');
     tsCtrl.disconnect();
 });

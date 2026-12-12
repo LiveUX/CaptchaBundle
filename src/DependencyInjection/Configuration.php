@@ -63,6 +63,10 @@ final class Configuration implements ConfigurationInterface
             ->validate()
                 ->ifTrue(static fn (mixed $v): bool => !is_string($v) || preg_match('/^[a-zA-Z0-9_-]{1,64}\z/', $v) !== 1)
                 ->thenInvalid('honeypot_field must contain 1 to 64 alphanumeric, underscore, or hyphen characters.')
+            ->end()
+            ->validate()
+                ->ifTrue(static fn (mixed $v): bool => is_string($v) && strtolower(trim($v)) === 'cf-turnstile-response')
+                ->thenInvalid('honeypot_field cannot be "cf-turnstile-response" because Cloudflare Turnstile uses that field name for solved tokens.')
             ->end();
 
         $children->arrayNode('enabled_forms')

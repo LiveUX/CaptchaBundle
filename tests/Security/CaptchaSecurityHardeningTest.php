@@ -784,6 +784,43 @@ final class CaptchaSecurityHardeningTest extends TestCase
         self::assertMatchesRegularExpression('/^[A-Za-z0-9_.-]{1,64}\z/', $cacheKey);
     }
 
+    public function testConfigurationRejectsTurnstileFieldAsHoneypotAndEndpointHandlesProviderError(): void
+    {
+        $processor = new Processor();
+        $configuration = new Configuration();
+
+        foreach (['cf-turnstile-response', 'CF-TURNSTILE-RESPONSE'] as $reservedField) {
+            try {
+                $processor->processConfiguration($configuration, [[
+                    'honeypot_field' => $reservedField,
+                ]]);
+                self::fail('Expected InvalidConfigurationException when honeypot_field collides with cf-turnstile-response.');
+            } catch (InvalidConfigurationException) {
+                $this->addToAssertionCount(1);
+            }
+        }
+
+        $brokenProvider = new class implements CaptchaSettingsProviderInterface {
+            public function getSettings(): CaptchaSettings
+            {
+                throw new \RuntimeException('Doctrine connection lost');
+            }
+
+            public function clearCache(): void
+            {
+            }
+        };
+
+        $controller = new AltchaChallengeController(
+            new AltchaService('strong-secret', new ArrayAdapter(), 600),
+            $brokenProvider,
+        );
+        $response = $controller(Request::create('/_captcha/altcha-challenge?form=login', 'GET'));
+        self::assertSame(503, $response->getStatusCode());
+        self::assertSame('nosniff', $response->headers->get('X-Content-Type-Options'));
+        self::assertStringContainsString('no-store', (string) $response->headers->get('Cache-Control'));
+    }
+
     /**
      * @param array{algorithm: string, challenge: string, maxnumber: int, salt: string, signature: string} $challenge
      */

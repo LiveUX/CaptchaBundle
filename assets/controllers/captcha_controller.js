@@ -106,25 +106,41 @@ function bufferMatchesBytes(buffer, targetBytes) {
     return true;
 }
 
+const SHA256_W = new Int32Array(64);
+const SHA256_MSG_BUF = new Int32Array(32);
+const SHA256_HEX_LUT = Array.from({ length: 256 }, (_, i) => (i < 16 ? '0' : '') + i.toString(16));
+
+function rotr32(value, amount) {
+    return (value >>> amount) | (value << (32 - amount));
+}
+
+function wordToHex(word) {
+    return (
+        SHA256_HEX_LUT[(word >>> 24) & 255]
+        + SHA256_HEX_LUT[(word >>> 16) & 255]
+        + SHA256_HEX_LUT[(word >>> 8) & 255]
+        + SHA256_HEX_LUT[word & 255]
+    );
+}
+
 // Fast pure-JS SHA-256 fallback for non-secure HTTP contexts (e.g. local LAN testing)
 export function sha256FallbackHex(ascii) {
-    const rightRotate = (value, amount) => (value >>> amount) | (value << (32 - amount));
     const maxWord = 4294967296;
-    const words = [];
     const asciiBitLength = ascii.length * 8;
 
     ascii += '\x80';
     while ((ascii.length % 64) - 56) {
         ascii += '\x00';
     }
+    const wordLen = (ascii.length >> 2) + 2;
+    const words = wordLen <= 32 ? SHA256_MSG_BUF.fill(0, 0, wordLen) : new Int32Array(wordLen);
     for (let i = 0; i < ascii.length; i++) {
-        const j = ascii.charCodeAt(i);
-        words[i >> 2] |= j << ((3 - (i & 3)) << 3);
+        words[i >> 2] |= ascii.charCodeAt(i) << ((3 - (i & 3)) << 3);
     }
-    words[words.length] = (asciiBitLength / maxWord) | 0;
-    words[words.length] = asciiBitLength | 0;
+    words[wordLen - 2] = (asciiBitLength / maxWord) | 0;
+    words[wordLen - 1] = asciiBitLength | 0;
 
-    const w = new Int32Array(64);
+    const w = SHA256_W;
     let h0 = SHA256_INIT_HASH[0];
     let h1 = SHA256_INIT_HASH[1];
     let h2 = SHA256_INIT_HASH[2];
@@ -134,7 +150,7 @@ export function sha256FallbackHex(ascii) {
     let h6 = SHA256_INIT_HASH[6];
     let h7 = SHA256_INIT_HASH[7];
 
-    for (let j = 0; j < words.length;) {
+    for (let j = 0; j < wordLen;) {
         let a = h0;
         let b = h1;
         let c = h2;
@@ -151,16 +167,16 @@ export function sha256FallbackHex(ascii) {
             } else {
                 const w15 = w[i - 15];
                 const w2 = w[i - 2];
-                const s0 = rightRotate(w15, 7) ^ rightRotate(w15, 18) ^ (w15 >>> 3);
-                const s1 = rightRotate(w2, 17) ^ rightRotate(w2, 19) ^ (w2 >>> 10);
+                const s0 = rotr32(w15, 7) ^ rotr32(w15, 18) ^ (w15 >>> 3);
+                const s1 = rotr32(w2, 17) ^ rotr32(w2, 19) ^ (w2 >>> 10);
                 wi = (w[i - 16] + s0 + w[i - 7] + s1) | 0;
             }
             w[i] = wi;
 
-            const S1 = rightRotate(e, 6) ^ rightRotate(e, 11) ^ rightRotate(e, 25);
+            const S1 = rotr32(e, 6) ^ rotr32(e, 11) ^ rotr32(e, 25);
             const ch = (e & f) ^ (~e & g);
             const temp1 = (h + S1 + ch + SHA256_K[i] + wi) | 0;
-            const S0 = rightRotate(a, 2) ^ rightRotate(a, 13) ^ rightRotate(a, 22);
+            const S0 = rotr32(a, 2) ^ rotr32(a, 13) ^ rotr32(a, 22);
             const maj = (a & b) ^ (a & c) ^ (b & c);
             const temp2 = (S0 + maj) | 0;
 
@@ -184,15 +200,16 @@ export function sha256FallbackHex(ascii) {
         h7 = (h7 + h) | 0;
     }
 
-    const finalHash = [h0, h1, h2, h3, h4, h5, h6, h7];
-    let result = '';
-    for (let i = 0; i < 8; i++) {
-        for (let j = 3; j + 1; j--) {
-            const b = (finalHash[i] >> (j * 8)) & 255;
-            result += (b < 16 ? '0' : '') + b.toString(16);
-        }
-    }
-    return result;
+    return (
+        wordToHex(h0)
+        + wordToHex(h1)
+        + wordToHex(h2)
+        + wordToHex(h3)
+        + wordToHex(h4)
+        + wordToHex(h5)
+        + wordToHex(h6)
+        + wordToHex(h7)
+    );
 }
 
 function writeUintAscii(buf, offset, n) {
@@ -590,13 +607,18 @@ export default class extends Controller {
             'liveux-captcha--error'
         );
 
-        if (this.providerValue === 'turnstile' && this._widgetId !== null && window.turnstile) {
-            try {
-                window.turnstile.remove(this._widgetId);
-            } catch {
-                // ignore cleanup errors
+        if (this.providerValue === 'turnstile') {
+            if (this._widgetId !== null && window.turnstile) {
+                try {
+                    window.turnstile.remove(this._widgetId);
+                } catch {
+                    // ignore cleanup errors
+                }
+                this._widgetId = null;
             }
-            this._widgetId = null;
+            if (this.hasTurnstileBoxTarget) {
+                this.turnstileBoxTarget.replaceChildren();
+            }
         }
 
         if (this.providerValue === 'altcha') {

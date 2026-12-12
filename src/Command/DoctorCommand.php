@@ -51,7 +51,13 @@ final class DoctorCommand extends Command
         $io = new SymfonyStyle($input, $output);
         $io->title(sprintf('LiveUX CaptchaBundle Doctor (v%s)', CaptchaBundle::VERSION));
 
-        $settings = $this->settingsProvider->getSettings();
+        try {
+            $settings = $this->settingsProvider->getSettings();
+        } catch (\Throwable $e) {
+            $io->error(sprintf('Failed to load CAPTCHA settings from %s: %s', $this->settingsProvider::class, $e->getMessage()));
+
+            return Command::FAILURE;
+        }
         $effective = $settings->effectiveProvider();
         $lockoutFallback = $settings->provider === CaptchaProvider::TURNSTILE && !$settings->hasTurnstileKeys();
 
