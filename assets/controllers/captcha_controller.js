@@ -349,6 +349,7 @@ export default class extends Controller {
         this._activeWorker = null;
         this._abortController = null;
         this._expiryTimer = null;
+        this._tokenExpiresAt = null;
         this._lastInlineChallenge = this.hasChallengeValue ? this.challengeValue : '';
         this._inlineChallengeUsed = false;
         this._inlineChallengeSubmitted = false;
@@ -364,6 +365,18 @@ export default class extends Controller {
         this._onPageShow = (event) => {
             // Reset single-use tokens when restored from browser back-forward cache (bfcache).
             if (event?.persisted) {
+                this.reset();
+            }
+        };
+        this._onVisibilityChange = () => {
+            // Timers pause while a tab or laptop sleeps; reset immediately if a solved ALTCHA token expired meanwhile.
+            if (
+                document.visibilityState === 'visible'
+                && this._tokenExpiresAt !== null
+                && Math.floor(Date.now() / 1000) >= this._tokenExpiresAt - 5
+                && this.hasTokenInputTarget
+                && this.tokenInputTarget.value !== ''
+            ) {
                 this.reset();
             }
         };
@@ -437,6 +450,7 @@ export default class extends Controller {
         window.addEventListener('liveux:captcha:reset', this._onReset);
         window.addEventListener('captcha:reset', this._onReset);
         window.addEventListener('pageshow', this._onPageShow);
+        document.addEventListener('visibilitychange', this._onVisibilityChange);
         document.addEventListener('turbo:before-cache', this._onTurboBeforeCache);
 
         if (this._form) {
@@ -464,6 +478,7 @@ export default class extends Controller {
         window.removeEventListener('liveux:captcha:reset', this._onReset);
         window.removeEventListener('captcha:reset', this._onReset);
         window.removeEventListener('pageshow', this._onPageShow);
+        document.removeEventListener('visibilitychange', this._onVisibilityChange);
         document.removeEventListener('turbo:before-cache', this._onTurboBeforeCache);
         if (this._form) {
             this._form.removeEventListener('focusin', this._onFormFocus);
@@ -543,6 +558,7 @@ export default class extends Controller {
     }
 
     #abortInFlight() {
+        this._tokenExpiresAt = null;
         if (this._expiryTimer !== null) {
             clearTimeout(this._expiryTimer);
             this._expiryTimer = null;
@@ -574,6 +590,7 @@ export default class extends Controller {
         if (remainingMs <= 0) {
             return;
         }
+        this._tokenExpiresAt = expiresAt;
         const delayMs = remainingMs > 5000 ? remainingMs - 5000 : remainingMs;
         // Cap timeout to max signed 32-bit int to prevent immediate-fire overflow in browsers.
         const safeDelay = Math.min(delayMs, 2147483647);
@@ -611,17 +628,21 @@ export default class extends Controller {
                     return false;
                 }
 
-                const max = Math.min(200000, Math.max(100, Number(data?.maxnumber) || 20000));
+                const parsedMax = Math.floor(Number(data?.maxnumber));
+                const max = Number.isFinite(parsedMax) && parsedMax > 0
+                    ? Math.min(200000, Math.max(100, parsedMax))
+                    : 20000;
                 const salt = typeof data?.salt === 'string' ? data.salt : '';
-                const targetChallenge = typeof data?.challenge === 'string' ? data.challenge : '';
+                const rawChallenge = typeof data?.challenge === 'string' ? data.challenge : '';
                 const signature = typeof data?.signature === 'string' ? data.signature : '';
                 if (
                     salt === ''
-                    || !/^[0-9a-f]{64}$/i.test(targetChallenge)
+                    || !/^[0-9a-f]{64}$/i.test(rawChallenge)
                     || !/^[0-9a-f]{64}$/i.test(signature)
                 ) {
                     throw new Error('Invalid challenge payload.');
                 }
+                const targetChallenge = rawChallenge.toLowerCase();
                 const foundNumber = await this.#solvePow(salt, targetChallenge, max, controller.signal);
 
                 if (this._disconnected || controller.signal.aborted) {

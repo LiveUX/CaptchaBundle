@@ -162,6 +162,7 @@ test('Stimulus controller executes solveAltcha, #setToken, reset, and disconnect
         .replace(/export\s+default\s+class\s+extends\s+Controller/, 'class CaptchaController extends Controller');
 
     const windowListeners = new Map();
+    const documentListeners = new Map();
     const sandbox = {
         Controller: class {
             constructor(el) {
@@ -196,8 +197,9 @@ test('Stimulus controller executes solveAltcha, #setToken, reset, and disconnect
             removeEventListener: (type) => windowListeners.delete(type),
         },
         document: {
-            addEventListener: () => {},
-            removeEventListener: () => {},
+            addEventListener: (type, fn) => documentListeners.set(type, fn),
+            removeEventListener: (type) => documentListeners.delete(type),
+            visibilityState: 'visible',
             activeElement: null,
             documentElement: { classList: createClassList(), dataset: {} },
         },
@@ -334,6 +336,16 @@ test('Stimulus controller executes solveAltcha, #setToken, reset, and disconnect
     assert.equal(rootEl.classList.contains('liveux-captcha--verified'), true);
     ctrl.modeValue = prevMode;
 
+    // Simulated laptop sleep: returning to tab after ALTCHA token expired must reset the stale verified widget
+    assert.ok(ctrl._tokenExpiresAt !== null);
+    ctrl._tokenExpiresAt = Math.floor(Date.now() / 1000) - 10;
+    const visHandler = documentListeners.get('visibilitychange');
+    assert.equal(typeof visHandler, 'function');
+    visHandler();
+    assert.equal(tokenInput.value, '', 'Expired token must be cleared when tab becomes visible again');
+    assert.equal(rootEl.classList.contains('liveux-captcha--verified'), false);
+    assert.equal(await ctrl.solveAltcha(), true);
+
     // Browser bfcache pageshow (persisted: true) must clear consumed single-use token
     const pageShowHandler = windowListeners.get('pageshow');
     assert.equal(typeof pageShowHandler, 'function');
@@ -369,5 +381,7 @@ test('Stimulus controller executes solveAltcha, #setToken, reset, and disconnect
 
     ctrl.disconnect();
     assert.equal(ctrl._expiryTimer, null);
+    assert.equal(ctrl._tokenExpiresAt, null);
     assert.equal(windowListeners.has('pageshow'), false);
+    assert.equal(documentListeners.has('visibilitychange'), false);
 });
