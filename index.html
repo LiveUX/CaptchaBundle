@@ -1082,7 +1082,7 @@
         const randomHex = Array.from(randBytes).map((b) => b.toString(16).padStart(2, '0')).join('');
         const expires = Math.floor(Date.now() / 1000) + 600;
         const secretNumber = 100 + Math.floor(Math.random() * (maxNumber - 100));
-        const salt = `${randomHex}?expires=${expires}${scope ? '&s=1' : ''}`;
+        const salt = `${randomHex}?expires=${expires}${scope ? '&s=1&' : '&'}`;
         const challenge = await sha256Hex(salt + secretNumber);
         const sigInput = scope ? `${challenge}|${scope}` : challenge;
         const signature = await hmacSha256Hex(sigInput, state.demoHmacSecret);
@@ -1199,7 +1199,16 @@
       async function verifyAltchaPayload(payloadBase64, expectedScope) {
         try {
           const decoded = JSON.parse(atob(payloadBase64));
-          const isScoped = String(decoded.salt || '').includes('&s=1');
+          const saltMatch = /^[0-9a-f]{24}\?expires=(\d{1,12})(&s=1)?&$/.exec(String(decoded.salt || ''));
+          if (!saltMatch) {
+            return { ok: false, reason: 'token_invalid' };
+          }
+          const nowSec = Math.floor(Date.now() / 1000);
+          const expiresAt = Number(saltMatch[1]);
+          if (expiresAt < nowSec || expiresAt > nowSec + 3660) {
+            return { ok: false, reason: 'token_expired' };
+          }
+          const isScoped = saltMatch[2] === '&s=1';
           const cleanScope = state.scopeEnabled ? String(expectedScope || '').trim() : '';
           if (state.scopeEnabled && isScoped !== (cleanScope !== '')) {
             return { ok: false, reason: 'scope_mismatch' };
@@ -1233,7 +1242,14 @@
           s.src = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit';
           s.async = true;
           s.defer = true;
-          s.onload = () => (window.turnstile ? resolve(window.turnstile) : reject(new Error('No turnstile')));
+          s.onload = () => {
+            if (window.turnstile) {
+              resolve(window.turnstile);
+            } else {
+              turnstilePromise = null;
+              reject(new Error('No turnstile'));
+            }
+          };
           s.onerror = () => { turnstilePromise = null; reject(new Error('Load error')); };
           document.head.appendChild(s);
         });
