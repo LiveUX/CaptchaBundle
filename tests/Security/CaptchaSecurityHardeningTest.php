@@ -619,6 +619,68 @@ final class CaptchaSecurityHardeningTest extends TestCase
         self::assertNull($oversizedWidget->getInlineChallengeJson());
     }
 
+    public function testAltchaSaltTerminatesWithDelimiterAndRejectsBoundarySplitExpiryForgery(): void
+    {
+        $clock = new \Symfony\Component\Clock\MockClock('2026-06-01T12:00:00+00:00');
+        $altcha = new AltchaService('strong-secret', new ArrayAdapter(), 600, clock: $clock);
+
+        $unscoped = $altcha->createChallenge(5000);
+        $scoped = $altcha->createChallenge(5000, 'login');
+
+        self::assertStringEndsWith('&', $unscoped['salt']);
+        self::assertStringEndsWith('&s=1&', $scoped['salt']);
+
+        $validPayload = $this->solve($unscoped);
+        self::assertNotNull($validPayload);
+        /** @var array{algorithm: string, challenge: string, number: int, salt: string, signature: string} $decoded */
+        $decoded = json_decode((string) base64_decode($validPayload, true), true, 8, \JSON_THROW_ON_ERROR);
+        $numStr = (string) $decoded['number'];
+        self::assertGreaterThanOrEqual(3, strlen($numStr));
+
+        // Attempt to forge an extended expiry by moving leading digits of number into salt (preimage stays identical).
+        $forgedSalt = $decoded['salt'] . $numStr[0];
+        $forgedNumber = (int) substr($numStr, 1);
+        $forgedPayload = base64_encode(json_encode([
+            'algorithm' => $decoded['algorithm'],
+            'challenge' => $decoded['challenge'],
+            'number' => $forgedNumber,
+            'salt' => $forgedSalt,
+            'signature' => $decoded['signature'],
+        ], \JSON_THROW_ON_ERROR));
+
+        self::assertSame(
+            hash('sha256', $decoded['salt'] . $decoded['number']),
+            hash('sha256', $forgedSalt . $forgedNumber),
+        );
+        self::assertFalse($altcha->verify($forgedPayload));
+
+        // Legacy salt without trailing "&" must also be rejected even if preimage matches.
+        $legacyExpires = $clock->now()->getTimestamp() + 600;
+        $legacySalt = bin2hex(random_bytes(12)) . '?expires=' . $legacyExpires;
+        $legacyChallenge = hash('sha256', $legacySalt . '1234');
+        $derivedKey = hash_hkdf('sha256', 'strong-secret', 32, 'liveux_captcha_altcha_hmac_v1');
+        $legacySig = hash_hmac('sha256', $legacyChallenge, $derivedKey);
+        $legacyForged = base64_encode(json_encode([
+            'algorithm' => 'SHA-256',
+            'challenge' => $legacyChallenge,
+            'number' => 34,
+            'salt' => $legacySalt . '12',
+            'signature' => $legacySig,
+        ], \JSON_THROW_ON_ERROR));
+        self::assertFalse($altcha->verify($legacyForged));
+
+        // Controller must reject invalid scope characters even when wildcard enabled_forms=['*'] is configured.
+        $wildcardSettings = new CaptchaSettings(
+            provider: CaptchaProvider::ALTCHA,
+            altchaDifficulty: 5000,
+            enabledForms: ['*'],
+        );
+        $controller = new AltchaChallengeController($altcha, new StaticCaptchaSettingsProvider($wildcardSettings));
+        self::assertSame(403, $controller(Request::create('/_captcha/altcha-challenge?form=login|evil', 'GET'))->getStatusCode());
+        self::assertSame(403, $controller(Request::create('/_captcha/altcha-challenge?form=' . rawurlencode("login\0evil"), 'GET'))->getStatusCode());
+        self::assertSame(200, $controller(Request::create('/_captcha/altcha-challenge?form=app.contact-1:v2', 'GET'))->getStatusCode());
+    }
+
     /**
      * @param array{algorithm: string, challenge: string, maxnumber: int, salt: string, signature: string} $challenge
      */

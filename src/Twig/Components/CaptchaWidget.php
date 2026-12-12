@@ -161,7 +161,7 @@ final class CaptchaWidget
         }
 
         $cleanForm = trim($this->form);
-        if (strlen($cleanForm) > 64) {
+        if (preg_match('/^[a-zA-Z0-9_.:-]{1,64}\z/', $cleanForm) !== 1) {
             return null;
         }
 

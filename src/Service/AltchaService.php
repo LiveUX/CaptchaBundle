@@ -56,7 +56,8 @@ final readonly class AltchaService
         $secretNumber = random_int(100, $safeMax);
         $expires = $this->nowTimestamp() + max(60, min(3600, $this->ttl));
         $cleanScope = $scope !== null ? trim($scope) : '';
-        $salt = bin2hex(random_bytes(12)) . '?expires=' . $expires . ($cleanScope !== '' ? '&s=1' : '');
+        // Terminate salt with "&" so the appended integer solution can never merge with the last parameter value.
+        $salt = bin2hex(random_bytes(12)) . '?expires=' . $expires . ($cleanScope !== '' ? '&s=1&' : '&');
 
         $challenge = hash('sha256', $salt . $secretNumber);
         $signatureInput = $cleanScope !== '' ? $challenge . '|' . $cleanScope : $challenge;
@@ -83,12 +84,12 @@ final readonly class AltchaService
         }
 
         $now = $this->nowTimestamp();
-        $expiresAt = $this->extractExpiresTimestamp($decoded['salt']);
-        if ($expiresAt === null || $expiresAt < $now) {
+        $expiresAt = $decoded['expiresAt'];
+        if ($expiresAt < $now || $expiresAt > $now + 3660) {
             return false;
         }
 
-        $isScoped = str_contains($decoded['salt'], '&s=1');
+        $isScoped = $decoded['scoped'];
         $cleanScope = $expectedScope !== null ? trim($expectedScope) : '';
         // Enforce strict symmetric scope matching so unscoped tokens cannot be replayed into scoped forms.
         if ($isScoped !== ($cleanScope !== '')) {
@@ -110,7 +111,7 @@ final readonly class AltchaService
     }
 
     /**
-     * @return array{algorithm: string, challenge: string, number: int, salt: string, signature: string}|null
+     * @return array{algorithm: string, challenge: string, number: int, salt: string, signature: string, expiresAt: int, scoped: bool}|null
      */
     private function decodePayload(string $payloadBase64): ?array
     {
@@ -144,7 +145,7 @@ final readonly class AltchaService
             $algorithm !== 'SHA-256'
             || preg_match('/^[0-9a-f]{64}\z/', $challenge) !== 1
             || preg_match('/^[0-9a-f]{64}\z/', $signature) !== 1
-            || preg_match('/^[a-zA-Z0-9?=&._:-]{1,128}\z/', $salt) !== 1
+            || preg_match('/^[0-9a-f]{24}\?expires=(\d{1,12})(&s=1)?&\z/', $salt, $saltMatches) !== 1
             || !is_int($number)
             || $number < 0
             || $number > 1_000_000
@@ -158,22 +159,9 @@ final readonly class AltchaService
             'number' => $number,
             'salt' => $salt,
             'signature' => $signature,
+            'expiresAt' => (int) $saltMatches[1],
+            'scoped' => ($saltMatches[2] ?? '') === '&s=1',
         ];
-    }
-
-    private function extractExpiresTimestamp(string $salt): ?int
-    {
-        $parts = explode('?expires=', $salt, 2);
-        if (count($parts) !== 2) {
-            return null;
-        }
-
-        $expiresRaw = explode('&', $parts[1], 2)[0];
-        if ($expiresRaw === '' || strlen($expiresRaw) > 12 || !ctype_digit($expiresRaw)) {
-            return null;
-        }
-
-        return (int) $expiresRaw;
     }
 
     private function nowTimestamp(): int

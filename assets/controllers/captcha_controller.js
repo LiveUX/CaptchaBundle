@@ -399,15 +399,16 @@ export default class extends Controller {
                 this.solveAltcha()
                     .then((ok) => {
                         if (ok && !this._disconnected && this._form) {
-                            if (this._inlineChallengeUsed) {
-                                this._inlineChallengeSubmitted = true;
-                            }
                             const validSubmitter = submitter && submitter.isConnected && this._form.contains(submitter)
                                 ? submitter
                                 : undefined;
                             if (typeof this._form.requestSubmit === 'function') {
+                                // requestSubmit() runs HTML5 constraint validation first and only fires submit if valid.
                                 this._form.requestSubmit(validSubmitter);
                             } else {
+                                if (this._inlineChallengeUsed) {
+                                    this._inlineChallengeSubmitted = true;
+                                }
                                 this._form.submit();
                             }
                         }

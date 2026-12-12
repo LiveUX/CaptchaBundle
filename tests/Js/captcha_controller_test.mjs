@@ -214,7 +214,7 @@ test('Stimulus controller executes solveAltcha, #setToken, reset, and disconnect
     const altchaIconSpin = createElementMock();
     const altchaIconOk = createElementMock();
 
-    const salt = `0123456789abcdef01234567?expires=${Math.floor(Date.now() / 1000) + 300}&s=1`;
+    const salt = `0123456789abcdef01234567?expires=${Math.floor(Date.now() / 1000) + 300}&s=1&`;
     const secretNumber = 42;
     const challengeHash = crypto.createHash('sha256').update(salt + secretNumber).digest('hex');
     const signatureHex = 'a'.repeat(64);
