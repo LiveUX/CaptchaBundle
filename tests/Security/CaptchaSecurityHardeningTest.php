@@ -638,8 +638,9 @@ final class CaptchaSecurityHardeningTest extends TestCase
         self::assertGreaterThanOrEqual(3, strlen($numStr));
 
         // Attempt to forge an extended expiry by moving leading digits of number into salt (preimage stays identical).
-        $forgedSalt = $decoded['salt'] . $numStr[0];
-        $forgedNumber = (int) substr($numStr, 1);
+        // Split before the final single digit so casting the remainder to int never strips a leading zero.
+        $forgedSalt = $decoded['salt'] . substr($numStr, 0, -1);
+        $forgedNumber = (int) substr($numStr, -1);
         $forgedPayload = base64_encode(json_encode([
             'algorithm' => $decoded['algorithm'],
             'challenge' => $decoded['challenge'],
