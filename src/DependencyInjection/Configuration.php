@@ -82,11 +82,19 @@ final class Configuration implements ConfigurationInterface
                 ->end()
             ->end();
 
-        $children->arrayNode('login_routes')
+        $loginRoutesNode = $children->arrayNode('login_routes');
+        $loginRoutesNode
             ->useAttributeAsKey('route')
             ->normalizeKeys(false)
             ->defaultValue([])
             ->info('Map of form_login route names or check_path URLs to CAPTCHA form codes (e.g. app_login: login).')
+            ->scalarPrototype()
+                ->validate()
+                    ->ifTrue(static fn (mixed $v): bool => !is_string($v) || (!self::isEnvPlaceholder($v) && preg_match('/^[a-zA-Z0-9_.:-]{1,64}\z/', trim($v)) !== 1))
+                    ->thenInvalid('login_routes form codes must be 1 to 64 characters matching [a-zA-Z0-9_.:-].')
+                ->end()
+            ->end();
+        $loginRoutesNode
             ->validate()
                 ->ifTrue(static function (mixed $routes): bool {
                     if (!is_array($routes)) {
@@ -101,12 +109,6 @@ final class Configuration implements ConfigurationInterface
                     return false;
                 })
                 ->thenInvalid('login_routes must map non-empty route names or URL paths to form codes (e.g. "app_login: login"), not a numeric list.')
-            ->end()
-            ->scalarPrototype()
-                ->validate()
-                    ->ifTrue(static fn (mixed $v): bool => !is_string($v) || (!self::isEnvPlaceholder($v) && preg_match('/^[a-zA-Z0-9_.:-]{1,64}\z/', trim($v)) !== 1))
-                    ->thenInvalid('login_routes form codes must be 1 to 64 characters matching [a-zA-Z0-9_.:-].')
-                ->end()
             ->end();
 
         $altchaChildren = $children->arrayNode('altcha')
