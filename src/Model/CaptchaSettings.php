@@ -8,6 +8,8 @@ use LiveUX\CaptchaBundle\Enum\CaptchaProvider;
 
 final readonly class CaptchaSettings
 {
+    public CaptchaProvider $provider;
+
     public int $altchaDifficulty;
 
     /**
@@ -26,13 +28,25 @@ final readonly class CaptchaSettings
      * @param array<array-key, mixed> $enabledForms
      */
     public function __construct(
-        public CaptchaProvider $provider = CaptchaProvider::DISABLED,
+        CaptchaProvider|string|null $provider = CaptchaProvider::DISABLED,
         public ?string $turnstileSiteKey = null,
         public ?string $turnstileSecretKey = null,
         int $altchaDifficulty = 20000,
         array $enabledForms = [],
         public bool $honeypotEnabled = true,
     ) {
+        if ($provider instanceof CaptchaProvider) {
+            $this->provider = $provider;
+        } else {
+            $cleanProvider = strtolower(trim((string) $provider));
+            if ($cleanProvider === '') {
+                $this->provider = CaptchaProvider::DISABLED;
+            } else {
+                $this->provider = CaptchaProvider::tryFrom($cleanProvider)
+                    ?? throw new \InvalidArgumentException(sprintf('Invalid CAPTCHA provider "%s". Allowed values: %s.', $provider, implode(', ', CaptchaProvider::values())));
+            }
+        }
+
         $this->altchaDifficulty = max(5000, min(200_000, $altchaDifficulty));
 
         $normalizedForms = [];

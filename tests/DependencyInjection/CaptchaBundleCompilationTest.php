@@ -11,9 +11,11 @@ use LiveUX\CaptchaBundle\Controller\AltchaChallengeController;
 use LiveUX\CaptchaBundle\DataCollector\CaptchaDataCollector;
 use LiveUX\CaptchaBundle\DataCollector\LiveUXHubDataCollector;
 use LiveUX\CaptchaBundle\DependencyInjection\Compiler\LiveUXProfilerHubPass;
+use LiveUX\CaptchaBundle\Enum\CaptchaProvider;
 use LiveUX\CaptchaBundle\EventSubscriber\LoginCaptchaSubscriber;
 use LiveUX\CaptchaBundle\Form\CaptchaType;
 use LiveUX\CaptchaBundle\Form\Extension\CaptchaFormTypeExtension;
+use LiveUX\CaptchaBundle\Model\CaptchaSettings;
 use LiveUX\CaptchaBundle\Service\AltchaService;
 use LiveUX\CaptchaBundle\Service\CaptchaVerifier;
 use LiveUX\CaptchaBundle\Service\TurnstileService;
@@ -260,6 +262,82 @@ final class CaptchaBundleCompilationTest extends TestCase
         self::assertSame('./controllers/captcha_controller.js', $exports['.'] ?? null);
         self::assertSame('./package.json', $exports['./package.json'] ?? null);
         self::assertSame(['**/*.css'], $data['sideEffects'] ?? null);
+    }
+
+    public function testRuntimeEnvPlaceholdersResolveProviderBooleansAndFormsAtRuntime(): void
+    {
+        $_ENV['LIVEUX_TEST_CAPTCHA_PROVIDER'] = 'altcha';
+        $_ENV['LIVEUX_TEST_HONEYPOT'] = 'false';
+        $_ENV['LIVEUX_TEST_INLINE'] = 'false';
+        $_ENV['LIVEUX_TEST_ENFORCE'] = 'false';
+        $_ENV['LIVEUX_TEST_FORM_CODE'] = 'checkout_payment_step';
+
+        try {
+            $container = $this->createBaseContainer();
+            // Compile-time env() defaults differ from runtime $_ENV values to prove loadExtension() does not bake compile-time values.
+            $container->setParameter('env(LIVEUX_TEST_CAPTCHA_PROVIDER)', 'disabled');
+            $container->setParameter('env(LIVEUX_TEST_FORM_CODE)', 'login');
+            $container->register('cache.app', ArrayAdapter::class);
+            $container->register('request_stack', RequestStack::class);
+            $container->setAlias(RequestStack::class, 'request_stack');
+
+            $bundle = new CaptchaBundle();
+            $extension = $bundle->getContainerExtension();
+            self::assertNotNull($extension);
+            $container->registerExtension($extension);
+
+            $container->loadFromExtension('liveux_captcha', [
+                'provider' => '%env(LIVEUX_TEST_CAPTCHA_PROVIDER)%',
+                'honeypot_enabled' => '%env(bool:LIVEUX_TEST_HONEYPOT)%',
+                'enabled_forms' => ['%env(LIVEUX_TEST_FORM_CODE)%'],
+                'altcha' => [
+                    'inline_challenge' => '%env(bool:LIVEUX_TEST_INLINE)%',
+                ],
+                'turnstile' => [
+                    'enforce_action' => '%env(bool:LIVEUX_TEST_ENFORCE)%',
+                ],
+            ]);
+
+            $container->addCompilerPass(new class implements CompilerPassInterface {
+                public function process(ContainerBuilder $container): void
+                {
+                    foreach ([CaptchaVerifier::class, CaptchaWidget::class] as $id) {
+                        if ($container->hasDefinition($id)) {
+                            $container->getDefinition($id)->setPublic(true);
+                        }
+                    }
+                }
+            });
+
+            $container->compile(true);
+
+            $verifier = $container->get(CaptchaVerifier::class);
+            self::assertInstanceOf(CaptchaVerifier::class, $verifier);
+            $resolved = $verifier->getSettings();
+            self::assertSame(CaptchaProvider::ALTCHA, $resolved->provider);
+            self::assertFalse($resolved->honeypotEnabled, 'bool:false env placeholder must not evaluate to true at compile time.');
+            self::assertSame(['checkout_payment_step'], $resolved->enabledForms);
+
+            $widget = $container->get(CaptchaWidget::class);
+            self::assertInstanceOf(CaptchaWidget::class, $widget);
+            self::assertFalse($widget->isInlineChallengeEnabled());
+        } finally {
+            unset(
+                $_ENV['LIVEUX_TEST_CAPTCHA_PROVIDER'],
+                $_ENV['LIVEUX_TEST_HONEYPOT'],
+                $_ENV['LIVEUX_TEST_INLINE'],
+                $_ENV['LIVEUX_TEST_ENFORCE'],
+                $_ENV['LIVEUX_TEST_FORM_CODE'],
+            );
+        }
+
+        // CaptchaSettings accepts null/empty string (for %env(default::CAPTCHA_PROVIDER)%) and rejects invalid provider names
+        self::assertSame(CaptchaProvider::DISABLED, (new CaptchaSettings(provider: null))->provider);
+        self::assertSame(CaptchaProvider::DISABLED, (new CaptchaSettings(provider: '   '))->provider);
+        self::assertSame(CaptchaProvider::TURNSTILE, (new CaptchaSettings(provider: ' TURNSTILE '))->provider);
+
+        $this->expectException(\InvalidArgumentException::class);
+        new CaptchaSettings(provider: 'recaptcha');
     }
 
     private function createBaseContainer(): ContainerBuilder

@@ -53,7 +53,7 @@ final class Configuration implements ConfigurationInterface
             ->defaultValue('_captcha_token')
             ->cannotBeEmpty()
             ->validate()
-                ->ifTrue(static fn (mixed $v): bool => !is_string($v) || preg_match('/^[a-zA-Z0-9_-]{1,64}\z/', $v) !== 1)
+                ->ifTrue(static fn (mixed $v): bool => !is_string($v) || (!self::isEnvPlaceholder($v) && preg_match('/^[a-zA-Z0-9_-]{1,64}\z/', $v) !== 1))
                 ->thenInvalid('token_field must contain 1 to 64 alphanumeric, underscore, or hyphen characters.')
             ->end();
 
@@ -61,7 +61,7 @@ final class Configuration implements ConfigurationInterface
             ->defaultValue('_hp_website')
             ->cannotBeEmpty()
             ->validate()
-                ->ifTrue(static fn (mixed $v): bool => !is_string($v) || preg_match('/^[a-zA-Z0-9_-]{1,64}\z/', $v) !== 1)
+                ->ifTrue(static fn (mixed $v): bool => !is_string($v) || (!self::isEnvPlaceholder($v) && preg_match('/^[a-zA-Z0-9_-]{1,64}\z/', $v) !== 1))
                 ->thenInvalid('honeypot_field must contain 1 to 64 alphanumeric, underscore, or hyphen characters.')
             ->end()
             ->validate()
@@ -73,7 +73,7 @@ final class Configuration implements ConfigurationInterface
             ->defaultValue([])
             ->scalarPrototype()
                 ->validate()
-                    ->ifTrue(static fn (mixed $v): bool => !is_string($v) || (trim($v) !== '*' && preg_match('/^[a-zA-Z0-9_.:-]{1,64}\z/', trim($v)) !== 1))
+                    ->ifTrue(static fn (mixed $v): bool => !is_string($v) || (!self::isEnvPlaceholder($v) && trim($v) !== '*' && preg_match('/^[a-zA-Z0-9_.:-]{1,64}\z/', trim($v)) !== 1))
                     ->thenInvalid('enabled_forms entries must be "*" or 1 to 64 characters matching [a-zA-Z0-9_.:-].')
                 ->end()
             ->end();
@@ -85,7 +85,7 @@ final class Configuration implements ConfigurationInterface
             ->info('Map of form_login route names or check_path URLs to CAPTCHA form codes (e.g. app_login: login).')
             ->scalarPrototype()
                 ->validate()
-                    ->ifTrue(static fn (mixed $v): bool => !is_string($v) || preg_match('/^[a-zA-Z0-9_.:-]{1,64}\z/', trim($v)) !== 1)
+                    ->ifTrue(static fn (mixed $v): bool => !is_string($v) || (!self::isEnvPlaceholder($v) && preg_match('/^[a-zA-Z0-9_.:-]{1,64}\z/', trim($v)) !== 1))
                     ->thenInvalid('login_routes form codes must be 1 to 64 characters matching [a-zA-Z0-9_.:-].')
                 ->end()
             ->end();
@@ -148,8 +148,16 @@ final class Configuration implements ConfigurationInterface
             ->defaultValue('normal');
 
         $rootNode->validate()
-            ->ifTrue(static fn (array $v): bool => ($v['token_field'] ?? '') === ($v['honeypot_field'] ?? ''))
+            ->ifTrue(static fn (array $v): bool => !self::isEnvPlaceholder($v['token_field'] ?? null) && ($v['token_field'] ?? '') === ($v['honeypot_field'] ?? ''))
             ->thenInvalid('token_field and honeypot_field must not be identical.')
             ->end();
+    }
+
+    /**
+     * @phpstan-assert-if-true non-empty-string $value
+     */
+    public static function isEnvPlaceholder(mixed $value): bool
+    {
+        return is_string($value) && preg_match('/^env_[a-f0-9]{16}_\w+_[a-f0-9]{32}\z/i', $value) === 1;
     }
 }

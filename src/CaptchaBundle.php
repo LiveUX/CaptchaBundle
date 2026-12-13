@@ -77,14 +77,19 @@ final class CaptchaBundle extends AbstractBundle
         $altchaCfg = is_array($config['altcha'] ?? null) ? $config['altcha'] : [];
         $turnstileCfg = is_array($config['turnstile'] ?? null) ? $config['turnstile'] : [];
 
-        $providerValue = is_string($config['provider'] ?? null) ? $config['provider'] : CaptchaProvider::DISABLED->value;
-        $provider = CaptchaProvider::tryFrom($providerValue) ?? CaptchaProvider::DISABLED;
-        $altchaDifficulty = is_int($altchaCfg['difficulty'] ?? null) ? $altchaCfg['difficulty'] : 20000;
-        $altchaTtl = is_int($altchaCfg['ttl'] ?? null) ? $altchaCfg['ttl'] : 600;
+        $providerValue = is_string($config['provider'] ?? null) && trim($config['provider']) !== ''
+            ? trim($config['provider'])
+            : CaptchaProvider::DISABLED->value;
+        // Preserve %env(...)% placeholders as strings so Symfony resolves the provider at runtime instead of baking DISABLED into cache.
+        $provider = Configuration::isEnvPlaceholder($providerValue)
+            ? $providerValue
+            : (CaptchaProvider::tryFrom($providerValue) ?? CaptchaProvider::DISABLED);
+        $altchaDifficulty = self::intOrEnvPlaceholder($altchaCfg['difficulty'] ?? null, 20000);
+        $altchaTtl = self::intOrEnvPlaceholder($altchaCfg['ttl'] ?? null, 600);
         $altchaHmacNamespace = is_string($altchaCfg['hmac_namespace'] ?? null) && trim($altchaCfg['hmac_namespace']) !== ''
             ? trim($altchaCfg['hmac_namespace'])
             : 'liveux_captcha_altcha_hmac_v1';
-        $altchaInlineChallenge = (bool) ($altchaCfg['inline_challenge'] ?? true);
+        $altchaInlineChallenge = self::boolOrEnvPlaceholder($altchaCfg['inline_challenge'] ?? null, true);
 
         $turnstileSiteKey = is_string($turnstileCfg['site_key'] ?? null) && trim($turnstileCfg['site_key']) !== ''
             ? trim($turnstileCfg['site_key'])
@@ -92,7 +97,7 @@ final class CaptchaBundle extends AbstractBundle
         $turnstileSecretKey = is_string($turnstileCfg['secret_key'] ?? null) && trim($turnstileCfg['secret_key']) !== ''
             ? trim($turnstileCfg['secret_key'])
             : null;
-        $turnstileTimeout = is_numeric($turnstileCfg['timeout'] ?? null) ? (float) $turnstileCfg['timeout'] : 5.0;
+        $turnstileTimeout = self::floatOrEnvPlaceholder($turnstileCfg['timeout'] ?? null, 5.0);
         $turnstileAllowedHostnames = [];
         if (is_array($turnstileCfg['allowed_hostnames'] ?? null)) {
             foreach ($turnstileCfg['allowed_hostnames'] as $host) {
@@ -102,7 +107,7 @@ final class CaptchaBundle extends AbstractBundle
             }
             $turnstileAllowedHostnames = array_values(array_unique($turnstileAllowedHostnames));
         }
-        $turnstileEnforceAction = (bool) ($turnstileCfg['enforce_action'] ?? false);
+        $turnstileEnforceAction = self::boolOrEnvPlaceholder($turnstileCfg['enforce_action'] ?? null, false);
 
         $cachePool = is_string($config['cache_pool'] ?? null) && trim($config['cache_pool']) !== ''
             ? trim($config['cache_pool'])
@@ -131,7 +136,7 @@ final class CaptchaBundle extends AbstractBundle
             $enabledForms = array_values(array_unique($enabledForms));
         }
 
-        $honeypotEnabled = (bool) ($config['honeypot_enabled'] ?? true);
+        $honeypotEnabled = self::boolOrEnvPlaceholder($config['honeypot_enabled'] ?? null, true);
 
         $services = $container->services();
 
@@ -284,7 +289,7 @@ final class CaptchaBundle extends AbstractBundle
     private function registerOptionalProfilerCollector(
         ContainerConfigurator $container,
         ContainerBuilder $builder,
-        bool $inlineChallenge,
+        bool|string $inlineChallenge,
         string $defaultMode,
         string $defaultSkin,
     ): void {
@@ -460,5 +465,35 @@ final class CaptchaBundle extends AbstractBundle
         }
 
         $builder->prependExtensionConfig('twig', $twigConfig);
+    }
+
+    private static function boolOrEnvPlaceholder(mixed $value, bool $default): bool|string
+    {
+        if (is_bool($value) || Configuration::isEnvPlaceholder($value)) {
+            /* @var bool|string $value */
+            return $value;
+        }
+
+        return $value !== null ? (bool) $value : $default;
+    }
+
+    private static function intOrEnvPlaceholder(mixed $value, int $default): int|string
+    {
+        if (is_int($value) || Configuration::isEnvPlaceholder($value)) {
+            /* @var int|string $value */
+            return $value;
+        }
+
+        return is_numeric($value) ? (int) $value : $default;
+    }
+
+    private static function floatOrEnvPlaceholder(mixed $value, float $default): float|string
+    {
+        if (is_float($value) || Configuration::isEnvPlaceholder($value)) {
+            /* @var float|string $value */
+            return $value;
+        }
+
+        return is_numeric($value) ? (float) $value : $default;
     }
 }
