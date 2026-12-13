@@ -221,6 +221,11 @@ final class CaptchaBundleCompilationTest extends TestCase
             $pathKeys = array_keys($twigPaths);
             self::assertSame($overrideDir, $pathKeys[0] ?? null);
             self::assertSame('LiveUXCaptcha', $twigPaths[$overrideDir] ?? null);
+            $trackedResources = array_map(
+                static fn (object $r): string => str_replace('\\', '/', method_exists($r, 'getResource') && is_string($r->getResource()) ? $r->getResource() : (string) $r),
+                $twigContainer->getResources(),
+            );
+            self::assertContains(str_replace('\\', '/', $tmpProjectDir . '/templates/bundles/LiveUXCaptchaBundle'), $trackedResources);
         } finally {
             @rmdir($overrideDir);
             @rmdir($tmpProjectDir . '/templates/bundles');

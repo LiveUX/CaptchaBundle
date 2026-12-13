@@ -446,7 +446,7 @@ final class CaptchaBundle extends AbstractBundle
             if (is_string($rawProjectDir) && $rawProjectDir !== '') {
                 foreach (['LiveUXCaptchaBundle', 'CaptchaBundle'] as $overrideDirName) {
                     $overridePath = $rawProjectDir . '/templates/bundles/' . $overrideDirName;
-                    if (is_dir($overridePath)) {
+                    if ($builder->fileExists($overridePath, false) && is_dir($overridePath)) {
                         $paths[$overridePath] = 'LiveUXCaptcha';
                     }
                 }
@@ -470,7 +470,6 @@ final class CaptchaBundle extends AbstractBundle
     private static function boolOrEnvPlaceholder(mixed $value, bool $default): bool|string
     {
         if (is_bool($value) || Configuration::isEnvPlaceholder($value)) {
-            /* @var bool|string $value */
             return $value;
         }
 
@@ -480,7 +479,6 @@ final class CaptchaBundle extends AbstractBundle
     private static function intOrEnvPlaceholder(mixed $value, int $default): int|string
     {
         if (is_int($value) || Configuration::isEnvPlaceholder($value)) {
-            /* @var int|string $value */
             return $value;
         }
 
@@ -490,7 +488,6 @@ final class CaptchaBundle extends AbstractBundle
     private static function floatOrEnvPlaceholder(mixed $value, float $default): float|string
     {
         if (is_float($value) || Configuration::isEnvPlaceholder($value)) {
-            /* @var float|string $value */
             return $value;
         }
 

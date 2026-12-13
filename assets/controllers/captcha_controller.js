@@ -4,6 +4,7 @@ import { Controller } from '@hotwired/stimulus';
 const TURNSTILE_SCRIPT_SRC = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit';
 const TEXT_ENCODER = typeof TextEncoder !== 'undefined' ? new TextEncoder() : null;
 const BATCH_SIZE = 64;
+let blobWorkerBlocked = false;
 
 // Precomputed SHA-256 initial hash values and round constants (avoids recomputing primes per iteration).
 const SHA256_INIT_HASH = [
@@ -610,12 +611,22 @@ export default class extends Controller {
                 this.solveAltcha()
                     .then((ok) => {
                         if (ok && !this._disconnected && this._form) {
-                            const validSubmitter = submitter && submitter.isConnected && !submitter.disabled && submitter.form === this._form
+                            const validSubmitter = submitter
+                                && submitter.isConnected
+                                && !submitter.disabled
+                                && submitter.form === this._form
+                                && (submitter.type === 'submit' || submitter.type === 'image')
                                 ? submitter
                                 : undefined;
                             if (typeof this._form.requestSubmit === 'function') {
                                 // requestSubmit() runs HTML5 constraint validation first and only fires submit if valid.
-                                this._form.requestSubmit(validSubmitter);
+                                try {
+                                    this._form.requestSubmit(validSubmitter);
+                                } catch {
+                                    if (validSubmitter !== undefined) {
+                                        this._form.requestSubmit();
+                                    }
+                                }
                             } else {
                                 if (this._inlineChallengeUsed) {
                                     this._inlineChallengeSubmitted = true;
@@ -915,11 +926,12 @@ export default class extends Controller {
         }
 
         // Prefer an inline Web Worker when crypto.subtle and Blob Workers are available (0 ms UI jank).
-        if (typeof Worker !== 'undefined' && typeof Blob !== 'undefined' && typeof URL !== 'undefined' && typeof crypto !== 'undefined' && crypto.subtle) {
+        if (!blobWorkerBlocked && typeof Worker !== 'undefined' && typeof Blob !== 'undefined' && typeof URL !== 'undefined' && typeof crypto !== 'undefined' && crypto.subtle) {
             const workerResult = await new Promise((resolve) => {
                 let blobUrl = null;
                 let worker = null;
                 let settled = false;
+                let workerAcked = false;
                 let watchdog = null;
 
                 const onAbort = () => {
@@ -931,6 +943,9 @@ export default class extends Controller {
                         return;
                     }
                     settled = true;
+                    if (value === null && !workerAcked && !signal?.aborted) {
+                        blobWorkerBlocked = true;
+                    }
                     if (watchdog !== null) {
                         clearTimeout(watchdog);
                         watchdog = null;
@@ -968,6 +983,7 @@ export default class extends Controller {
                     worker.onmessage = (e) => {
                         const msg = e.data || {};
                         if (msg.ready) {
+                            workerAcked = true;
                             if (watchdog !== null) {
                                 clearTimeout(watchdog);
                             }

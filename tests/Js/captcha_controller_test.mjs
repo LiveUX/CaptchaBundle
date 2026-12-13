@@ -648,6 +648,23 @@ test('Stimulus controller executes solveAltcha, #setToken, reset, and disconnect
         const eventsBeforeReset = fastToken._dispatched.length;
         fastCtrl.reset();
         assert.equal(fastToken._dispatched.length, eventsBeforeReset + 2, 'reset() must force-dispatch input and change so LiveComponent valueStore clears stale tokens');
+
+        // Submitter fallback: if requestSubmit(submitter) throws because a 3rd-party spinner script broke submitter, fall back to requestSubmit()
+        mockForm.requestSubmit = (sub) => {
+            if (sub !== undefined) {
+                throw new TypeError('The specified element is not a submit button');
+            }
+            requestSubmitCount += 1;
+        };
+        const secondSolve = fastCtrl.solveAltcha();
+        submitHandler({
+            preventDefault: () => {},
+            stopImmediatePropagation: () => {},
+            submitter: { isConnected: true, disabled: false, form: mockForm, type: 'submit' },
+        });
+        await secondSolve;
+        await new Promise((r) => setTimeout(r, 0));
+        assert.equal(requestSubmitCount, 2, 'requestSubmit() must fall back to no-arg requestSubmit() when submitter argument throws');
     } finally {
         fastCtrl.disconnect();
     }
@@ -717,6 +734,36 @@ test('Stimulus controller executes solveAltcha, #setToken, reset, and disconnect
         errCtrl.challengeUrlValue = 'data:application/json,{}';
         assert.equal(await errCtrl.solveAltcha(), false, 'Non-HTTP(S) challengeUrlValue scheme must be rejected');
         assert.equal(fetchCalledForBadScheme, false, 'fetch() must not be invoked for disallowed URL schemes');
+
+        // CSP blob: worker block must be memoized so subsequent solves skip Worker creation and solve directly on main thread
+        let workerAttempts = 0;
+        sandbox.Blob = class {};
+        sandbox.URL = { createObjectURL: () => 'blob:test', revokeObjectURL: () => {} };
+        sandbox.Worker = class {
+            constructor() {
+                workerAttempts += 1;
+                throw new Error('SecurityError: Failed to construct Worker');
+            }
+        };
+        errCtrl.hasChallengeUrlValue = false;
+        errCtrl.hasChallengeValue = true;
+        errCtrl.hasTokenInputTarget = true;
+        const cspToken = createElementMock();
+        errCtrl.tokenInputTarget = cspToken;
+        const cspSalt = `aabbccddeeff001122334455?expires=${Math.floor(Date.now() / 1000) + 300}&s=1&`;
+        errCtrl.challengeValue = JSON.stringify({
+            algorithm: 'SHA-256',
+            challenge: crypto.createHash('sha256').update(cspSalt + 7).digest('hex'),
+            maxnumber: 100,
+            salt: cspSalt,
+            signature: signatureHex,
+        });
+        errCtrl.challengeValueChanged();
+        assert.equal(await errCtrl.solveAltcha(), true);
+        assert.equal(workerAttempts, 1);
+        errCtrl.reset();
+        assert.equal(await errCtrl.solveAltcha(), true);
+        assert.equal(workerAttempts, 1, 'Second solve after CSP worker block must skip Blob Worker creation completely');
     } finally {
         errCtrl.disconnect();
     }
