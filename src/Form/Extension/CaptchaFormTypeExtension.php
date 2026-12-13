@@ -8,6 +8,7 @@ use LiveUX\CaptchaBundle\Form\CaptchaType;
 use Symfony\Component\Form\AbstractTypeExtension;
 use Symfony\Component\Form\Extension\Core\Type\FormType;
 use Symfony\Component\Form\FormBuilderInterface;
+use Symfony\Component\Form\FormError;
 use Symfony\Component\Form\FormEvent;
 use Symfony\Component\Form\FormEvents;
 use Symfony\Component\Form\FormInterface;
@@ -72,6 +73,19 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
                 $event->setData($data);
             }
         });
+
+        // Without symfony/validator (or with validation_groups=false), submitting a scalar string to a compound form
+        // triggers TransformationFailedException before child fields run POST_SUBMIT, leaving isValid() true with 0 errors.
+        $builder->addEventListener(FormEvents::POST_SUBMIT, static function (FormEvent $event): void {
+            $form = $event->getForm();
+            if (!$form->isSubmitted() || $form->isDisabled() || $form->isSynchronized()) {
+                return;
+            }
+
+            if (self::hasEnabledCaptchaDescendant($form) && count($form->getErrors(true)) === 0) {
+                $form->addError(new FormError('Invalid form submission.'));
+            }
+        }, -256);
     }
 
     private static function hasEnabledCaptchaDescendant(FormInterface $form): bool

@@ -840,6 +840,9 @@ export default class extends Controller {
                     return false;
                 }
 
+                const algorithm = typeof data?.algorithm === 'string' && data.algorithm.trim() !== ''
+                    ? data.algorithm.trim().toUpperCase()
+                    : 'SHA-256';
                 const parsedMax = Math.floor(Number(data?.maxnumber));
                 const max = Number.isFinite(parsedMax) && parsedMax > 0
                     ? Math.min(200000, Math.max(100, parsedMax))
@@ -848,7 +851,10 @@ export default class extends Controller {
                 const rawChallenge = typeof data?.challenge === 'string' ? data.challenge.trim() : '';
                 const rawSignature = typeof data?.signature === 'string' ? data.signature.trim() : '';
                 if (
-                    salt === ''
+                    algorithm !== 'SHA-256'
+                    || salt === ''
+                    || salt.length > 512
+                    || !/^[\x20-\x7e]+$/.test(salt)
                     || !/^[0-9a-f]{64}$/i.test(rawChallenge)
                     || !/^[0-9a-f]{64}$/i.test(rawSignature)
                 ) {
@@ -868,7 +874,7 @@ export default class extends Controller {
 
                 const payload = btoa(
                     JSON.stringify({
-                        algorithm: data.algorithm || 'SHA-256',
+                        algorithm,
                         challenge: targetChallenge,
                         number: foundNumber,
                         salt,
@@ -1033,12 +1039,18 @@ export default class extends Controller {
             response = await fetch(this.challengeUrlValue, {
                 method: 'GET',
                 credentials: 'same-origin',
+                cache: 'no-store',
                 headers: { Accept: 'application/json' },
                 signal: fetchController.signal,
             });
 
             if (!response.ok) {
                 throw new Error('Challenge request failed.');
+            }
+
+            const contentType = response.headers?.get?.('content-type');
+            if (typeof contentType === 'string' && contentType !== '' && !contentType.toLowerCase().includes('json')) {
+                throw new Error('Challenge endpoint did not return JSON.');
             }
 
             // Read the body inside the timeout window so a stalled response stream cannot hang the widget.

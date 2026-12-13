@@ -669,12 +669,37 @@ test('Stimulus controller executes solveAltcha, #setToken, reset, and disconnect
         assert.equal(errMsg.textContent, 'Rate limited.');
 
         let autoSolveTriggered = false;
+        const origSolve = errCtrl.solveAltcha.bind(errCtrl);
         errCtrl.solveAltcha = async () => {
             autoSolveTriggered = true;
             return true;
         };
         errCtrl.modeValueChanged('auto');
         assert.equal(autoSolveTriggered, true, 'Switching ALTCHA mode dynamically to auto must trigger solveAltcha()');
+        errCtrl.solveAltcha = origSolve;
+
+        // Unsupported algorithm (e.g. SHA-512) or HTML login-redirect Content-Type on challenge endpoint must fail cleanly
+        errCtrl.hasChallengeValue = true;
+        errCtrl.challengeValue = JSON.stringify({
+            algorithm: 'SHA-512',
+            challenge: 'a'.repeat(64),
+            maxnumber: 100,
+            salt: '0123456789abcdef01234567?expires=1999999999&',
+            signature: 'b'.repeat(64),
+        });
+        errCtrl.challengeValueChanged();
+        assert.equal(await errCtrl.solveAltcha(), false, 'Unsupported PoW algorithm must fail immediately without hashing');
+
+        errCtrl.hasChallengeValue = false;
+        errCtrl.challengeValue = '';
+        errCtrl.hasChallengeUrlValue = true;
+        errCtrl.challengeUrlValue = '/_captcha/altcha-challenge?form=login';
+        sandbox.fetch = async () => ({
+            ok: true,
+            headers: { get: (h) => (h.toLowerCase() === 'content-type' ? 'text/html; charset=UTF-8' : null) },
+            json: async () => ({}),
+        });
+        assert.equal(await errCtrl.solveAltcha(), false, 'HTML firewall redirect response on challenge endpoint must fail fast');
     } finally {
         errCtrl.disconnect();
     }

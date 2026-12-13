@@ -327,6 +327,30 @@ final class CaptchaTypeTest extends TestCase
         $oversizedForm->submit(null, false);
         self::assertFalse($oversizedForm->get('captcha')->isSubmitted(), 'PostMaxSize-exceeded POST must not inject synthetic captcha data.');
         $workerStack->pop();
+
+        // 6. Scalar payload submitted to compound form (e.g. POST "profile=bypass") without ValidatorExtension must NOT leave isValid() true
+        $requestStack->push(Request::create('/profile', 'POST'));
+        $scalarForm = $factory->createNamedBuilder('profile', FormType::class)
+            ->add('name', TextType::class)
+            ->add('captcha', CaptchaType::class, ['form_code' => 'profile'])
+            ->getForm();
+        $scalarForm->submit('bypass');
+        self::assertTrue($scalarForm->isSubmitted());
+        self::assertFalse($scalarForm->isSynchronized());
+        self::assertFalse($scalarForm->isValid(), 'Scalar submission triggering TransformationFailedException must not bypass CaptchaType.');
+        $requestStack->pop();
+
+        // 7. Array injection on CaptchaType field itself must fail closed even if a valid top-level _captcha_token exists
+        $topLevelToken = $this->solveChallenge($altcha->createChallenge(5000, 'profile'));
+        self::assertNotNull($topLevelToken);
+        $requestStack->push(Request::create('/profile', 'POST', ['_captcha_token' => $topLevelToken]));
+        $arrayFieldForm = $factory->createNamedBuilder('profile', FormType::class)
+            ->add('name', TextType::class)
+            ->add('captcha', CaptchaType::class, ['form_code' => 'profile'])
+            ->getForm();
+        $arrayFieldForm->submit(['name' => 'Bot', 'captcha' => ['injected']]);
+        self::assertFalse($arrayFieldForm->isValid(), 'Unsynchronized array injection on CaptchaType must not fall back to top-level _captcha_token.');
+        $requestStack->pop();
     }
 
     /**

@@ -56,7 +56,18 @@ final class CaptchaType extends AbstractType
             }
 
             $submittedToken = $event->getData();
-            if (is_string($submittedToken) && trim($submittedToken) !== '') {
+            if (!$form->isSynchronized()) {
+                $honeypot = $request !== null
+                    ? $this->captchaVerifier->extractHoneypotValue($request, $this->honeypotField)
+                    : '';
+
+                $error = $this->captchaVerifier->verify(
+                    token: '',
+                    formCode: $formCode,
+                    clientIp: $request?->getClientIp(),
+                    honeypotValue: $honeypot,
+                );
+            } elseif (is_string($submittedToken) && trim($submittedToken) !== '') {
                 $honeypot = $request !== null
                     ? $this->captchaVerifier->extractHoneypotValue($request, $this->honeypotField)
                     : '';
