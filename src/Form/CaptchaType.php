@@ -86,10 +86,14 @@ final class CaptchaType extends AbstractType
             }
 
             if ($request !== null) {
-                $checked = $request->attributes->get(self::CHECKED_ATTRIBUTE);
-                $checked = is_array($checked) ? $checked : [];
-                $checked[self::checkedKey($form, $formCode)] = true;
-                $request->attributes->set(self::CHECKED_ATTRIBUTE, $checked);
+                $key = self::checkedKey($form, $formCode);
+                $mainRequest = $this->requestStack->getMainRequest();
+                foreach ($mainRequest !== null && $mainRequest !== $request ? [$request, $mainRequest] : [$request] as $targetRequest) {
+                    $checked = $targetRequest->attributes->get(self::CHECKED_ATTRIBUTE);
+                    $checked = is_array($checked) ? $checked : [];
+                    $checked[$key] = true;
+                    $targetRequest->attributes->set(self::CHECKED_ATTRIBUTE, $checked);
+                }
             }
         });
     }
@@ -105,9 +109,11 @@ final class CaptchaType extends AbstractType
         $view->vars['captcha_locale'] = $options['locale'];
         $view->vars['captcha_widget_class'] = $options['widget_class'];
 
-        $checked = $this->requestStack->getCurrentRequest()?->attributes->get(self::CHECKED_ATTRIBUTE);
-        $view->vars['captcha_token_used'] = is_array($checked)
-            && isset($checked[self::checkedKey($form, $view->vars['captcha_form_code'])]);
+        $key = self::checkedKey($form, $view->vars['captcha_form_code']);
+        $currentChecked = $this->requestStack->getCurrentRequest()?->attributes->get(self::CHECKED_ATTRIBUTE);
+        $mainChecked = $this->requestStack->getMainRequest()?->attributes->get(self::CHECKED_ATTRIBUTE);
+        $view->vars['captcha_token_used'] = (is_array($currentChecked) && isset($currentChecked[$key]))
+            || (is_array($mainChecked) && isset($mainChecked[$key]));
         if ($view->vars['captcha_token_used']) {
             // Clear consumed single-use tokens so LiveComponent extractFormValues() does not keep them in props.
             $view->vars['value'] = '';

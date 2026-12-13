@@ -152,6 +152,24 @@ final class CaptchaTypeTest extends TestCase
         $replayForm = $createForm();
         $replayForm->submit(['name' => 'Jane Doe', 'captcha' => $payload]);
         self::assertFalse($replayForm->isValid());
+        $requestStack->pop();
+
+        // LiveComponent BatchActionController executes LiveActions inside a SUB_REQUEST and renders back on the main request
+        $batchPayload = $this->solveChallenge($altcha->createChallenge(5000, 'contact'));
+        self::assertNotNull($batchPayload);
+        $mainRequest = Request::create('/_components/ContactForm/_batch', 'POST');
+        $subRequest = $mainRequest->duplicate();
+        $requestStack->push($mainRequest);
+        $requestStack->push($subRequest);
+        $batchSubForm = $createForm();
+        $batchSubForm->submit(['name' => 'Jane Doe', 'captcha' => $batchPayload]);
+        self::assertTrue($batchSubForm->isValid());
+        $requestStack->pop(); // sub-request popped before LiveComponent renders final response on main request
+
+        $mainRenderedView = $createForm()->createView()['captcha'];
+        self::assertTrue($mainRenderedView->vars['captcha_token_used'], 'Token checked in a _batch sub-request must reset widget when rendered on main request');
+        self::assertSame('', $mainRenderedView->vars['value']);
+        $requestStack->pop();
     }
 
     public function testTokenSubmittedUnderFieldNameIsVerifiedAndThemeBindsFieldName(): void

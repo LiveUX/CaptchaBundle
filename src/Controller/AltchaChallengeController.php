@@ -56,12 +56,15 @@ final readonly class AltchaChallengeController
             }
 
             if (!$limit->isAccepted()) {
-                $message = $this->translator !== null
-                    ? $this->translator->trans('error.rate_limited', [], CaptchaVerifier::TRANSLATION_DOMAIN)
-                    : 'Too many verification requests. Please wait a moment.';
-
-                if ($message === 'error.rate_limited') {
-                    $message = 'Too many verification requests. Please wait a moment.';
+                $message = 'Too many verification requests. Please wait a moment.';
+                if ($this->translator !== null) {
+                    try {
+                        $translated = trim($this->translator->trans('error.rate_limited', [], CaptchaVerifier::TRANSLATION_DOMAIN));
+                        if ($translated !== '' && $translated !== '0' && $translated !== 'error.rate_limited') {
+                            $message = $translated;
+                        }
+                    } catch (\Throwable) {
+                    }
                 }
 
                 $now = $this->clock !== null ? $this->clock->now()->getTimestamp() : time();

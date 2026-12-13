@@ -50,6 +50,7 @@ use Symfony\Component\Security\Http\Authenticator\Passport\SelfValidatingPasspor
 use Symfony\Component\Security\Http\Authenticator\RememberMeAuthenticator;
 use Symfony\Component\Security\Http\Event\CheckPassportEvent;
 use Symfony\Component\Security\Http\HttpUtils;
+use Symfony\Contracts\Translation\TranslatorInterface;
 
 final class CaptchaSecurityHardeningTest extends TestCase
 {
@@ -191,6 +192,16 @@ final class CaptchaSecurityHardeningTest extends TestCase
         // Malformed JSON response rejects without throwing or retrying.
         self::assertFalse($turnstile->verify('secret', 'token-bad-json'));
         self::assertCount(7, $bodies);
+
+        // Transient 503 edge error retries once with same idempotency_key, while 400 does not retry
+        $responses[] = new MockResponse('Service Unavailable', ['http_code' => 503]);
+        $responses[] = new MockResponse(json_encode(['success' => true], \JSON_THROW_ON_ERROR));
+        $responses[] = new MockResponse('Bad Request', ['http_code' => 400]);
+        self::assertTrue($turnstile->verify('secret', 'token-503-retry'));
+        self::assertCount(9, $bodies);
+        self::assertSame($bodies[7]['idempotency_key'], $bodies[8]['idempotency_key']);
+        self::assertFalse($turnstile->verify('secret', 'token-400-no-retry'));
+        self::assertCount(10, $bodies);
     }
 
     public function testVerifyRequestReadsJsonLoginBodiesSafely(): void
@@ -1298,6 +1309,56 @@ final class CaptchaSecurityHardeningTest extends TestCase
         self::assertSame(200, $ipChallengeController($v4Plain)->getStatusCode());
         $v4Mapped = Request::create('/_captcha/altcha-challenge', 'GET', ['form' => 'login'], server: ['REMOTE_ADDR' => '::ffff:203.0.113.9']);
         self::assertSame(429, $ipChallengeController($v4Mapped)->getStatusCode());
+
+        // 11. CaptchaVerifier and AltchaChallengeController guarantee non-empty/truthy error strings even on "0"/blank/throwing translators
+        $falsyTranslator = new class implements TranslatorInterface {
+            private int $call = 0;
+
+            /**
+             * @param array<string, mixed> $parameters
+             */
+            public function trans(string $id, array $parameters = [], ?string $domain = null, ?string $locale = null): string
+            {
+                ++$this->call;
+
+                return match ($this->call) {
+                    1 => '   ',
+                    2 => '0',
+                    default => throw new \RuntimeException('Translation DB offline'),
+                };
+            }
+
+            public function getLocale(): string
+            {
+                return 'en';
+            }
+        };
+        $safeTranslatedVerifier = new CaptchaVerifier(
+            new StaticCaptchaSettingsProvider(new CaptchaSettings(
+                provider: CaptchaProvider::ALTCHA,
+                enabledForms: ['login'],
+            )),
+            new AltchaService('strong-secret', new ArrayAdapter(), 600),
+            new TurnstileService(new MockHttpClient()),
+            translator: $falsyTranslator,
+        );
+        $errBlank = $safeTranslatedVerifier->verify('', 'login');
+        $errZero = $safeTranslatedVerifier->verify('', 'login');
+        $errThrown = $safeTranslatedVerifier->verify('', 'login');
+        self::assertSame('Please complete the security verification.', $errBlank);
+        self::assertSame('Please complete the security verification.', $errZero);
+        self::assertSame('Please complete the security verification.', $errThrown);
+
+        $throwing429Controller = new AltchaChallengeController(
+            new AltchaService('strong-secret', new ArrayAdapter(), 600),
+            new StaticCaptchaSettingsProvider(new CaptchaSettings(
+                provider: CaptchaProvider::ALTCHA,
+                enabledForms: ['login'],
+            )),
+            $ipLimiter,
+            translator: $falsyTranslator,
+        );
+        self::assertSame(429, $throwing429Controller($v4Mapped)->getStatusCode());
     }
 
     /**

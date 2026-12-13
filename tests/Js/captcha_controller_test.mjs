@@ -667,6 +667,14 @@ test('Stimulus controller executes solveAltcha, #setToken, reset, and disconnect
         errCtrl.serverErrorValueChanged('Rate limited.');
         assert.equal(errRoot.classList.contains('liveux-captcha--error'), true);
         assert.equal(errMsg.textContent, 'Rate limited.');
+
+        let autoSolveTriggered = false;
+        errCtrl.solveAltcha = async () => {
+            autoSolveTriggered = true;
+            return true;
+        };
+        errCtrl.modeValueChanged('auto');
+        assert.equal(autoSolveTriggered, true, 'Switching ALTCHA mode dynamically to auto must trigger solveAltcha()');
     } finally {
         errCtrl.disconnect();
     }

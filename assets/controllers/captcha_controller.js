@@ -463,9 +463,17 @@ export default class extends Controller {
         }
     }
 
-    modeValueChanged() {
-        if (this._disconnected === false && this.providerValue === 'turnstile') {
-            void this.#mountTurnstile();
+    modeValueChanged(value) {
+        if (this._disconnected === false) {
+            if (this.providerValue === 'turnstile') {
+                void this.#mountTurnstile();
+            } else if (
+                this.providerValue === 'altcha'
+                && (value === 'auto' || value === 'invisible')
+                && (!this.hasTokenInputTarget || this.tokenInputTarget.value === '')
+            ) {
+                void this.solveAltcha();
+            }
         }
     }
 
@@ -614,6 +622,8 @@ export default class extends Controller {
                                 }
                                 this._form.submit();
                             }
+                        } else if (!ok && !this._disconnected && this.hasAltchaButtonTarget) {
+                            this.altchaButtonTarget.focus();
                         }
                     })
                     .finally(() => {

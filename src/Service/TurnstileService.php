@@ -197,6 +197,13 @@ final readonly class TurnstileService
                 ]);
                 // Read both status and body inside the retry block so mid-stream network resets also retry idempotently.
                 $status = $response->getStatusCode();
+                if (in_array($status, [500, 502, 503, 504], true) && $attempt < self::MAX_ATTEMPTS) {
+                    $this->logger?->info('Cloudflare Turnstile returned a transient 5xx status; retrying with the same idempotency key.', [
+                        'status' => $status,
+                    ]);
+
+                    continue;
+                }
                 $content = $status === 200 ? $response->getContent(false) : '';
 
                 return ['status' => $status, 'content' => $content];

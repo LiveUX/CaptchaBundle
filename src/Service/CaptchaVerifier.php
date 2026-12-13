@@ -52,6 +52,8 @@ final readonly class CaptchaVerifier
     /**
      * Safely extracts CAPTCHA token and honeypot values from an HTTP request without throwing
      * BadRequestException on non-scalar array payloads, and verifies them.
+     *
+     * @return non-empty-string|null
      */
     public function verifyRequest(
         Request $request,
@@ -166,7 +168,9 @@ final readonly class CaptchaVerifier
     }
 
     /**
-     * Returns null when verification succeeds, or a user-facing error message when it fails.
+     * Returns null when verification succeeds, or a non-empty user-facing error message when it fails.
+     *
+     * @return non-empty-string|null
      */
     public function verify(
         ?string $token,
@@ -253,14 +257,24 @@ final readonly class CaptchaVerifier
         );
     }
 
+    /**
+     * @param non-empty-string $fallback
+     *
+     * @return non-empty-string
+     */
     private function translate(string $key, string $fallback): string
     {
         if ($this->translator === null) {
             return $fallback;
         }
 
-        $translated = $this->translator->trans($key, [], self::TRANSLATION_DOMAIN);
+        try {
+            $translated = trim($this->translator->trans($key, [], self::TRANSLATION_DOMAIN));
+        } catch (\Throwable) {
+            return $fallback;
+        }
 
-        return $translated === $key ? $fallback : $translated;
+        // Never return empty or "0" (falsy in PHP) so callers checking truthiness cannot accidentally bypass failures.
+        return ($translated === '' || $translated === '0' || $translated === $key) ? $fallback : $translated;
     }
 }
