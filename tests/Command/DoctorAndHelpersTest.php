@@ -19,6 +19,8 @@ use Symfony\Component\Console\Command\Command;
 use Symfony\Component\Console\Tester\CommandTester;
 use Symfony\Component\Lock\LockFactory;
 use Symfony\Component\Lock\Store\InMemoryStore;
+use Symfony\Component\Routing\Exception\MissingMandatoryParametersException;
+use Symfony\Component\Routing\Generator\UrlGeneratorInterface;
 
 final class DoctorAndHelpersTest extends TestCase
 {
@@ -167,6 +169,22 @@ final class DoctorAndHelpersTest extends TestCase
         $mismatchTester->execute(['--skip-self-test' => true]);
         $mismatchDisplay = (string) preg_replace('/\s+/', ' ', $mismatchTester->getDisplay());
         self::assertStringContainsString('app_login (user_login)', $mismatchDisplay);
+
+        // Localized route prefix (e.g. /{_locale}/_captcha) throwing MissingMandatoryParametersException in CLI must not crash doctor
+        $localizedUrlGen = $this->createStub(UrlGeneratorInterface::class);
+        $localizedUrlGen->method('generate')->willThrowException(new MissingMandatoryParametersException('liveux_captcha_altcha_challenge', ['_locale']));
+        $localizedCommand = new DoctorCommand(
+            new StaticCaptchaSettingsProvider(new CaptchaSettings(
+                provider: CaptchaProvider::ALTCHA,
+                enabledForms: ['login'],
+            )),
+            new AltchaService('doctor-secret', new ArrayAdapter(), 600),
+            urlGenerator: $localizedUrlGen,
+            inlineChallenge: false,
+        );
+        $localizedTester = new CommandTester($localizedCommand);
+        self::assertSame(Command::SUCCESS, $localizedTester->execute(['--skip-self-test' => true]));
+        self::assertStringContainsString('mounted (parameterized route prefix)', (string) preg_replace('/\s+/', ' ', $localizedTester->getDisplay()));
     }
 
     public function testTwigExtensionExposesHelperFunctions(): void

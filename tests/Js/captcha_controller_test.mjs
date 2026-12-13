@@ -603,6 +603,29 @@ test('Stimulus controller executes solveAltcha, #setToken, reset, and disconnect
         await new Promise((r) => setTimeout(r, 0));
         assert.equal(requestSubmitCount, 1, 'Form must auto-submit via requestSubmit() once in-flight checkbox solve finishes');
 
+        // Already-cancelled submit event (event.defaultPrevented) or disabled fieldset input must not block or re-submit
+        let cancelledPreventedAgain = false;
+        submitHandler({
+            defaultPrevented: true,
+            preventDefault: () => {
+                cancelledPreventedAgain = true;
+            },
+            stopImmediatePropagation: () => {},
+        });
+        assert.equal(cancelledPreventedAgain, false, 'Already-cancelled submit event must be ignored');
+
+        fastToken.matches = (sel) => sel === ':disabled';
+        let disabledPrevented = false;
+        submitHandler({
+            defaultPrevented: false,
+            preventDefault: () => {
+                disabledPrevented = true;
+            },
+            stopImmediatePropagation: () => {},
+        });
+        assert.equal(disabledPrevented, false, 'Disabled fieldset token input must not block form submission');
+        fastToken.matches = undefined;
+
         // Even if Idiomorph already synced tokenInput.value to "" during a LiveComponent re-render, reset() must notify valueStore
         fastToken.value = '';
         const eventsBeforeReset = fastToken._dispatched.length;

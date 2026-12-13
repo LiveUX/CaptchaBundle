@@ -44,6 +44,7 @@ use Symfony\Component\Routing\Route;
 use Symfony\Component\Routing\RouteCollection;
 use Symfony\Component\Security\Core\Exception\CustomUserMessageAuthenticationException;
 use Symfony\Component\Security\Http\Authenticator\AuthenticatorInterface;
+use Symfony\Component\Security\Http\Authenticator\JsonLoginAuthenticator;
 use Symfony\Component\Security\Http\Authenticator\Passport\Badge\UserBadge;
 use Symfony\Component\Security\Http\Authenticator\Passport\SelfValidatingPassport;
 use Symfony\Component\Security\Http\Authenticator\RememberMeAuthenticator;
@@ -1217,6 +1218,51 @@ final class CaptchaSecurityHardeningTest extends TestCase
             self::fail('Blank altcha.hmac_namespace must be rejected at compile time.');
         } catch (InvalidConfigurationException) {
             $this->addToAssertionCount(1);
+        }
+
+        // 9. LoginCaptchaSubscriber enforces CAPTCHA on non-POST JsonLoginAuthenticator requests (PUT/GET JSON bypass prevention)
+        // and catches exceptions thrown by HttpUtils::checkRequestPath() on unrelated routes (Symfony 6.4 safety).
+        $jsonLoginAuth = (new \ReflectionClass(JsonLoginAuthenticator::class))->newInstanceWithoutConstructor();
+        $getJsonReq = Request::create('/auth/login_check', 'GET', server: ['CONTENT_TYPE' => 'application/json'], content: '{"username":"u","password":"p"}');
+        $stack->push($getJsonReq);
+        try {
+            // Safe GET on non-JsonLoginAuthenticator skips CAPTCHA
+            $subscriber->onCheckPassport(new CheckPassportEvent($auth, $passport));
+            // Safe GET on JsonLoginAuthenticator MUST enforce CAPTCHA
+            $subscriber->onCheckPassport(new CheckPassportEvent($jsonLoginAuth, $passport));
+            self::fail('JsonLoginAuthenticator GET request without CAPTCHA must be rejected.');
+        } catch (CustomUserMessageAuthenticationException) {
+            $this->addToAssertionCount(1);
+        } finally {
+            $stack->pop();
+        }
+
+        $putReq = Request::create('/auth/login_check', 'PUT', ['_captcha_token' => '']);
+        $stack->push($putReq);
+        try {
+            $subscriber->onCheckPassport(new CheckPassportEvent($auth, $passport));
+            self::fail('PUT login request without CAPTCHA must be rejected.');
+        } catch (CustomUserMessageAuthenticationException) {
+            $this->addToAssertionCount(1);
+        } finally {
+            $stack->pop();
+        }
+
+        // Broken/unmatched HttpUtils without UrlMatcher throwing Error/Exception on unrelated POST route must not crash
+        $throwingHttpUtils = new HttpUtils();
+        $safeSubscriber = new LoginCaptchaSubscriber(
+            $verifier,
+            $stack,
+            ['parameterized_login_route' => 'login'],
+            httpUtils: $throwingHttpUtils,
+        );
+        $unrelatedPost = Request::create('/api/orders/42', 'POST');
+        $stack->push($unrelatedPost);
+        try {
+            $safeSubscriber->onCheckPassport(new CheckPassportEvent($auth, $passport));
+            $this->addToAssertionCount(1);
+        } finally {
+            $stack->pop();
         }
     }
 

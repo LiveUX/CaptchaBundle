@@ -190,7 +190,7 @@ final class CaptchaTypeTest extends TestCase
         self::assertStringContainsString(':liveModel="is_live_form', $formTheme);
         self::assertStringContainsString(':renderHoneypot="not is_live_form"', $formTheme);
         self::assertStringContainsString(':resetToken="captcha_token_used"', $formTheme);
-        self::assertStringContainsString(':serverError="captcha_token_used', $formTheme);
+        self::assertStringContainsString(':serverError="is_live_form and captcha_token_used', $formTheme);
         self::assertStringContainsString('data-liveux--captcha-server-error-value', (string) file_get_contents($root . '/templates/components/captcha_widget.html.twig'));
         self::assertStringContainsString('data-liveux--captcha-reset-nonce-value', (string) file_get_contents($root . '/templates/components/captcha_widget.html.twig'));
         self::assertStringContainsString('name="{{ this.tokenInputName }}"', (string) file_get_contents($root . '/templates/components/captcha_widget.html.twig'));

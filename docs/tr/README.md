@@ -69,7 +69,7 @@ Eğer sağlayıcı olarak `turnstile` seçilmiş ancak `site_key` veya `secret_k
 ## 2. Gereksinimler
 
 - PHP 8.3 veya üzeri
-- Symfony 6.4, 7.2 veya 8.x
+- Symfony 6.4, 7.x veya 8.x
 - `symfony/twig-bundle`, `symfony/ux-twig-component`, `symfony/stimulus-bundle`
 - İsteğe bağlı (önerilen) paketler:
   - `symfony/asset-mapper`: Build aracı (Webpack/Vite) olmadan JS ve CSS yüklemek için
@@ -312,7 +312,7 @@ Herhangi bir `<form>` etiketinin içine `<twig:LiveUX:CaptchaWidget />` eklemeni
 | Özellik | Tip | Varsayılan | Açıklama |
 | :--- | :--- | :--- | :--- |
 | `form` | `string` | `''` (zorunlu) | `enabled_forms` listesinde kontrol edilecek form kodu. |
-| `mode` | `string\|null` | `widget.mode` (`checkbox`) | ALTCHA modu: `checkbox`, `compact`, `auto` veya `invisible`. |
+| `mode` | `string\|null` | `widget.mode` (`checkbox`) | Widget modu: `checkbox`, `compact`, `auto` veya `invisible` (Turnstile için `interaction-only` uygular). |
 | `skin` | `string\|null` | `widget.skin` (`default`) | Görünüm teması: `default`, `shadcn`, `bootstrap`, `minimal` veya `unstyled`. |
 | `theme` | `string\|null` | `widget.theme` (`auto`) | Renk şeması: `auto`, `light` veya `dark`. |
 | `turnstileSize` | `string\|null` | `widget.turnstile_size` (`normal`) | Turnstile boyutu: `normal`, `compact` veya `flexible`. |

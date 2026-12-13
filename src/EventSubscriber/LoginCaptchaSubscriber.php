@@ -9,6 +9,7 @@ use Symfony\Component\EventDispatcher\EventSubscriberInterface;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\RequestStack;
 use Symfony\Component\Security\Core\Exception\CustomUserMessageAuthenticationException;
+use Symfony\Component\Security\Http\Authenticator\JsonLoginAuthenticator;
 use Symfony\Component\Security\Http\Authenticator\RememberMeAuthenticator;
 use Symfony\Component\Security\Http\Event\CheckPassportEvent;
 use Symfony\Component\Security\Http\HttpUtils;
@@ -64,7 +65,12 @@ final readonly class LoginCaptchaSubscriber implements EventSubscriberInterface
         }
 
         $request = $this->requestStack->getCurrentRequest();
-        if ($request === null || !$request->isMethod('POST')) {
+        // JsonLoginAuthenticator::supports() does not restrict HTTP methods, so enforce CAPTCHA on every method for json_login
+        // and on all unsafe methods (POST, PUT, PATCH, DELETE) for other authenticators.
+        if (
+            $request === null
+            || ($request->isMethodSafe() && !$event->getAuthenticator() instanceof JsonLoginAuthenticator)
+        ) {
             return;
         }
 
@@ -131,8 +137,16 @@ final readonly class LoginCaptchaSubscriber implements EventSubscriberInterface
 
         if ($this->httpUtils !== null) {
             foreach ($this->routeFormMap as $configuredRouteOrPath => $formCode) {
-                if (!str_starts_with($configuredRouteOrPath, '/') && $this->httpUtils->checkRequestPath($request, $configuredRouteOrPath)) {
-                    return $formCode;
+                if (str_starts_with($configuredRouteOrPath, '/')) {
+                    continue;
+                }
+                try {
+                    if ($this->httpUtils->checkRequestPath($request, $configuredRouteOrPath)) {
+                        return $formCode;
+                    }
+                } catch (\Throwable) {
+                    // Guard against RouteNotFoundException or MissingMandatoryParametersException on unrelated routes (Symfony 6.4).
+                    continue;
                 }
             }
         }

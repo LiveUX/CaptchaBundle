@@ -15,6 +15,7 @@ use Symfony\Component\Console\Input\InputInterface;
 use Symfony\Component\Console\Input\InputOption;
 use Symfony\Component\Console\Output\OutputInterface;
 use Symfony\Component\Console\Style\SymfonyStyle;
+use Symfony\Component\Routing\Exception\ExceptionInterface;
 use Symfony\Component\Routing\Exception\RouteNotFoundException;
 use Symfony\Component\Routing\Generator\UrlGeneratorInterface;
 
@@ -64,14 +65,17 @@ final class DoctorCommand extends Command
         $lockoutFallback = $settings->provider === CaptchaProvider::TURNSTILE && !$settings->hasTurnstileKeys();
 
         $challengeRoute = 'not mounted (optional when inline_challenge is enabled)';
+        $routeMounted = false;
         if ($this->urlGenerator !== null) {
             try {
                 $challengeRoute = $this->urlGenerator->generate('liveux_captcha_altcha_challenge');
+                $routeMounted = true;
             } catch (RouteNotFoundException) {
+            } catch (ExceptionInterface) {
+                $challengeRoute = 'mounted (parameterized route prefix)';
+                $routeMounted = true;
             }
         }
-
-        $routeMounted = !str_starts_with($challengeRoute, 'not mounted');
 
         $io->definitionList(
             ['Settings Provider' => $this->settingsProvider::class],

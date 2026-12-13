@@ -541,11 +541,26 @@ export default class extends Controller {
             });
         };
         this._onFormFocus = () => {
+            if (
+                this.hasTokenInputTarget
+                && (this.tokenInputTarget.disabled || this.tokenInputTarget.matches?.(':disabled'))
+            ) {
+                return;
+            }
             if (!this.hasTokenInputTarget || this.tokenInputTarget.value === '') {
                 void this.solveAltcha();
             }
         };
         this._onFormSubmit = (event) => {
+            if (event.defaultPrevented) {
+                return;
+            }
+            if (
+                this.hasTokenInputTarget
+                && (this.tokenInputTarget.disabled || this.tokenInputTarget.matches?.(':disabled'))
+            ) {
+                return;
+            }
             this.#showMessage('');
             if (!this.hasTokenInputTarget || this.tokenInputTarget.value !== '') {
                 if (this._inlineChallengeUsed) {

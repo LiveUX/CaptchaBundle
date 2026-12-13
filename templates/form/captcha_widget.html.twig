@@ -12,7 +12,7 @@
         :liveModel="is_live_form and full_name != '' ? full_name : null"
         :renderHoneypot="not is_live_form"
         :resetToken="captcha_token_used"
-        :serverError="captcha_token_used and errors|length > 0 ? (errors|first).message : null"
+        :serverError="is_live_form and captcha_token_used and errors|length > 0 ? (errors|first).message : null"
         :mode="captcha_mode"
         :skin="captcha_skin"
         :theme="captcha_theme"

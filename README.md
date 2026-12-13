@@ -69,7 +69,7 @@ If `turnstile` is selected while `site_key` or `secret_key` is empty, the bundle
 ## 2. Requirements
 
 - PHP 8.3 or newer
-- Symfony 6.4, 7.2, or 8.x
+- Symfony 6.4, 7.x, or 8.x
 - `symfony/twig-bundle`, `symfony/ux-twig-component`, `symfony/stimulus-bundle`
 - Optional:
   - `symfony/asset-mapper` for zero-build JS and CSS loading
@@ -312,7 +312,7 @@ Place `<twig:LiveUX:CaptchaWidget />` inside any `<form>` tag:
 | Prop | Type | Default | Description |
 | :--- | :--- | :--- | :--- |
 | `form` | `string` | `''` (required) | Form code checked against `enabled_forms`. |
-| `mode` | `string\|null` | `widget.mode` (`checkbox`) | ALTCHA mode: `checkbox`, `compact`, `auto`, or `invisible`. |
+| `mode` | `string\|null` | `widget.mode` (`checkbox`) | Widget mode: `checkbox`, `compact`, `auto`, or `invisible` (sets `interaction-only` on Turnstile). |
 | `skin` | `string\|null` | `widget.skin` (`default`) | Visual skin: `default`, `shadcn`, `bootstrap`, `minimal`, or `unstyled`. |
 | `theme` | `string\|null` | `widget.theme` (`auto`) | Color scheme: `auto`, `light`, or `dark`. |
 | `turnstileSize` | `string\|null` | `widget.turnstile_size` (`normal`) | Cloudflare Turnstile size: `normal`, `compact`, or `flexible`. |
