@@ -356,3 +356,13 @@
         animation: none;
     }
 }
+
+@media (forced-colors: active) {
+    .liveux-captcha__icon--ok {
+        border: 1px solid Highlight;
+    }
+
+    .liveux-captcha__altcha:focus-visible {
+        outline-color: Highlight;
+    }
+}

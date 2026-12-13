@@ -21,6 +21,7 @@ use Symfony\Component\Form\PreloadedExtension;
 use Symfony\Component\HttpClient\MockHttpClient;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\RequestStack;
+use Symfony\Component\OptionsResolver\Exception\InvalidOptionsException;
 
 final class CaptchaTypeTest extends TestCase
 {
@@ -351,6 +352,10 @@ final class CaptchaTypeTest extends TestCase
         $arrayFieldForm->submit(['name' => 'Bot', 'captcha' => ['injected']]);
         self::assertFalse($arrayFieldForm->isValid(), 'Unsynchronized array injection on CaptchaType must not fall back to top-level _captcha_token.');
         $requestStack->pop();
+
+        // 8. Passing compound=true to CaptchaType fails fast at form build time
+        $this->expectException(InvalidOptionsException::class);
+        $factory->createBuilder(CaptchaType::class, null, ['compound' => true]);
     }
 
     /**

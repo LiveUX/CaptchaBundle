@@ -185,6 +185,7 @@ final readonly class TurnstileService
             $attemptTimeout = $attempt === 1 ? $timeout : min($timeout, 10.0);
             try {
                 $response = $this->httpClient->request('POST', self::VERIFY_URL, [
+                    'headers' => ['Accept' => 'application/json'],
                     'body' => $body,
                     'timeout' => $attemptTimeout,
                     'max_duration' => $attemptTimeout,

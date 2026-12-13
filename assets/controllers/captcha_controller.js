@@ -868,7 +868,7 @@ export default class extends Controller {
                     return false;
                 }
 
-                if (foundNumber < 0) {
+                if (!Number.isInteger(foundNumber) || foundNumber < 0 || foundNumber > max) {
                     throw new Error('Challenge could not be solved.');
                 }
 
@@ -1023,6 +1023,11 @@ export default class extends Controller {
             throw new Error('No fresh ALTCHA challenge available.');
         }
 
+        const endpointUrl = this.challengeUrlValue.trim();
+        if (endpointUrl === '' || (/^[a-z][a-z0-9+.-]*:/i.test(endpointUrl) && !/^https?:/i.test(endpointUrl))) {
+            throw new Error('Invalid ALTCHA challenge URL scheme.');
+        }
+
         const fetchController = new AbortController();
         const onParentAbort = () => fetchController.abort();
         if (signal) {
@@ -1036,7 +1041,7 @@ export default class extends Controller {
 
         let response;
         try {
-            response = await fetch(this.challengeUrlValue, {
+            response = await fetch(endpointUrl, {
                 method: 'GET',
                 credentials: 'same-origin',
                 cache: 'no-store',

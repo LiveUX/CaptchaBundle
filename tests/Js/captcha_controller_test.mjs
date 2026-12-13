@@ -95,6 +95,7 @@ test('CSS exposes compact error message, Turnstile state borders, and reduced-mo
     assert.match(cssCode, /\.liveux-captcha--mode-invisible:not\(\.liveux-captcha--error\) \.liveux-captcha__turnstile/);
     assert.match(cssCode, /@supports \(background: color-mix\(/);
     assert.match(cssCode, /@media \(prefers-reduced-motion: reduce\)/);
+    assert.match(cssCode, /@media \(forced-colors: active\)/);
 });
 
 test('assets/package.json satisfies both Symfony AssetMapper and Webpack Encore stimulus-bridge contracts', () => {
@@ -707,6 +708,15 @@ test('Stimulus controller executes solveAltcha, #setToken, reset, and disconnect
             json: async () => ({}),
         });
         assert.equal(await errCtrl.solveAltcha(), false, 'HTML firewall redirect response on challenge endpoint must fail fast');
+
+        let fetchCalledForBadScheme = false;
+        sandbox.fetch = async () => {
+            fetchCalledForBadScheme = true;
+            return { ok: true, json: async () => ({}) };
+        };
+        errCtrl.challengeUrlValue = 'data:application/json,{}';
+        assert.equal(await errCtrl.solveAltcha(), false, 'Non-HTTP(S) challengeUrlValue scheme must be rejected');
+        assert.equal(fetchCalledForBadScheme, false, 'fetch() must not be invoked for disallowed URL schemes');
     } finally {
         errCtrl.disconnect();
     }

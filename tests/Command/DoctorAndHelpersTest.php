@@ -185,6 +185,13 @@ final class DoctorAndHelpersTest extends TestCase
         $localizedTester = new CommandTester($localizedCommand);
         self::assertSame(Command::SUCCESS, $localizedTester->execute(['--skip-self-test' => true]));
         self::assertStringContainsString('mounted (parameterized route prefix)', (string) preg_replace('/\s+/', ' ', $localizedTester->getDisplay()));
+
+        // Weak or default placeholder APP_SECRET triggers a doctor warning while 16+ byte random secret does not
+        $placeholderAltcha = new AltchaService('ThisTokenIsNotSoSecretChangeIt', new ArrayAdapter(), 600);
+        self::assertTrue($placeholderAltcha->hasWeakSecret());
+        $strongAltcha = new AltchaService('f4a9c2e81b7d0365a8e4c1902b7f6d31', new ArrayAdapter(), 600);
+        self::assertFalse($strongAltcha->hasWeakSecret());
+        self::assertStringContainsString('shorter than 16 bytes or uses a default placeholder', (string) preg_replace('/\s+/', ' ', $localizedTester->getDisplay()));
     }
 
     public function testTwigExtensionExposesHelperFunctions(): void

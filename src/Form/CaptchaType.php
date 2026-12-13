@@ -175,6 +175,7 @@ final class CaptchaType extends AbstractType
         $resolver->setAllowedValues('skin', [null, 'default', 'shadcn', 'bootstrap', 'minimal', 'unstyled']);
         $resolver->setAllowedValues('theme', [null, 'auto', 'light', 'dark']);
         $resolver->setAllowedValues('turnstile_size', [null, 'normal', 'compact', 'flexible']);
+        $resolver->setAllowedValues('compound', [false]);
     }
 
     public function getBlockPrefix(): string

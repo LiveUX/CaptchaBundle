@@ -20,8 +20,19 @@ final readonly class AltchaService
     private const string SCOPE_PATTERN = '/^[a-zA-Z0-9_.:-]{1,64}\z/';
     private const int MAX_NUMBER = 200_000;
 
+    private const array KNOWN_WEAK_SECRETS = [
+        'thistokenisnotsosecretchangeit',
+        'changeme',
+        'change_me',
+        'change-me',
+        'secret',
+        'app_secret',
+        'your_secret_here',
+    ];
+
     private string $derivedHmacKey;
     private bool $hasValidSecret;
+    private bool $weakSecret;
 
     public function __construct(
         string $secret,
@@ -35,6 +46,10 @@ final readonly class AltchaService
         $cleanSecret = trim($secret);
         $cleanNamespace = trim($hmacNamespace) !== '' ? trim($hmacNamespace) : 'liveux_captcha_altcha_hmac_v1';
         $this->hasValidSecret = $cleanSecret !== '';
+        $this->weakSecret = $this->hasValidSecret && (
+            strlen($cleanSecret) < 16
+            || in_array(strtolower($cleanSecret), self::KNOWN_WEAK_SECRETS, true)
+        );
         $this->derivedHmacKey = $this->hasValidSecret
             ? hash_hkdf('sha256', $cleanSecret, 32, $cleanNamespace)
             : '';
@@ -48,6 +63,11 @@ final readonly class AltchaService
     public function hasValidSecret(): bool
     {
         return $this->hasValidSecret;
+    }
+
+    public function hasWeakSecret(): bool
+    {
+        return $this->weakSecret;
     }
 
     /**
