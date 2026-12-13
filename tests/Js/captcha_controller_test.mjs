@@ -83,6 +83,7 @@ test('CSS exposes compact error message, Turnstile state borders, and reduced-mo
     assert.match(cssCode, /\.liveux-captcha--mode-compact\.liveux-captcha--error \.liveux-captcha__status/);
     assert.match(cssCode, /\.liveux-captcha--error \.liveux-captcha__turnstile/);
     assert.match(cssCode, /\.liveux-captcha--verified \.liveux-captcha__turnstile/);
+    assert.match(cssCode, /\.liveux-captcha--mode-invisible:not\(\.liveux-captcha--error\) \.liveux-captcha__turnstile/);
     assert.match(cssCode, /@supports \(background: color-mix\(/);
     assert.match(cssCode, /@media \(prefers-reduced-motion: reduce\)/);
 });
@@ -471,13 +472,26 @@ test('Stimulus controller executes solveAltcha, #setToken, reset, and disconnect
     assert.equal(tsToken.value, '');
     assert.equal(tsRoot.classList.contains('liveux-captcha--verified'), false);
 
-    // Dynamic themeValueChanged after connect must sync dataset.liveuxTheme and re-mount Turnstile
+    // Dynamic theme/locale/size/mode changes must clear stale Turnstile tokens and apply appearance=interaction-only in invisible mode
+    capturedRenderOptions.callback('ts-stale-before-remount');
+    assert.equal(tsToken.value, 'ts-stale-before-remount');
     tsRoot.dataset = {};
     tsCtrl.themeValue = 'light';
+    tsCtrl.modeValue = 'invisible';
+    tsCtrl.localeValue = 'en_US';
+    tsCtrl.turnstileSizeValue = 'flexible';
     tsCtrl.themeValueChanged('light');
+    tsCtrl.localeValueChanged();
+    tsCtrl.turnstileSizeValueChanged();
+    tsCtrl.modeValueChanged();
     await new Promise((r) => setTimeout(r, 0));
     assert.equal(tsRoot.dataset.liveuxTheme, 'light');
     assert.equal(capturedRenderOptions?.theme, 'light');
+    assert.equal(capturedRenderOptions?.language, 'en-us');
+    assert.equal(capturedRenderOptions?.size, 'flexible');
+    assert.equal(capturedRenderOptions?.appearance, 'interaction-only');
+    assert.equal(tsToken.value, '', 'Remounting Turnstile must clear any stale token from the destroyed widget');
+    assert.equal(tsRoot.classList.contains('liveux-captcha--verified'), false);
 
     // siteKeyValueChanged while Turnstile mount is in-flight must pick up the latest siteKey instead of dropping the update
     tsCtrl._mountingTurnstile = true;
@@ -596,5 +610,32 @@ test('Stimulus controller executes solveAltcha, #setToken, reset, and disconnect
         assert.equal(fastToken._dispatched.length, eventsBeforeReset + 2, 'reset() must force-dispatch input and change so LiveComponent valueStore clears stale tokens');
     } finally {
         fastCtrl.disconnect();
+    }
+
+    // Initial serverErrorValue on mount (e.g. Turbo 422 / classic POST re-render) and dynamic serverErrorValueChanged
+    const errRoot = createElementMock();
+    const errMsg = createElementMock();
+    const errCtrl = new sandbox.CaptchaController(errRoot);
+    errCtrl.providerValue = 'altcha';
+    errCtrl.modeValue = 'checkbox';
+    errCtrl.hasMessageTarget = true;
+    errCtrl.messageTarget = errMsg;
+    errCtrl.hasServerErrorValue = true;
+    errCtrl.serverErrorValue = 'Security verification expired.';
+    errCtrl.connect();
+    try {
+        assert.equal(errRoot.classList.contains('liveux-captcha--error'), true, 'Initial serverErrorValue on mount must mark widget in error state');
+        assert.equal(errMsg.textContent, 'Security verification expired.');
+        assert.equal(errMsg.hidden, false);
+
+        errCtrl.serverErrorValueChanged('');
+        assert.equal(errRoot.classList.contains('liveux-captcha--error'), false);
+        assert.equal(errMsg.hidden, true);
+
+        errCtrl.serverErrorValueChanged('Rate limited.');
+        assert.equal(errRoot.classList.contains('liveux-captcha--error'), true);
+        assert.equal(errMsg.textContent, 'Rate limited.');
+    } finally {
+        errCtrl.disconnect();
     }
 });

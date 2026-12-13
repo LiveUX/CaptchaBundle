@@ -193,7 +193,8 @@ final readonly class AltchaService
         try {
             if ($this->lockFactory !== null) {
                 $lock = $this->lockFactory->createLock(self::LOCK_PREFIX . substr($sigHash, 0, 45), 5.0);
-                if (!$lock->acquire(true)) {
+                // Non-blocking acquire rejects concurrent single-use replays immediately without stalling PHP-FPM workers.
+                if (!$lock->acquire(false)) {
                     return false;
                 }
                 $lockAcquired = true;

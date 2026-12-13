@@ -85,9 +85,20 @@ function loadTurnstileScript() {
         if (script.dataset) {
             script.dataset.liveuxTurnstile = 'loading';
         }
-        const cspNonce = document.querySelector('script[nonce]')?.nonce
-            || document.querySelector('meta[name="csp-nonce"], meta[property="csp-nonce"]')?.getAttribute('content')
-            || '';
+        let cspNonce = '';
+        if (document.scripts) {
+            for (const existingScript of document.scripts) {
+                if (existingScript.nonce) {
+                    cspNonce = existingScript.nonce;
+                    break;
+                }
+            }
+        }
+        if (!cspNonce) {
+            cspNonce = document.querySelector('script[nonce]')?.nonce
+                || document.querySelector('meta[name="csp-nonce"], meta[property="csp-nonce"]')?.getAttribute('content')
+                || '';
+        }
         if (cspNonce) {
             script.nonce = cspNonce;
         }
@@ -418,13 +429,46 @@ export default class extends Controller {
         }
     }
 
+    localeValueChanged() {
+        if (this._disconnected === false && this.providerValue === 'turnstile') {
+            void this.#mountTurnstile();
+        }
+    }
+
+    turnstileSizeValueChanged() {
+        if (this._disconnected === false && this.providerValue === 'turnstile') {
+            void this.#mountTurnstile();
+        }
+    }
+
+    modeValueChanged() {
+        if (this._disconnected === false && this.providerValue === 'turnstile') {
+            void this.#mountTurnstile();
+        }
+    }
+
     // The server renders a new nonce after it checked (and so used up) the token, e.g. after a failed LiveAction save.
     // Stimulus also reports the initial value before connect(); a fresh page has no used token, so that call is ignored.
     resetNonceValueChanged(value) {
         if (this._disconnected === false && value) {
             const message = this.serverErrorValue || '';
             this.reset();
+            if (message) {
+                this.element.classList.add('liveux-captcha--error');
+            }
             this.#showMessage(message);
+        }
+    }
+
+    serverErrorValueChanged(value) {
+        if (this._disconnected === false) {
+            if (value) {
+                this.element.classList.add('liveux-captcha--error');
+                this.#showMessage(value);
+            } else {
+                this.element.classList.remove('liveux-captcha--error');
+                this.#showMessage('');
+            }
         }
     }
 
@@ -577,6 +621,11 @@ export default class extends Controller {
                     void this.solveAltcha();
                 }
             }
+        }
+
+        if (this.hasServerErrorValue && this.serverErrorValue) {
+            this.element.classList.add('liveux-captcha--error');
+            this.#showMessage(this.serverErrorValue);
         }
     }
 
@@ -1054,6 +1103,8 @@ export default class extends Controller {
                     // ignore cleanup errors
                 }
                 this._widgetId = null;
+                this.element.classList.remove('liveux-captcha--verified');
+                this.#setToken('');
             }
 
             this.turnstileBoxTarget.replaceChildren();
@@ -1097,6 +1148,9 @@ export default class extends Controller {
             };
             if (cleanAction !== '') {
                 renderOptions.action = cleanAction;
+            }
+            if (this.modeValue === 'invisible') {
+                renderOptions.appearance = 'interaction-only';
             }
             const widgetId = turnstile.render(this.turnstileBoxTarget, renderOptions);
             if (widgetId === undefined || widgetId === null || widgetId === '') {

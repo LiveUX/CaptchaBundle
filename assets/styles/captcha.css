@@ -279,6 +279,13 @@
     display: flex;
 }
 
+.liveux-captcha--mode-invisible:not(.liveux-captcha--error) .liveux-captcha__turnstile {
+    min-height: 0;
+    padding: 0;
+    border-width: 0;
+    background: transparent;
+}
+
 /* States */
 .liveux-captcha--loading .liveux-captcha__altcha {
     cursor: wait;

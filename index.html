@@ -1496,7 +1496,7 @@
           }
         } else if (state.provider === 'turnstile') {
           const root = document.createElement('div');
-          root.className = state.skin === 'unstyled' ? '' : `liveux-captcha liveux-captcha--skin-${state.skin}`;
+          root.className = state.skin === 'unstyled' ? '' : `liveux-captcha liveux-captcha--skin-${state.skin} liveux-captcha--mode-${state.mode}`;
           root.dataset.liveuxTheme = state.theme;
           root.id = 'turnstileRoot';
 
@@ -1513,7 +1513,7 @@
             const ts = await loadTurnstile();
             if (state.provider !== 'turnstile') return;
             box.replaceChildren();
-            state.turnstileWidgetId = ts.render(box, {
+            const tsOptions = {
               sitekey: state.tsKey,
               theme: state.theme,
               size: state.tsSize,
@@ -1531,13 +1531,21 @@
                 root.classList.remove('liveux-captcha--verified');
                 $('captchaTokenInput').value = '';
               },
+              'timeout-callback': () => {
+                root.classList.remove('liveux-captcha--verified');
+                $('captchaTokenInput').value = '';
+              },
               'error-callback': () => {
                 root.classList.remove('liveux-captcha--verified');
                 root.classList.add('liveux-captcha--error');
                 $('captchaTokenInput').value = '';
                 showAlert('err', t('tsError'));
               },
-            });
+            };
+            if (state.mode === 'invisible') {
+              tsOptions.appearance = 'interaction-only';
+            }
+            state.turnstileWidgetId = ts.render(box, tsOptions);
           } catch {
             const p = document.createElement('p');
             p.className = 'liveux-captcha__turnstile-error';

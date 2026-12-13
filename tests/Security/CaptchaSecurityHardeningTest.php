@@ -74,6 +74,36 @@ final class CaptchaSecurityHardeningTest extends TestCase
         self::assertTrue($altcha->verify($payload));
         self::assertFalse($altcha->verify($payload));
 
+        // Concurrent replay while lock is held must fail immediately (non-blocking) without querying cache pool
+        $cacheQueries = 0;
+        $countingPool = new class($cacheQueries) extends ArrayAdapter {
+            public function __construct(
+                private int &$queries,
+            ) {
+                parent::__construct();
+            }
+
+            public function getItem(mixed $key): \Symfony\Component\Cache\CacheItem
+            {
+                ++$this->queries;
+
+                return parent::getItem($key);
+            }
+        };
+        $nonBlockingAltcha = new AltchaService('strong-secret', $countingPool, 600, lockFactory: $lockFactory);
+        $concurrentChallenge = $nonBlockingAltcha->createChallenge(5000);
+        $concurrentPayload = $this->solve($concurrentChallenge);
+        self::assertNotNull($concurrentPayload);
+        $heldLock = $lockFactory->createLock('liveux_altcha_lock_' . substr(hash('sha256', $concurrentChallenge['signature']), 0, 45), 5.0);
+        self::assertTrue($heldLock->acquire(false));
+        try {
+            self::assertFalse($nonBlockingAltcha->verify($concurrentPayload), 'Held signature lock must reject concurrent replay immediately.');
+            self::assertSame(0, $cacheQueries, 'Non-blocking lock rejection must short-circuit before hitting cache pool.');
+        } finally {
+            $heldLock->release();
+        }
+        self::assertTrue($nonBlockingAltcha->verify($concurrentPayload));
+
         // Fail closed when cache save returns false
         $failingItem = $this->createStub(CacheItemInterface::class);
         $failingItem->method('isHit')->willReturn(false);
