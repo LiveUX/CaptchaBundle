@@ -14,19 +14,30 @@ use Symfony\Component\HttpKernel\DataCollector\DataCollector;
 
 final class CaptchaDataCollector extends DataCollector
 {
+    private ?CaptchaSettingsProviderInterface $settingsProvider = null;
+    private ?CaptchaProfilerRecorder $recorder = null;
+    private bool $inlineChallenge = true;
+    private string $defaultMode = 'checkbox';
+    private string $defaultSkin = 'default';
+
     public function __construct(
-        private readonly CaptchaSettingsProviderInterface $settingsProvider,
-        private readonly CaptchaProfilerRecorder $recorder,
-        private readonly bool $inlineChallenge = true,
-        private readonly string $defaultMode = 'checkbox',
-        private readonly string $defaultSkin = 'default',
+        CaptchaSettingsProviderInterface $settingsProvider,
+        CaptchaProfilerRecorder $recorder,
+        bool $inlineChallenge = true,
+        string $defaultMode = 'checkbox',
+        string $defaultSkin = 'default',
     ) {
+        $this->settingsProvider = $settingsProvider;
+        $this->recorder = $recorder;
+        $this->inlineChallenge = $inlineChallenge;
+        $this->defaultMode = $defaultMode;
+        $this->defaultSkin = $defaultSkin;
         $this->data = $this->emptyData();
     }
 
     public function collect(Request $request, Response $response, ?\Throwable $exception = null): void
     {
-        $verifications = $this->recorder->getVerifications();
+        $verifications = $this->recorder !== null ? $this->recorder->getVerifications() : [];
 
         $passedCount = 0;
         $failedCount = 0;
@@ -41,6 +52,9 @@ final class CaptchaDataCollector extends DataCollector
         }
 
         try {
+            if ($this->settingsProvider === null) {
+                throw new \LogicException('CAPTCHA settings provider is not initialized.');
+            }
             $settings = $this->settingsProvider->getSettings();
             $effective = $settings->effectiveProvider();
 
@@ -79,7 +93,7 @@ final class CaptchaDataCollector extends DataCollector
 
     public function reset(): void
     {
-        $this->recorder->reset();
+        $this->recorder?->reset();
         $this->data = $this->emptyData();
     }
 

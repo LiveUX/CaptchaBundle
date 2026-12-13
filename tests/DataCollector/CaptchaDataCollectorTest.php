@@ -152,5 +152,23 @@ final class CaptchaDataCollectorTest extends TestCase
         self::assertSame('BrokenBundle', $hubSummary['label']);
         self::assertSame('warning', $hubSummary['status']);
         self::assertSame('error', $hubSummary['badge']);
+
+        // Unserialized collectors (loaded from Symfony Profiler storage without __construct) must safely support getters and reset()
+        /** @var CaptchaDataCollector $unserializedCollector */
+        $unserializedCollector = unserialize(serialize($collector));
+        self::assertSame(1, $unserializedCollector->getPassedCount());
+        self::assertSame('SQLSTATE[42S02]: Base table not found', $unserializedCollector->getSettingsError());
+        $unserializedCollector->reset();
+        self::assertSame(0, $unserializedCollector->getPassedCount());
+        self::assertNull($unserializedCollector->getSettingsError());
+
+        $hubWithPanels = new LiveUXHubDataCollector([
+            ['id' => 'liveux_captcha', 'label' => 'Captcha', 'template' => '@LiveUXCaptcha/profiler/captcha.html.twig', 'priority' => 60],
+        ]);
+        /** @var LiveUXHubDataCollector $unserializedHub */
+        $unserializedHub = unserialize(serialize($hubWithPanels));
+        self::assertCount(1, $unserializedHub->getPanels());
+        $unserializedHub->reset();
+        self::assertSame([], $unserializedHub->getPanels());
     }
 }

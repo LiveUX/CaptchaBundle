@@ -1264,6 +1264,40 @@ final class CaptchaSecurityHardeningTest extends TestCase
         } finally {
             $stack->pop();
         }
+
+        // 10. AltchaChallengeController buckets IPv6 by /64 subnet prefix and normalizes IPv4-mapped IPv6 addresses
+        $ipLimiter = new RateLimiterFactory([
+            'id' => 'test_ipv6_subnet_bucket',
+            'policy' => 'fixed_window',
+            'limit' => 1,
+            'interval' => '1 minute',
+        ], new InMemoryStorage());
+        $ipChallengeController = new AltchaChallengeController(
+            new AltchaService('strong-secret', new ArrayAdapter(), 600),
+            new StaticCaptchaSettingsProvider(new CaptchaSettings(
+                provider: CaptchaProvider::ALTCHA,
+                enabledForms: ['login'],
+            )),
+            $ipLimiter,
+        );
+
+        // First IPv6 address in 2001:db8:abcd:1234::/64 succeeds
+        $v6First = Request::create('/_captcha/altcha-challenge', 'GET', ['form' => 'login'], server: ['REMOTE_ADDR' => '2001:db8:abcd:1234::1']);
+        self::assertSame(200, $ipChallengeController($v6First)->getStatusCode());
+
+        // Rotating interface identifier within the same /64 must share the same rate-limit bucket (429)
+        $v6Rotated = Request::create('/_captcha/altcha-challenge', 'GET', ['form' => 'login'], server: ['REMOTE_ADDR' => '2001:db8:abcd:1234:ffff:1111:2222:9999']);
+        self::assertSame(429, $ipChallengeController($v6Rotated)->getStatusCode());
+
+        // Different /64 subnet gets its own bucket (200)
+        $v6OtherSubnet = Request::create('/_captcha/altcha-challenge', 'GET', ['form' => 'login'], server: ['REMOTE_ADDR' => '2001:db8:abcd:1235::1']);
+        self::assertSame(200, $ipChallengeController($v6OtherSubnet)->getStatusCode());
+
+        // IPv4 and IPv4-mapped IPv6 (::ffff:203.0.113.9) must share the same rate-limit bucket
+        $v4Plain = Request::create('/_captcha/altcha-challenge', 'GET', ['form' => 'login'], server: ['REMOTE_ADDR' => '203.0.113.9']);
+        self::assertSame(200, $ipChallengeController($v4Plain)->getStatusCode());
+        $v4Mapped = Request::create('/_captcha/altcha-challenge', 'GET', ['form' => 'login'], server: ['REMOTE_ADDR' => '::ffff:203.0.113.9']);
+        self::assertSame(429, $ipChallengeController($v4Mapped)->getStatusCode());
     }
 
     /**

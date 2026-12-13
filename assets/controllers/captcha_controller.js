@@ -149,21 +149,43 @@ function wordToHex(word) {
 }
 
 // Fast pure-JS SHA-256 fallback for non-secure HTTP contexts (e.g. local LAN testing)
-export function sha256FallbackHex(ascii) {
+export function sha256FallbackHex(input) {
     const maxWord = 4294967296;
-    const asciiBitLength = ascii.length * 8;
+    let isAscii = true;
+    for (let i = 0; i < input.length; i++) {
+        if (input.charCodeAt(i) >= 0x80) {
+            isAscii = false;
+            break;
+        }
+    }
 
-    ascii += '\x80';
-    while ((ascii.length % 64) - 56) {
-        ascii += '\x00';
+    let byteLen;
+    let wordLen;
+    let words;
+    if (isAscii || !TEXT_ENCODER) {
+        byteLen = input.length;
+        const paddedLen = byteLen + 1 + ((119 - (byteLen % 64)) % 64);
+        wordLen = (paddedLen >> 2) + 2;
+        words = wordLen <= 32 ? SHA256_MSG_BUF.fill(0, 0, wordLen) : new Int32Array(wordLen);
+        for (let i = 0; i < byteLen; i++) {
+            words[i >> 2] |= (input.charCodeAt(i) & 0xff) << ((3 - (i & 3)) << 3);
+        }
+        words[byteLen >> 2] |= 0x80 << ((3 - (byteLen & 3)) << 3);
+    } else {
+        const utf8 = TEXT_ENCODER.encode(input);
+        byteLen = utf8.length;
+        const paddedLen = byteLen + 1 + ((119 - (byteLen % 64)) % 64);
+        wordLen = (paddedLen >> 2) + 2;
+        words = wordLen <= 32 ? SHA256_MSG_BUF.fill(0, 0, wordLen) : new Int32Array(wordLen);
+        for (let i = 0; i < byteLen; i++) {
+            words[i >> 2] |= utf8[i] << ((3 - (i & 3)) << 3);
+        }
+        words[byteLen >> 2] |= 0x80 << ((3 - (byteLen & 3)) << 3);
     }
-    const wordLen = (ascii.length >> 2) + 2;
-    const words = wordLen <= 32 ? SHA256_MSG_BUF.fill(0, 0, wordLen) : new Int32Array(wordLen);
-    for (let i = 0; i < ascii.length; i++) {
-        words[i >> 2] |= ascii.charCodeAt(i) << ((3 - (i & 3)) << 3);
-    }
-    words[wordLen - 2] = (asciiBitLength / maxWord) | 0;
-    words[wordLen - 1] = asciiBitLength | 0;
+
+    const bitLength = byteLen * 8;
+    words[wordLen - 2] = (bitLength / maxWord) | 0;
+    words[wordLen - 1] = bitLength | 0;
 
     const w = SHA256_W;
     let h0 = SHA256_INIT_HASH[0];

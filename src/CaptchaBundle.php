@@ -245,7 +245,9 @@ final class CaptchaBundle extends AbstractBundle
                 ]);
 
             $services->set(CaptchaFormTypeExtension::class)
-                ->autoconfigure();
+                ->autowire()
+                ->autoconfigure()
+                ->arg('$serverParams', service('form.server_params')->nullOnInvalid());
         }
 
         if (class_exists(Command::class)) {

@@ -14,11 +14,17 @@ use Symfony\Component\HttpKernel\DataCollector\DataCollector;
 final class LiveUXHubDataCollector extends DataCollector
 {
     /**
+     * @var list<array{id: string, label: string, template: string, priority: int}>
+     */
+    private array $panels = [];
+
+    /**
      * @param list<array{id: string, label: string, template: string, priority: int}> $panels
      */
     public function __construct(
-        private readonly array $panels = [],
+        array $panels = [],
     ) {
+        $this->panels = $panels;
         $this->data = [
             'panels' => $panels,
         ];

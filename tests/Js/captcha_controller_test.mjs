@@ -21,7 +21,12 @@ function extractSha256Fallback() {
         .slice(startIdx, endIdx)
         .replace('export function sha256FallbackHex', 'function sha256FallbackHex');
 
-    const sandbox = {};
+    const sandbox = {
+        TEXT_ENCODER: new TextEncoder(),
+        Int32Array,
+        Uint8Array,
+        Array,
+    };
     vm.runInNewContext(`${snippet}\nthis.sha256FallbackHex = sha256FallbackHex;`, sandbox);
     return sandbox.sha256FallbackHex;
 }
@@ -41,10 +46,14 @@ test('Pure-JS SHA-256 fallback matches node:crypto bit-for-bit across boundary l
         '0123456789abcdef01234567?expires=1796910000&s=1&' + '13610',
         'deadbeefcafebabe00112233?expires=1796910000' + '0',
         'deadbeefcafebabe00112233?expires=1796910000&s=1' + '200000',
+        'Türkçe doğrulama şğüöçıİ',
+        'ALTCHA 🛡️ PoW 🚀',
+        'ş'.repeat(28),
+        'ş'.repeat(60),
     ];
 
     for (const input of vectors) {
-        const expected = crypto.createHash('sha256').update(input, 'latin1').digest('hex');
+        const expected = crypto.createHash('sha256').update(input, 'utf8').digest('hex');
         const actual = sha256FallbackHex(input);
         assert.equal(actual, expected, `Mismatch for input length ${input.length}`);
     }

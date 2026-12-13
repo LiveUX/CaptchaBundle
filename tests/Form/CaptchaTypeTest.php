@@ -289,6 +289,26 @@ final class CaptchaTypeTest extends TestCase
         $nestedPatchForm->submit(['shipping' => ['address' => '123 Street']], false);
         self::assertFalse($nestedPatchForm->isValid(), 'Omitting parent sub-form in PATCH must not bypass nested CaptchaType.');
         self::assertCount(1, $nestedPatchForm->get('billing')->get('captcha')->getErrors());
+        $requestStack->pop();
+
+        // 5. RequestStack-backed ServerParams reads CONTENT_LENGTH from active Request (Swoole / RoadRunner / WebTestCase)
+        $workerStack = new RequestStack();
+        $workerFactory = Forms::createFormFactoryBuilder()
+            ->addExtension(new PreloadedExtension(
+                [new CaptchaType($verifier, $workerStack)],
+                [FormType::class => [new CaptchaFormTypeExtension(requestStack: $workerStack)]],
+            ))
+            ->getFormFactory();
+        $oversizedPost = Request::create('/profile', 'POST', server: ['CONTENT_LENGTH' => '999999999999']);
+        $workerStack->push($oversizedPost);
+        $oversizedForm = $workerFactory->createNamedBuilder('profile', FormType::class)
+            ->setMethod('POST')
+            ->add('name', TextType::class)
+            ->add('captcha', CaptchaType::class, ['form_code' => 'profile'])
+            ->getForm();
+        $oversizedForm->submit(null, false);
+        self::assertFalse($oversizedForm->get('captcha')->isSubmitted(), 'PostMaxSize-exceeded POST must not inject synthetic captcha data.');
+        $workerStack->pop();
     }
 
     /**

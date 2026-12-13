@@ -41,8 +41,8 @@ final readonly class AltchaChallengeController
         // Enforce rate limit before querying the settings provider (avoids DB load during floods).
         if ($this->rateLimiter !== null) {
             try {
-                $ip = $request->getClientIp() ?? 'unknown';
-                $limit = $this->rateLimiter->create($ip)->consume(1);
+                $rateLimitKey = self::normalizeRateLimitKey($request->getClientIp());
+                $limit = $this->rateLimiter->create($rateLimitKey)->consume(1);
             } catch (\Throwable $e) {
                 $this->logger?->error('Rate limiter failed on ALTCHA challenge endpoint; failing closed.', [
                     'error' => $e->getMessage(),
@@ -124,5 +124,38 @@ final readonly class AltchaChallengeController
         }
 
         return new JsonResponse($challenge, Response::HTTP_OK, self::SECURITY_HEADERS);
+    }
+
+    private static function normalizeRateLimitKey(?string $clientIp): string
+    {
+        if ($clientIp === null) {
+            return 'unknown';
+        }
+
+        $clean = trim($clientIp);
+        if ($clean === '') {
+            return 'unknown';
+        }
+
+        $packed = @inet_pton($clean);
+        if ($packed === false) {
+            return 'unknown';
+        }
+
+        if (strlen($packed) === 4) {
+            $ipv4 = inet_ntop($packed);
+
+            return $ipv4 !== false ? $ipv4 : 'unknown';
+        }
+
+        // Normalize IPv4-mapped IPv6 (::ffff:a.b.c.d) to canonical IPv4 so dual-stack requests share one bucket.
+        if (strlen($packed) === 16 && str_starts_with($packed, "\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\xff\xff")) {
+            $mappedIpv4 = inet_ntop(substr($packed, 12, 4));
+
+            return $mappedIpv4 !== false ? $mappedIpv4 : 'unknown';
+        }
+
+        // Bucket IPv6 addresses by /64 subnet prefix to prevent 2^64 address-rotation bypasses and storage exhaustion.
+        return 'v6_' . bin2hex(substr($packed, 0, 8));
     }
 }

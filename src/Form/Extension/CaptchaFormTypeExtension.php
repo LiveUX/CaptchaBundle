@@ -12,6 +12,7 @@ use Symfony\Component\Form\FormEvent;
 use Symfony\Component\Form\FormEvents;
 use Symfony\Component\Form\FormInterface;
 use Symfony\Component\Form\Util\ServerParams;
+use Symfony\Component\HttpFoundation\RequestStack;
 
 /**
  * Ensures compound forms (including nested sub-forms) submitted with clearMissing=false
@@ -19,9 +20,13 @@ use Symfony\Component\Form\Util\ServerParams;
  */
 final class CaptchaFormTypeExtension extends AbstractTypeExtension
 {
+    private readonly ServerParams $serverParams;
+
     public function __construct(
-        private readonly ServerParams $serverParams = new ServerParams(),
+        ?ServerParams $serverParams = null,
+        ?RequestStack $requestStack = null,
     ) {
+        $this->serverParams = $serverParams ?? new ServerParams($requestStack);
     }
 
     public static function getExtendedTypes(): iterable
