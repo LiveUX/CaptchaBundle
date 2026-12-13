@@ -341,6 +341,19 @@ final class CaptchaBundleCompilationTest extends TestCase
         self::assertSame(CaptchaProvider::DISABLED, (new CaptchaSettings(provider: '   '))->provider);
         self::assertSame(CaptchaProvider::TURNSTILE, (new CaptchaSettings(provider: ' TURNSTILE '))->provider);
 
+        // Passing an unresolved runtime env placeholder on a compile-time service ID option fails fast with a clear message
+        try {
+            $badSvcContainer = $this->createBaseContainer();
+            $badExtension = (new CaptchaBundle())->getContainerExtension();
+            self::assertNotNull($badExtension);
+            $badExtension->load([[
+                'cache_pool' => 'env_1234567890abcdef_CACHE_POOL_1234567890abcdef1234567890abcdef',
+            ]], $badSvcContainer);
+            self::fail('Expected InvalidArgumentException for runtime env placeholder on cache_pool.');
+        } catch (\InvalidArgumentException $e) {
+            self::assertStringContainsString('liveux_captcha.cache_pool', $e->getMessage());
+        }
+
         $this->expectException(\InvalidArgumentException::class);
         new CaptchaSettings(provider: 'recaptcha');
     }

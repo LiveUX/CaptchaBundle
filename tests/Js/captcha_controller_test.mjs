@@ -764,6 +764,23 @@ test('Stimulus controller executes solveAltcha, #setToken, reset, and disconnect
         errCtrl.reset();
         assert.equal(await errCtrl.solveAltcha(), true);
         assert.equal(workerAttempts, 1, 'Second solve after CSP worker block must skip Blob Worker creation completely');
+
+        // turbo:before-cache must preserve unsubmitted inline challenges when no endpoint exists, and strip spent ones
+        const beforeCache = documentListeners.get('turbo:before-cache');
+        assert.equal(typeof beforeCache, 'function');
+        errCtrl._inlineChallengeSubmitted = false;
+        errCtrl.hasChallengeUrlValue = false;
+        beforeCache();
+        assert.ok(errCtrl.challengeValue !== '', 'Unsubmitted inline challenge without endpoint must stay usable across Turbo cache');
+
+        let removedAttr = null;
+        errRoot.removeAttribute = (name) => {
+            removedAttr = name;
+        };
+        errCtrl._inlineChallengeSubmitted = true;
+        beforeCache();
+        assert.equal(errCtrl.challengeValue, '', 'Submitted/spent inline challenge must be stripped before Turbo snapshots the DOM');
+        assert.equal(removedAttr, 'data-liveux--captcha-challenge-value');
     } finally {
         errCtrl.disconnect();
     }

@@ -32,17 +32,21 @@ final class Configuration implements ConfigurationInterface
             ->defaultValue(CaptchaProvider::DISABLED->value);
 
         $children->scalarNode('settings_provider')
+            ->attribute('resolves_at_compile_time', true)
             ->defaultNull()
             ->info('Optional service ID implementing LiveUX\CaptchaBundle\Contract\CaptchaSettingsProviderInterface (e.g. database-backed settings).');
 
         $children->scalarNode('cache_pool')
+            ->attribute('resolves_at_compile_time', true)
             ->defaultValue('cache.app');
 
         $children->scalarNode('lock_factory')
+            ->attribute('resolves_at_compile_time', true)
             ->defaultValue('lock.default.factory')
             ->info('Optional Symfony LockFactory service ID used to prevent concurrent ALTCHA replay race conditions.');
 
         $children->scalarNode('rate_limiter')
+            ->attribute('resolves_at_compile_time', true)
             ->defaultNull()
             ->info('Optional Symfony RateLimiterFactory service ID (e.g. limiter.captcha_challenge) for the ALTCHA challenge endpoint.');
 

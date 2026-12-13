@@ -231,7 +231,11 @@ final class CaptchaWidget
             $this->instanceSuffix = bin2hex(random_bytes(4));
         }
 
-        $safeForm = preg_replace('/[^a-zA-Z0-9_-]/', '_', $this->form) ?: 'form';
+        $rawSlug = preg_replace('/[^a-zA-Z0-9_-]/', '_', $this->form) ?? '';
+        $safeForm = substr(trim($rawSlug, '_'), 0, 32);
+        if ($safeForm === '') {
+            $safeForm = 'form';
+        }
 
         return sprintf('liveux_hp_%s_%s', $safeForm, $this->instanceSuffix);
     }

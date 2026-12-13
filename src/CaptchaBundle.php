@@ -109,15 +109,9 @@ final class CaptchaBundle extends AbstractBundle
         }
         $turnstileEnforceAction = self::boolOrEnvPlaceholder($turnstileCfg['enforce_action'] ?? null, false);
 
-        $cachePool = is_string($config['cache_pool'] ?? null) && trim($config['cache_pool']) !== ''
-            ? trim($config['cache_pool'])
-            : 'cache.app';
-        $lockFactoryId = is_string($config['lock_factory'] ?? null) && trim($config['lock_factory']) !== ''
-            ? trim($config['lock_factory'])
-            : null;
-        $rateLimiterId = is_string($config['rate_limiter'] ?? null) && trim($config['rate_limiter']) !== ''
-            ? trim($config['rate_limiter'])
-            : null;
+        $cachePool = self::serviceIdFromConfig($config['cache_pool'] ?? null, 'cache.app', 'cache_pool');
+        $lockFactoryId = self::nullableServiceIdFromConfig($config['lock_factory'] ?? null, 'lock_factory');
+        $rateLimiterId = self::nullableServiceIdFromConfig($config['rate_limiter'] ?? null, 'rate_limiter');
 
         $tokenField = is_string($config['token_field'] ?? null) && trim($config['token_field']) !== ''
             ? trim($config['token_field'])
@@ -153,9 +147,11 @@ final class CaptchaBundle extends AbstractBundle
         $services->get(StaticCaptchaSettingsProvider::class)
             ->arg('$settings', service('liveux_captcha.default_settings'));
 
-        $customSettingsProvider = is_string($config['settings_provider'] ?? null) && trim($config['settings_provider']) !== ''
-            ? trim($config['settings_provider'])
-            : StaticCaptchaSettingsProvider::class;
+        $customSettingsProvider = self::serviceIdFromConfig(
+            $config['settings_provider'] ?? null,
+            StaticCaptchaSettingsProvider::class,
+            'settings_provider',
+        );
 
         $services->alias(CaptchaSettingsProviderInterface::class, $customSettingsProvider);
 
@@ -492,5 +488,26 @@ final class CaptchaBundle extends AbstractBundle
         }
 
         return is_numeric($value) ? (float) $value : $default;
+    }
+
+    private static function serviceIdFromConfig(mixed $value, string $default, string $optionName): string
+    {
+        $resolved = self::nullableServiceIdFromConfig($value, $optionName);
+
+        return $resolved ?? $default;
+    }
+
+    private static function nullableServiceIdFromConfig(mixed $value, string $optionName): ?string
+    {
+        if (!is_string($value) || trim($value) === '') {
+            return null;
+        }
+
+        $clean = trim($value);
+        if (Configuration::isEnvPlaceholder($clean)) {
+            throw new \InvalidArgumentException(sprintf('Option "liveux_captcha.%s" expects a compile-time service ID, not a runtime %%env(...)%% placeholder.', $optionName));
+        }
+
+        return $clean;
     }
 }

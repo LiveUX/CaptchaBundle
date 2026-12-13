@@ -682,6 +682,11 @@ final class CaptchaSecurityHardeningTest extends TestCase
         $oversizedWidget = new CaptchaWidget($provider, $validAltcha);
         $oversizedWidget->form = str_repeat('a', 65);
         self::assertNull($oversizedWidget->getInlineChallengeJson());
+        self::assertMatchesRegularExpression('/^liveux_hp_a{32}_[0-9a-f]{8}\z/', $oversizedWidget->getHoneypotInputId());
+
+        $symbolWidget = new CaptchaWidget($provider, $validAltcha);
+        $symbolWidget->form = '$$$';
+        self::assertMatchesRegularExpression('/^liveux_hp_form_[0-9a-f]{8}\z/', $symbolWidget->getHoneypotInputId());
     }
 
     public function testAltchaSaltTerminatesWithDelimiterAndRejectsBoundarySplitExpiryForgery(): void

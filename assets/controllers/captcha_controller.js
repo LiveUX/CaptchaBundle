@@ -776,6 +776,11 @@ export default class extends Controller {
         }
 
         if (this.providerValue === 'altcha') {
+            if (this._inlineChallengeSubmitted || (this.hasChallengeUrlValue && Boolean(this.challengeUrlValue))) {
+                // Prevent Turbo Drive back-button snapshots from re-solving an already-spent inline challenge.
+                this.challengeValue = '';
+                this.element.removeAttribute?.('data-liveux--captcha-challenge-value');
+            }
             this.#setAltchaState('idle', this.labelIdleValue, this.statusIdleValue);
         }
     }
