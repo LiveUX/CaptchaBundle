@@ -13,6 +13,7 @@ use Symfony\Component\Form\FormEvents;
 use Symfony\Component\Form\FormInterface;
 use Symfony\Component\Form\FormView;
 use Symfony\Component\HttpFoundation\RequestStack;
+use Symfony\Component\OptionsResolver\Options;
 use Symfony\Component\OptionsResolver\OptionsResolver;
 
 /**
@@ -171,6 +172,7 @@ final class CaptchaType extends AbstractType
             'form_code',
             static fn (string $v): bool => preg_match('/^[a-zA-Z0-9_.:-]{1,64}\z/', trim($v)) === 1,
         );
+        $resolver->setNormalizer('form_code', static fn (Options $options, string $v): string => trim($v));
         $resolver->setAllowedValues('mode', [null, 'checkbox', 'compact', 'auto', 'invisible']);
         $resolver->setAllowedValues('skin', [null, 'default', 'shadcn', 'bootstrap', 'minimal', 'unstyled']);
         $resolver->setAllowedValues('theme', [null, 'auto', 'light', 'dark']);

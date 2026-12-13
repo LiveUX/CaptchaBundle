@@ -1547,6 +1547,7 @@
             }
             state.turnstileWidgetId = ts.render(box, tsOptions);
           } catch {
+            root.classList.add('liveux-captcha--error');
             const p = document.createElement('p');
             p.className = 'liveux-captcha__turnstile-error';
             p.textContent = t('tsError');

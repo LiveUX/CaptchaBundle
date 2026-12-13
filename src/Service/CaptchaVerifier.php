@@ -161,8 +161,13 @@ final readonly class CaptchaVerifier
 
     private function isJsonRequest(Request $request): bool
     {
+        $requestFormat = $request->getRequestFormat(null);
+        if ($requestFormat !== null && str_contains(strtolower($requestFormat), 'json')) {
+            return true;
+        }
+
         $format = $request->getContentTypeFormat();
-        if ($format === 'json' || ($format !== null && str_ends_with($format, 'json'))) {
+        if ($format !== null && str_contains(strtolower($format), 'json')) {
             return true;
         }
 
@@ -177,6 +182,7 @@ final readonly class CaptchaVerifier
      * @return non-empty-string|null
      */
     public function verify(
+        #[\SensitiveParameter]
         ?string $token,
         string $formCode,
         ?string $clientIp = null,

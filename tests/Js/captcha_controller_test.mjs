@@ -204,6 +204,7 @@ test('Stimulus controller executes solveAltcha, #setToken, reset, and disconnect
         String,
         Boolean,
         Array,
+        WeakSet,
         Int32Array,
         Uint8Array,
         Promise,
@@ -551,10 +552,22 @@ test('Stimulus controller executes solveAltcha, #setToken, reset, and disconnect
     beforeCacheHandler();
     assert.equal(renderedErrorNode, null, 'turbo:before-cache must wipe stale Turnstile error nodes');
 
-    // Empty Turnstile siteKey must render error message immediately instead of leaving loading spinner forever
+    // Empty Turnstile siteKey must render error message immediately with error class instead of leaving loading spinner forever
     tsCtrl.siteKeyValue = '   ';
     tsCtrl.reset();
     assert.equal(renderedErrorNode?.textContent, 'Turnstile failed to load.');
+    assert.equal(tsRoot.classList.contains('liveux-captcha--error'), true, 'Failed Turnstile load must mark root element with liveux-captcha--error');
+    const tsMsg = createElementMock();
+    tsMsg.hidden = true;
+    tsCtrl.hasMessageTarget = true;
+    tsCtrl.messageTarget = tsMsg;
+    tsCtrl.errorMissingValue = 'Please complete the security verification.';
+    tsCtrl._onFormSubmit({
+        defaultPrevented: false,
+        preventDefault: () => {},
+        stopImmediatePropagation: () => {},
+    });
+    assert.equal(tsMsg.textContent, '', 'Failed Turnstile mount must not duplicate a second contradictory missing-token banner below turnstileBox');
     tsCtrl.disconnect();
 
     // Checkbox mode: clicking Submit while solveAltcha() is actively in-flight must await completion and call requestSubmit() without error flash
@@ -781,7 +794,126 @@ test('Stimulus controller executes solveAltcha, #setToken, reset, and disconnect
         beforeCache();
         assert.equal(errCtrl.challengeValue, '', 'Submitted/spent inline challenge must be stripped before Turbo snapshots the DOM');
         assert.equal(removedAttr, 'data-liveux--captcha-challenge-value');
+
+        // LiveComponent resetNonce error must survive follow-up plain data-model re-renders (serverErrorValueChanged('')) until solved or reset
+        errCtrl.serverErrorValue = 'Security verification expired.';
+        errCtrl.resetNonceValueChanged('nonce-live-1');
+        assert.equal(errMsg.textContent, 'Security verification expired.');
+        assert.equal(errMsg.hidden, false);
+        errCtrl.serverErrorValue = '';
+        errCtrl.serverErrorValueChanged('');
+        assert.equal(errMsg.textContent, 'Security verification expired.', 'Follow-up LiveComponent re-render must not wipe unread resetNonce error');
+        assert.equal(errMsg.hidden, false);
+        errCtrl.reset();
+        assert.equal(errMsg.hidden, true);
     } finally {
         errCtrl.disconnect();
+    }
+
+    // Multi-widget <form> coordination & <fieldset disabled> focusin preservation
+    const multiSubmitListeners = [];
+    const multiFocusListeners = new Set();
+    const sharedForm = {
+        addEventListener: (type, fn) => {
+            if (type === 'submit') multiSubmitListeners.push(fn);
+            if (type === 'focusin') multiFocusListeners.add(fn);
+        },
+        removeEventListener: (type, fn) => {
+            if (type === 'focusin') multiFocusListeners.delete(fn);
+        },
+        contains: () => false,
+    };
+    const w1Root = createElementMock();
+    const w1Token = createElementMock();
+    w1Token.form = sharedForm;
+    const w1Btn = createElementMock();
+    let fieldsetDisabled = true;
+    w1Btn.matches = (sel) => sel === ':disabled' && fieldsetDisabled;
+    const w1 = new sandbox.CaptchaController(w1Root);
+    w1.providerValue = 'altcha';
+    w1.modeValue = 'auto';
+    w1.hasChallengeUrlValue = false;
+    w1.hasChallengeValue = true;
+    const w1Salt = `99887766554433221100aabb?expires=${Math.floor(Date.now() / 1000) + 300}&s=1&`;
+    w1.challengeValue = JSON.stringify({
+        algorithm: 'SHA-256',
+        challenge: crypto.createHash('sha256').update(w1Salt + 5).digest('hex'),
+        maxnumber: 50,
+        salt: w1Salt,
+        signature: signatureHex,
+    });
+    w1.hasTokenInputTarget = true;
+    w1.tokenInputTarget = w1Token;
+    w1.hasAltchaButtonTarget = true;
+    w1.altchaButtonTarget = w1Btn;
+
+    const w2Root = createElementMock();
+    const w2Token = createElementMock();
+    w2Token.form = sharedForm;
+    const w2 = new sandbox.CaptchaController(w2Root);
+    w2.providerValue = 'altcha';
+    w2.modeValue = 'checkbox';
+    w2.hasChallengeUrlValue = false;
+    w2.hasChallengeValue = false;
+    w2.hasTokenInputTarget = true;
+    w2.tokenInputTarget = w2Token;
+    w2.labelIdleValue = 'Idle';
+    w2.errorMissingValue = 'Missing';
+
+    w1.connect();
+    w2.connect();
+    try {
+        // Focusing while <fieldset disabled> is active must not solve and must NOT discard the focusin listener
+        assert.equal(await w1.solveAltcha(), false, 'Fieldset-disabled altchaButton (:disabled) must refuse solveAltcha()');
+        for (const fn of [...multiFocusListeners]) fn();
+        assert.equal(w1Token.value, '');
+        assert.equal(multiFocusListeners.size, 1, 'focusin listener must stay attached while fieldset is disabled');
+
+        // Re-enabling fieldset and focusing solves Widget 1 and detaches focusin listener
+        fieldsetDisabled = false;
+        for (const fn of [...multiFocusListeners]) fn();
+        await w1._solvePromise;
+        assert.ok(w1Token.value !== '');
+        assert.equal(multiFocusListeners.size, 0);
+
+        // Submitting sharedForm while Widget 2 is unsolved must block submission AND keep w1._inlineChallengeSubmitted === false
+        const blockedEvent = {
+            defaultPrevented: false,
+            preventDefault() {
+                this.defaultPrevented = true;
+            },
+            stopImmediatePropagation() {
+                this._stopped = true;
+            },
+        };
+        for (const fn of multiSubmitListeners) {
+            if (blockedEvent._stopped) break;
+            fn(blockedEvent);
+        }
+        await new Promise((r) => queueMicrotask(r));
+        assert.equal(blockedEvent.defaultPrevented, true);
+        assert.equal(w1._inlineChallengeSubmitted, false, 'Sibling CAPTCHA blocking submit must not mark Widget 1 inline challenge as spent');
+
+        // Once Widget 2 also has a token, submitting sharedForm marks Widget 1 inline challenge as spent
+        w2Token.value = 'solved-w2';
+        const okEvent = {
+            defaultPrevented: false,
+            preventDefault() {
+                this.defaultPrevented = true;
+            },
+            stopImmediatePropagation() {
+                this._stopped = true;
+            },
+        };
+        for (const fn of multiSubmitListeners) {
+            if (okEvent._stopped) break;
+            fn(okEvent);
+        }
+        await new Promise((r) => queueMicrotask(r));
+        assert.equal(okEvent.defaultPrevented, false);
+        assert.equal(w1._inlineChallengeSubmitted, true, 'Unblocked submit must mark Widget 1 inline challenge as spent');
+    } finally {
+        w1.disconnect();
+        w2.disconnect();
     }
 });

@@ -43,11 +43,16 @@ use Symfony\Component\Routing\RequestContext;
 use Symfony\Component\Routing\Route;
 use Symfony\Component\Routing\RouteCollection;
 use Symfony\Component\Security\Core\Exception\CustomUserMessageAuthenticationException;
+use Symfony\Component\Security\Http\Authenticator\AccessTokenAuthenticator;
 use Symfony\Component\Security\Http\Authenticator\AuthenticatorInterface;
+use Symfony\Component\Security\Http\Authenticator\FormLoginAuthenticator;
 use Symfony\Component\Security\Http\Authenticator\JsonLoginAuthenticator;
+use Symfony\Component\Security\Http\Authenticator\LoginLinkAuthenticator;
 use Symfony\Component\Security\Http\Authenticator\Passport\Badge\UserBadge;
 use Symfony\Component\Security\Http\Authenticator\Passport\SelfValidatingPassport;
 use Symfony\Component\Security\Http\Authenticator\RememberMeAuthenticator;
+use Symfony\Component\Security\Http\Authenticator\RemoteUserAuthenticator;
+use Symfony\Component\Security\Http\Authenticator\X509Authenticator;
 use Symfony\Component\Security\Http\Event\CheckPassportEvent;
 use Symfony\Component\Security\Http\HttpUtils;
 use Symfony\Contracts\Translation\TranslatorInterface;
@@ -1381,6 +1386,126 @@ final class CaptchaSecurityHardeningTest extends TestCase
             $botReq = Request::create('/api/contact', 'POST', server: ['CONTENT_TYPE' => 'application/json'], content: $botJson);
             self::assertNotNull($hpOnlyVerifier->verifyRequest($botReq, 'contact'), 'Synthetic JSON honeypot value must be rejected: ' . $botJson);
         }
+
+        // 13. Request _format=json (e.g. #[Route(format: 'json')]) without Content-Type: application/json is parsed like JsonLoginAuthenticator
+        $formatOnlyBotReq = Request::create('/api/login.json', 'POST', server: ['CONTENT_TYPE' => 'text/plain'], content: '{"_hp_website":"https://spam.bot"}');
+        $formatOnlyBotReq->setRequestFormat('json');
+        self::assertNotNull($hpOnlyVerifier->verifyRequest($formatOnlyBotReq, 'contact'), 'JSON body on _format=json route without application/json Content-Type must still enforce honeypot.');
+
+        $formatOnlyValidToken = $this->solve($jsonAltcha->createChallenge(5000, 'login'));
+        self::assertNotNull($formatOnlyValidToken);
+        $formatOnlyValidReq = Request::create(
+            '/api/login.json',
+            'POST',
+            server: ['CONTENT_TYPE' => 'text/plain'],
+            content: json_encode(['_captcha_token' => $formatOnlyValidToken], \JSON_THROW_ON_ERROR),
+        );
+        $formatOnlyValidReq->setRequestFormat('json');
+        self::assertNull($jsonVerifier->verifyRequest($formatOnlyValidReq, 'login'));
+
+        // 14. FormLoginAuthenticator GET (post_only=false) enforces CAPTCHA, while passwordless authenticators (LoginLink, AccessToken, X509, RemoteUser) skip CAPTCHA
+        $formLoginAuth = (new \ReflectionClass(FormLoginAuthenticator::class))->newInstanceWithoutConstructor();
+        $getFormLoginReq = Request::create('/auth/login_check', 'GET', ['_username' => 'admin', '_password' => 'guess']);
+        $stack->push($getFormLoginReq);
+        try {
+            $subscriber->onCheckPassport(new CheckPassportEvent($formLoginAuth, $passport));
+            self::fail('FormLoginAuthenticator GET request (post_only=false) without CAPTCHA must be rejected.');
+        } catch (CustomUserMessageAuthenticationException) {
+            $this->addToAssertionCount(1);
+        } finally {
+            $stack->pop();
+        }
+
+        $postLoginReq = Request::create('/auth/login_check', 'POST');
+        $stack->push($postLoginReq);
+        try {
+            foreach ([LoginLinkAuthenticator::class, AccessTokenAuthenticator::class, X509Authenticator::class, RemoteUserAuthenticator::class] as $passwordlessClass) {
+                /** @var AuthenticatorInterface $passwordlessAuth */
+                $passwordlessAuth = (new \ReflectionClass($passwordlessClass))->newInstanceWithoutConstructor();
+                $subscriber->onCheckPassport(new CheckPassportEvent($passwordlessAuth, $passport));
+                $this->addToAssertionCount(1);
+            }
+        } finally {
+            $stack->pop();
+        }
+
+        // 15. AltchaChallengeController enforces GET (405 on HEAD/POST without consuming rate limit), strips IPv6 %zone, and buckets 6to4 by /48
+        $methodLimiter = new RateLimiterFactory([
+            'id' => 'test_method_and_6to4_bucket',
+            'policy' => 'fixed_window',
+            'limit' => 1,
+            'interval' => '1 minute',
+        ], new InMemoryStorage());
+        $methodController = new AltchaChallengeController(
+            new AltchaService('strong-secret', new ArrayAdapter(), 600),
+            new StaticCaptchaSettingsProvider(new CaptchaSettings(
+                provider: CaptchaProvider::ALTCHA,
+                enabledForms: ['login'],
+            )),
+            $methodLimiter,
+        );
+        foreach (['HEAD', 'POST'] as $disallowedMethod) {
+            $methodRes = $methodController(Request::create('/_captcha/altcha-challenge?form=login', $disallowedMethod, server: ['REMOTE_ADDR' => '198.51.100.77']));
+            self::assertSame(405, $methodRes->getStatusCode());
+            self::assertSame('GET', $methodRes->headers->get('Allow'));
+            self::assertSame('nosniff', $methodRes->headers->get('X-Content-Type-Options'));
+        }
+        // Rate limit token for 198.51.100.77 must remain unspent after HEAD/POST 405 rejections
+        self::assertSame(200, $methodController(Request::create('/_captcha/altcha-challenge?form=login', 'GET', server: ['REMOTE_ADDR' => '198.51.100.77']))->getStatusCode());
+
+        // Zoned IPv6 link-local addresses must not collapse into the shared "unknown" bucket
+        self::assertSame(200, $methodController(Request::create('/_captcha/altcha-challenge?form=login', 'GET', server: ['REMOTE_ADDR' => 'fe80::1%eth0']))->getStatusCode());
+        self::assertSame(200, $methodController(Request::create('/_captcha/altcha-challenge?form=login', 'GET', server: ['REMOTE_ADDR' => 'invalid-ip']))->getStatusCode());
+
+        // 6to4 (2002::/16) addresses sharing the same embedded IPv4 /48 must share one rate-limit bucket across all 65,536 /64 subnets
+        self::assertSame(200, $methodController(Request::create('/_captcha/altcha-challenge?form=login', 'GET', server: ['REMOTE_ADDR' => '2002:cb00:7109:0001::1']))->getStatusCode());
+        self::assertSame(429, $methodController(Request::create('/_captcha/altcha-challenge?form=login', 'GET', server: ['REMOTE_ADDR' => '2002:cb00:7109:ffff::9999']))->getStatusCode());
+
+        // 16. #[\SensitiveParameter] redacts secrets and tokens from exception stack traces
+        try {
+            new CaptchaSettings('invalid_provider_name', 'site-key', 'SUPER_SECRET_TURNSTILE_KEY_999');
+            self::fail('Expected InvalidArgumentException for invalid provider.');
+        } catch (\InvalidArgumentException $e) {
+            self::assertStringNotContainsString('SUPER_SECRET_TURNSTILE_KEY_999', $e->getTraceAsString());
+        }
+        self::assertNotEmpty((new \ReflectionMethod(AltchaService::class, '__construct'))->getParameters()[0]->getAttributes(\SensitiveParameter::class));
+        self::assertNotEmpty((new \ReflectionMethod(AltchaService::class, 'verify'))->getParameters()[0]->getAttributes(\SensitiveParameter::class));
+        self::assertNotEmpty((new \ReflectionMethod(TurnstileService::class, 'verify'))->getParameters()[0]->getAttributes(\SensitiveParameter::class));
+        self::assertNotEmpty((new \ReflectionMethod(TurnstileService::class, 'verify'))->getParameters()[1]->getAttributes(\SensitiveParameter::class));
+        self::assertNotEmpty((new \ReflectionMethod(CaptchaVerifier::class, 'verify'))->getParameters()[0]->getAttributes(\SensitiveParameter::class));
+
+        // 17. Configuration rejects accidental list syntax on login_routes, TurnstileService supports comma-separated allowed_hostnames and rejects bad runtime hosts, and CaptchaType normalizes form_code
+        foreach ([['app_login'], ['   ' => 'login'], ['0' => 'login']] as $badLoginRoutes) {
+            try {
+                $processor->processConfiguration($configuration, [['login_routes' => $badLoginRoutes]]);
+                self::fail('Expected InvalidConfigurationException for invalid login_routes keys.');
+            } catch (InvalidConfigurationException) {
+                $this->addToAssertionCount(1);
+            }
+        }
+
+        $commaTurnstile = new TurnstileService(
+            httpClient: new MockHttpClient([
+                new MockResponse(json_encode(['success' => true, 'hostname' => 'www.example.com'], \JSON_THROW_ON_ERROR)),
+            ]),
+            allowedHostnames: ['example.com, WWW.EXAMPLE.COM.'],
+        );
+        self::assertTrue($commaTurnstile->verify('secret', 'tok-comma'));
+
+        try {
+            new TurnstileService(allowedHostnames: ['https://example.com']);
+            self::fail('Expected InvalidArgumentException for runtime Turnstile allowed_hostnames with URL scheme.');
+        } catch (\InvalidArgumentException) {
+            $this->addToAssertionCount(1);
+        }
+
+        $normFactory = Forms::createFormFactoryBuilder()
+            ->addExtension(new PreloadedExtension([new CaptchaType($hpOnlyVerifier, new RequestStack())], []))
+            ->getFormFactory();
+        $normForm = $normFactory->createBuilder(FormType::class)
+            ->add('captcha', CaptchaType::class, ['form_code' => '  contact  '])
+            ->getForm();
+        self::assertSame('contact', $normForm->get('captcha')->getConfig()->getOption('form_code'));
     }
 
     /**

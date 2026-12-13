@@ -38,6 +38,14 @@ final readonly class AltchaChallengeController
 
     public function __invoke(Request $request): JsonResponse
     {
+        if (!$request->isMethod('GET')) {
+            return new JsonResponse(
+                ['error' => 'Method not allowed.'],
+                Response::HTTP_METHOD_NOT_ALLOWED,
+                self::SECURITY_HEADERS + ['Allow' => 'GET'],
+            );
+        }
+
         // Enforce rate limit before querying the settings provider (avoids DB load during floods).
         if ($this->rateLimiter !== null) {
             try {
@@ -140,6 +148,11 @@ final readonly class AltchaChallengeController
             return 'unknown';
         }
 
+        $zonePos = strpos($clean, '%');
+        if ($zonePos !== false) {
+            $clean = substr($clean, 0, $zonePos);
+        }
+
         $packed = @inet_pton($clean);
         if ($packed === false) {
             return 'unknown';
@@ -156,6 +169,11 @@ final readonly class AltchaChallengeController
             $mappedIpv4 = inet_ntop(substr($packed, 12, 4));
 
             return $mappedIpv4 !== false ? $mappedIpv4 : 'unknown';
+        }
+
+        // Bucket 6to4 (2002::/16) addresses by their embedded IPv4 /48 prefix so one IPv4 host cannot rotate across 65,536 /64 subnets.
+        if (strlen($packed) === 16 && str_starts_with($packed, "\x20\x02")) {
+            return 'v6_2002_' . bin2hex(substr($packed, 2, 4));
         }
 
         // Bucket IPv6 addresses by /64 subnet prefix to prevent 2^64 address-rotation bypasses and storage exhaustion.

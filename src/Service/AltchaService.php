@@ -35,6 +35,7 @@ final readonly class AltchaService
     private bool $weakSecret;
 
     public function __construct(
+        #[\SensitiveParameter]
         string $secret,
         private CacheItemPoolInterface $cachePool,
         private int $ttl = 600,
@@ -104,8 +105,11 @@ final readonly class AltchaService
         ];
     }
 
-    public function verify(string $payloadBase64, ?string $expectedScope = null): bool
-    {
+    public function verify(
+        #[\SensitiveParameter]
+        string $payloadBase64,
+        ?string $expectedScope = null,
+    ): bool {
         if (!$this->hasValidSecret) {
             return false;
         }

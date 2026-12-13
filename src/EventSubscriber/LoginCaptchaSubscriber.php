@@ -9,8 +9,13 @@ use Symfony\Component\EventDispatcher\EventSubscriberInterface;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\RequestStack;
 use Symfony\Component\Security\Core\Exception\CustomUserMessageAuthenticationException;
+use Symfony\Component\Security\Http\Authenticator\AbstractLoginFormAuthenticator;
+use Symfony\Component\Security\Http\Authenticator\AccessTokenAuthenticator;
 use Symfony\Component\Security\Http\Authenticator\JsonLoginAuthenticator;
+use Symfony\Component\Security\Http\Authenticator\LoginLinkAuthenticator;
 use Symfony\Component\Security\Http\Authenticator\RememberMeAuthenticator;
+use Symfony\Component\Security\Http\Authenticator\RemoteUserAuthenticator;
+use Symfony\Component\Security\Http\Authenticator\X509Authenticator;
 use Symfony\Component\Security\Http\Event\CheckPassportEvent;
 use Symfony\Component\Security\Http\HttpUtils;
 
@@ -60,16 +65,28 @@ final readonly class LoginCaptchaSubscriber implements EventSubscriberInterface
 
     public function onCheckPassport(CheckPassportEvent $event): void
     {
-        if ($this->routeFormMap === [] || $event->getAuthenticator() instanceof RememberMeAuthenticator) {
+        $authenticator = $event->getAuthenticator();
+        if (
+            $this->routeFormMap === []
+            || $authenticator instanceof RememberMeAuthenticator
+            || $authenticator instanceof LoginLinkAuthenticator
+            || $authenticator instanceof AccessTokenAuthenticator
+            || $authenticator instanceof X509Authenticator
+            || $authenticator instanceof RemoteUserAuthenticator
+        ) {
             return;
         }
 
         $request = $this->requestStack->getCurrentRequest();
-        // JsonLoginAuthenticator::supports() does not restrict HTTP methods, so enforce CAPTCHA on every method for json_login
-        // and on all unsafe methods (POST, PUT, PATCH, DELETE) for other authenticators.
+        // JsonLoginAuthenticator and FormLoginAuthenticator (with post_only=false) can authenticate on GET/HEAD,
+        // so enforce CAPTCHA on every method for login-form and JSON authenticators and on all unsafe methods for custom authenticators.
         if (
             $request === null
-            || ($request->isMethodSafe() && !$event->getAuthenticator() instanceof JsonLoginAuthenticator)
+            || (
+                $request->isMethodSafe()
+                && !$authenticator instanceof JsonLoginAuthenticator
+                && !$authenticator instanceof AbstractLoginFormAuthenticator
+            )
         ) {
             return;
         }

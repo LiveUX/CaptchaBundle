@@ -87,6 +87,21 @@ final class Configuration implements ConfigurationInterface
             ->normalizeKeys(false)
             ->defaultValue([])
             ->info('Map of form_login route names or check_path URLs to CAPTCHA form codes (e.g. app_login: login).')
+            ->validate()
+                ->ifTrue(static function (mixed $routes): bool {
+                    if (!is_array($routes)) {
+                        return true;
+                    }
+                    foreach (array_keys($routes) as $route) {
+                        if (!is_string($route) || trim($route) === '' || ctype_digit(trim($route))) {
+                            return true;
+                        }
+                    }
+
+                    return false;
+                })
+                ->thenInvalid('login_routes must map non-empty route names or URL paths to form codes (e.g. "app_login: login"), not a numeric list.')
+            ->end()
             ->scalarPrototype()
                 ->validate()
                     ->ifTrue(static fn (mixed $v): bool => !is_string($v) || (!self::isEnvPlaceholder($v) && preg_match('/^[a-zA-Z0-9_.:-]{1,64}\z/', trim($v)) !== 1))
@@ -127,7 +142,25 @@ final class Configuration implements ConfigurationInterface
             ->info('Optional list of hostnames accepted from Cloudflare Turnstile siteverify responses.')
             ->scalarPrototype()
                 ->validate()
-                    ->ifTrue(static fn (mixed $v): bool => !is_string($v) || trim($v) === '' || preg_match('#[/:?\s*\#@]#', trim($v)) === 1)
+                    ->ifTrue(static function (mixed $v): bool {
+                        if (!is_string($v)) {
+                            return true;
+                        }
+                        if (self::isEnvPlaceholder($v)) {
+                            return false;
+                        }
+                        $parts = array_filter(array_map('trim', explode(',', $v)), static fn (string $p): bool => $p !== '');
+                        if ($parts === []) {
+                            return true;
+                        }
+                        foreach ($parts as $part) {
+                            if (preg_match('#[/:?\s*\#@]#', $part) === 1) {
+                                return true;
+                            }
+                        }
+
+                        return false;
+                    })
                     ->thenInvalid('turnstile.allowed_hostnames entries must be exact bare hostnames without wildcards, scheme, port, or path (e.g. "example.com").')
                 ->end()
             ->end();

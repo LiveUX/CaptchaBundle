@@ -30,6 +30,7 @@ final readonly class CaptchaSettings
     public function __construct(
         CaptchaProvider|string|null $provider = CaptchaProvider::DISABLED,
         public ?string $turnstileSiteKey = null,
+        #[\SensitiveParameter]
         public ?string $turnstileSecretKey = null,
         int $altchaDifficulty = 20000,
         array $enabledForms = [],
