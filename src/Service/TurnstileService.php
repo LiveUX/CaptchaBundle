@@ -108,7 +108,8 @@ final readonly class TurnstileService
             }
         }
 
-        $clampedTimeout = max(1.0, min(30.0, $this->timeout));
+        $safeTimeout = is_finite($this->timeout) ? $this->timeout : 5.0;
+        $clampedTimeout = max(1.0, min(30.0, $safeTimeout));
         // The same idempotency key lets a retry after a network error reuse the token without Cloudflare
         // rejecting it as already spent: https://developers.cloudflare.com/turnstile/get-started/server-side-validation/
         $body['idempotency_key'] = self::uuidV4();
@@ -215,8 +216,8 @@ final readonly class TurnstileService
                 ]);
                 // Read both status and body inside the retry block so mid-stream network resets also retry idempotently.
                 $status = $response->getStatusCode();
-                if (in_array($status, [500, 502, 503, 504], true) && $attempt < self::MAX_ATTEMPTS) {
-                    $this->logger?->info('Cloudflare Turnstile returned a transient 5xx status; retrying with the same idempotency key.', [
+                if (($status === 408 || ($status >= 500 && $status !== 501 && $status !== 505)) && $attempt < self::MAX_ATTEMPTS) {
+                    $this->logger?->info('Cloudflare Turnstile returned a transient error status; retrying with the same idempotency key.', [
                         'status' => $status,
                     ]);
 

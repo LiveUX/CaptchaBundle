@@ -53,7 +53,12 @@ final readonly class CaptchaVerifier
     public function isRequiredForForm(string $formCode): bool
     {
         try {
-            return $this->settingsProvider->getSettings()->isFormEnabled($formCode);
+            $settings = $this->settingsProvider->getSettings();
+            if (trim($formCode) === '') {
+                return $settings->effectiveProvider() !== CaptchaProvider::DISABLED;
+            }
+
+            return $settings->isFormEnabled($formCode);
         } catch (\Throwable $e) {
             // Fail closed so callers guarding verifyRequest() behind isRequiredForForm() never bypass verification on DB errors.
             $this->logger?->error('Failed to load CAPTCHA settings in isRequiredForForm(); failing closed.', [
@@ -78,7 +83,8 @@ final readonly class CaptchaVerifier
         ?string $honeypotField = null,
     ): ?string {
         $payload = $this->payloadOf($request);
-        $primaryKey = $tokenField ?? $this->tokenField;
+        $customTokenField = $tokenField !== null ? trim($tokenField) : '';
+        $primaryKey = $customTokenField !== '' ? $customTokenField : $this->tokenField;
 
         $primaryToken = $this->extractString($payload[$primaryKey] ?? null);
         $token = $primaryToken !== ''
@@ -108,7 +114,8 @@ final readonly class CaptchaVerifier
      */
     private function extractHoneypotFromPayload(array $payload, ?string $honeypotField = null): string
     {
-        $honeypotKey = $honeypotField ?? $this->honeypotField;
+        $customHoneypotField = $honeypotField !== null ? trim($honeypotField) : '';
+        $honeypotKey = $customHoneypotField !== '' ? $customHoneypotField : $this->honeypotField;
         $rawHoneypot = $payload[$honeypotKey] ?? null;
 
         if ($rawHoneypot === null || $rawHoneypot === '') {
@@ -228,6 +235,15 @@ final readonly class CaptchaVerifier
             return $this->translate(
                 'error.honeypot_triggered',
                 'Security verification failed. Please refresh the page and try again.',
+            );
+        }
+
+        if ($cleanFormCode === '' && $effectiveProvider !== CaptchaProvider::DISABLED) {
+            $this->record('', $effectiveProvider->value, false, 'invalid_form_code', $startedAtNs);
+
+            return $this->translate(
+                'error.token_invalid',
+                'Security verification is invalid or expired. Please verify again.',
             );
         }
 

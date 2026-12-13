@@ -1582,6 +1582,64 @@ final class CaptchaSecurityHardeningTest extends TestCase
         $norenderWidget->honeypotLiveModel = 'norender|on(change)|hpField';
         self::assertSame('captchaToken', $norenderWidget->getResolvedLiveModel());
         self::assertSame('on(change)|hpField', $norenderWidget->getResolvedHoneypotLiveModel());
+
+        // 21. Blank formCode fails closed when CAPTCHA is active, blank field overrides fall back to configured fields, ?form=* returns 403, and Turnstile handles 522/NAN
+        $wildcardRecorder = new CaptchaProfilerRecorder();
+        $wildcardVerifier = new CaptchaVerifier(
+            new StaticCaptchaSettingsProvider(new CaptchaSettings(
+                provider: CaptchaProvider::ALTCHA,
+                enabledForms: ['*'],
+                honeypotEnabled: true,
+            )),
+            $jsonAltcha,
+            new TurnstileService(new MockHttpClient()),
+            profilerRecorder: $wildcardRecorder,
+        );
+        self::assertTrue($wildcardVerifier->isRequiredForForm('   '));
+        self::assertNotNull($wildcardVerifier->verify($formatOnlyValidToken, '   '), 'Blank formCode must fail closed when CAPTCHA provider is active.');
+        self::assertSame('invalid_form_code', $wildcardRecorder->getVerifications()[0]['reason'] ?? null);
+        self::assertFalse($hpOnlyVerifier->isRequiredForForm('   '));
+        self::assertNull($hpOnlyVerifier->verify('', '   '));
+
+        // Blank $honeypotField override must fall back to default _hp_website instead of skipping honeypot checks
+        $blankOverrideBotReq = Request::create('/contact', 'POST', ['_hp_website' => 'https://bot.example']);
+        self::assertNotNull($hpOnlyVerifier->verifyRequest($blankOverrideBotReq, 'contact', '   ', '   '));
+
+        // LoginCaptchaSubscriber with empty runtime formCode fails closed instead of leaving the login route unprotected
+        $emptyFormCodeSub = new LoginCaptchaSubscriber($wildcardVerifier, $stack, ['app_login' => '   ']);
+        $emptyCodeLoginReq = Request::create('/login', 'POST', ['_captcha_token' => $formatOnlyValidToken]);
+        $emptyCodeLoginReq->attributes->set('_route', 'app_login');
+        $stack->push($emptyCodeLoginReq);
+        try {
+            $emptyFormCodeSub->onCheckPassport(new CheckPassportEvent($auth, $passport));
+            self::fail('Login route mapped to empty runtime form code must fail closed.');
+        } catch (CustomUserMessageAuthenticationException) {
+            $this->addToAssertionCount(1);
+        } finally {
+            $stack->pop();
+        }
+
+        // Wildcard enabled_forms=['*'] must still reject literal ?form=* on AltchaChallengeController
+        $wildcardChallengeCtrl = new AltchaChallengeController(
+            $jsonAltcha,
+            new StaticCaptchaSettingsProvider(new CaptchaSettings(provider: CaptchaProvider::ALTCHA, enabledForms: ['*'])),
+        );
+        self::assertSame(403, $wildcardChallengeCtrl(Request::create('/_captcha/altcha-challenge?form=*', 'GET'))->getStatusCode());
+
+        // Turnstile retries Cloudflare 522 transient edge status and handles non-finite NAN timeout safely
+        $cf522Attempts = 0;
+        $nanTurnstile = new TurnstileService(
+            httpClient: new MockHttpClient(static function () use (&$cf522Attempts): MockResponse {
+                ++$cf522Attempts;
+
+                return $cf522Attempts === 1
+                    ? new MockResponse('Origin Connection Time-out', ['http_code' => 522])
+                    : new MockResponse('{"success":true}');
+            }),
+            timeout: \NAN,
+        );
+        self::assertTrue($nanTurnstile->verify('secret', 'tok-cf522'));
+        self::assertSame(2, $cf522Attempts);
     }
 
     /**

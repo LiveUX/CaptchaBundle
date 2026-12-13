@@ -387,7 +387,21 @@ final class CaptchaTypeTest extends TestCase
         self::assertSame(1, $tsCalls, 'Second CaptchaType field must not send a duplicate outbound Turnstile request for an already-consumed fallback token.');
         $tsStack->pop();
 
-        // 9. Passing compound=true to CaptchaType fails fast at form build time
+        // 9. Dynamic CaptchaType added in a user PRE_SUBMIT listener (priority 0) must also be enforced on PATCH / clearMissing=false
+        $requestStack->push(Request::create('/profile', 'PATCH'));
+        $dynamicPatchForm = $factory->createNamedBuilder('profile', FormType::class)
+            ->setMethod('PATCH')
+            ->add('name', TextType::class)
+            ->addEventListener(\Symfony\Component\Form\FormEvents::PRE_SUBMIT, static function (\Symfony\Component\Form\FormEvent $event): void {
+                $event->getForm()->add('captcha', CaptchaType::class, ['form_code' => 'profile']);
+            })
+            ->getForm();
+        $dynamicPatchForm->submit(['name' => 'Attacker'], false);
+        self::assertFalse($dynamicPatchForm->isValid(), 'Dynamically added CaptchaType in PRE_SUBMIT must not be bypassed on PATCH.');
+        self::assertCount(1, $dynamicPatchForm->get('captcha')->getErrors());
+        $requestStack->pop();
+
+        // 10. Passing compound=true to CaptchaType fails fast at form build time
         $this->expectException(InvalidOptionsException::class);
         $factory->createBuilder(CaptchaType::class, null, ['compound' => true]);
     }

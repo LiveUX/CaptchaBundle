@@ -522,6 +522,7 @@ export default class extends Controller {
 
     connect() {
         this._disconnected = false;
+        this._cachedForTurbo = false;
         this._pendingAutoSubmit = false;
         this._mountingTurnstile = false;
         this._remountTurnstileQueued = false;
@@ -580,13 +581,7 @@ export default class extends Controller {
         };
         this._onVisibilityChange = () => {
             // Timers pause while a tab or laptop sleeps; reset immediately if a solved ALTCHA token expired meanwhile.
-            if (
-                document.visibilityState === 'visible'
-                && this._tokenExpiresAt !== null
-                && Math.floor(Date.now() / 1000) >= this._tokenExpiresAt - 5
-                && this.hasTokenInputTarget
-                && this.tokenInputTarget.value !== ''
-            ) {
+            if (document.visibilityState !== 'hidden' && this.#isSolvedTokenExpired()) {
                 this.reset();
             }
         };
@@ -612,6 +607,14 @@ export default class extends Controller {
             }
             this._preserveResetError = false;
             this.#showMessage('');
+            if (
+                this.providerValue === 'altcha'
+                && this.#isSolvedTokenExpired()
+                && ((this.hasChallengeUrlValue && Boolean(this.challengeUrlValue)) || !this._inlineChallengeUsed)
+            ) {
+                this.#abortInFlight();
+                this.#setToken('', true);
+            }
             if (!this.hasTokenInputTarget || this.tokenInputTarget.value !== '') {
                 if (this._inlineChallengeUsed) {
                     const submittedChallenge = this._lastInlineChallenge;
@@ -696,6 +699,7 @@ export default class extends Controller {
         window.addEventListener('liveux:captcha:reset', this._onReset);
         window.addEventListener('captcha:reset', this._onReset);
         window.addEventListener('pageshow', this._onPageShow);
+        window.addEventListener('focus', this._onVisibilityChange);
         document.addEventListener('visibilitychange', this._onVisibilityChange);
         document.addEventListener('turbo:before-cache', this._onTurboBeforeCache);
 
@@ -730,6 +734,7 @@ export default class extends Controller {
         window.removeEventListener('liveux:captcha:reset', this._onReset);
         window.removeEventListener('captcha:reset', this._onReset);
         window.removeEventListener('pageshow', this._onPageShow);
+        window.removeEventListener('focus', this._onVisibilityChange);
         document.removeEventListener('visibilitychange', this._onVisibilityChange);
         document.removeEventListener('turbo:before-cache', this._onTurboBeforeCache);
         if (this._form) {
@@ -750,6 +755,7 @@ export default class extends Controller {
     }
 
     reset() {
+        this._cachedForTurbo = false;
         this._pendingAutoSubmit = false;
         this._preserveResetError = false;
         this._turnstileFailed = false;
@@ -788,6 +794,7 @@ export default class extends Controller {
     }
 
     #resetForCache() {
+        this._cachedForTurbo = true;
         this._pendingAutoSubmit = false;
         this._remountTurnstileQueued = false;
         this._preserveResetError = false;
@@ -872,6 +879,15 @@ export default class extends Controller {
         }, safeDelay);
     }
 
+    #isSolvedTokenExpired() {
+        return (
+            this._tokenExpiresAt !== null
+            && Math.floor(Date.now() / 1000) >= this._tokenExpiresAt - 5
+            && this.hasTokenInputTarget
+            && this.tokenInputTarget.value !== ''
+        );
+    }
+
     async solveAltcha(event) {
         if (event) {
             event.preventDefault();
@@ -881,6 +897,13 @@ export default class extends Controller {
         }
         if (this._solvePromise) {
             return this._solvePromise;
+        }
+        if (
+            this.#isSolvedTokenExpired()
+            && ((this.hasChallengeUrlValue && Boolean(this.challengeUrlValue)) || !this._inlineChallengeUsed)
+        ) {
+            this.#abortInFlight();
+            this.#setToken('', true);
         }
         if (this.hasTokenInputTarget && this.tokenInputTarget.value !== '') {
             return true;
@@ -1228,7 +1251,7 @@ export default class extends Controller {
         this._remountTurnstileQueued = false;
         try {
             const turnstile = await loadTurnstileScript();
-            if (this._disconnected || !turnstile || !this.hasTurnstileBoxTarget) {
+            if (this._disconnected || this._cachedForTurbo || !turnstile || !this.hasTurnstileBoxTarget) {
                 return;
             }
 

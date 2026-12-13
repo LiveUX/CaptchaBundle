@@ -70,6 +70,7 @@ test('Controller cleans up all event listeners, workers, and abort controllers o
     assert.match(sourceCode, /removeEventListener\('liveux:captcha:reset'/);
     assert.match(sourceCode, /removeEventListener\('captcha:reset'/);
     assert.match(sourceCode, /removeEventListener\('pageshow'/);
+    assert.match(sourceCode, /removeEventListener\('focus'/);
     assert.match(sourceCode, /removeEventListener\('turbo:before-cache'/);
     assert.match(sourceCode, /removeEventListener\('focusin'/);
     assert.match(sourceCode, /removeEventListener\('submit'/);
@@ -1004,5 +1005,101 @@ test('Stimulus controller executes solveAltcha, #setToken, reset, and disconnect
         assert.equal(clobberCtrl._widgetId, 'clobber-recovered-id');
     } finally {
         clobberCtrl.disconnect();
+    }
+
+    // Foreground laptop sleep: submitting an auto-mode form after _tokenExpiresAt passed without visibilitychange must fetch & solve a fresh token
+    let sleepRequestSubmits = 0;
+    let sleepSubmitListener = null;
+    const sleepForm = {
+        addEventListener: (type, fn) => {
+            if (type === 'submit') sleepSubmitListener = fn;
+        },
+        removeEventListener: () => {},
+        contains: () => true,
+        requestSubmit: () => {
+            sleepRequestSubmits += 1;
+        },
+    };
+    const sleepSaltFresh = `111122223333444455556666?expires=${Math.floor(Date.now() / 1000) + 300}&s=1&`;
+    sandbox.fetch = async () => ({
+        ok: true,
+        headers: { get: (h) => (h.toLowerCase() === 'content-type' ? 'application/json' : null) },
+        json: async () => ({
+            algorithm: 'SHA-256',
+            challenge: crypto.createHash('sha256').update(sleepSaltFresh + 9).digest('hex'),
+            maxnumber: 50,
+            salt: sleepSaltFresh,
+            signature: signatureHex,
+        }),
+    });
+    const sleepRoot = createElementMock();
+    const sleepToken = createElementMock();
+    sleepToken.form = sleepForm;
+    const sleepCtrl = new sandbox.CaptchaController(sleepRoot);
+    sleepCtrl.providerValue = 'altcha';
+    sleepCtrl.modeValue = 'auto';
+    sleepCtrl.hasChallengeValue = false;
+    sleepCtrl.hasChallengeUrlValue = true;
+    sleepCtrl.challengeUrlValue = '/_captcha/altcha-challenge?form=login';
+    sleepCtrl.hasTokenInputTarget = true;
+    sleepCtrl.tokenInputTarget = sleepToken;
+    sleepCtrl.connect();
+    try {
+        assert.equal(await sleepCtrl.solveAltcha(), true);
+        const firstToken = sleepToken.value;
+        assert.ok(firstToken !== '');
+        // Simulate laptop waking up 20 minutes later while tab stayed visible (no visibilitychange fired)
+        sleepCtrl._tokenExpiresAt = Math.floor(Date.now() / 1000) - 60;
+        let blockedStaleSubmit = false;
+        sleepSubmitListener({
+            defaultPrevented: false,
+            preventDefault() {
+                blockedStaleSubmit = true;
+                this.defaultPrevented = true;
+            },
+            stopImmediatePropagation() {},
+            submitter: null,
+        });
+        assert.equal(blockedStaleSubmit, true, 'Expired token after foreground sleep must pause submit and refresh');
+        await sleepCtrl._solvePromise;
+        await new Promise((r) => setTimeout(r, 0));
+        assert.equal(sleepRequestSubmits, 1, 'Form must auto-submit once refreshed token is solved');
+        assert.ok(sleepToken.value !== '', 'Refreshed token must be populated');
+
+        // Turbo cache race: if turbo:before-cache runs before an in-flight Turnstile script resolves, render() must be skipped
+        let renderAfterCacheCalled = false;
+        let resolveSlowTurnstile = null;
+        sandbox.window.turnstile = undefined;
+        sandbox.window.__liveuxCaptchaTurnstilePromise = new Promise((res) => {
+            resolveSlowTurnstile = res;
+        });
+        const raceRoot = createElementMock();
+        const raceBox = createElementMock();
+        raceBox.replaceChildren = () => {};
+        const raceCtrl = new sandbox.CaptchaController(raceRoot);
+        raceCtrl.providerValue = 'turnstile';
+        raceCtrl.hasSiteKeyValue = true;
+        raceCtrl.siteKeyValue = '1x00000000000000000000AA';
+        raceCtrl.hasTurnstileBoxTarget = true;
+        raceCtrl.turnstileBoxTarget = raceBox;
+        raceCtrl.connect();
+        try {
+            const beforeCacheFn = documentListeners.get('turbo:before-cache');
+            beforeCacheFn();
+            resolveSlowTurnstile({
+                render: () => {
+                    renderAfterCacheCalled = true;
+                    return 'late-widget';
+                },
+                remove: () => {},
+            });
+            await new Promise((r) => setTimeout(r, 0));
+            assert.equal(renderAfterCacheCalled, false, 'Turnstile must not mount into a DOM snapshot already cleaned for turbo:before-cache');
+        } finally {
+            raceCtrl.disconnect();
+            sandbox.window.__liveuxCaptchaTurnstilePromise = null;
+        }
+    } finally {
+        sleepCtrl.disconnect();
     }
 });

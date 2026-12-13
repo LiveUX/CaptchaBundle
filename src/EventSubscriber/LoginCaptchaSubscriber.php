@@ -49,7 +49,7 @@ final readonly class LoginCaptchaSubscriber implements EventSubscriberInterface
             if (str_starts_with($key, '/')) {
                 $key = self::normalizePath($key);
             }
-            $normalized[$key] = $formCode;
+            $normalized[$key] = trim($formCode);
         }
         $this->routeFormMap = $normalized;
     }

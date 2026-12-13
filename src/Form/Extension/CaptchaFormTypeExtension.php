@@ -43,9 +43,11 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
             return;
         }
 
-        $builder->addEventListener(FormEvents::PRE_SUBMIT, function (FormEvent $event): void {
+        $serverParams = $this->serverParams;
+        // Run at priority -256 so dynamic CaptchaType fields added by user PRE_SUBMIT listeners (priority 0) are also enforced on PATCH.
+        $builder->addEventListener(FormEvents::PRE_SUBMIT, static function (FormEvent $event) use ($serverParams): void {
             $form = $event->getForm();
-            if ($form->isRoot() && $form->getConfig()->getMethod() === 'POST' && $this->serverParams->hasPostMaxSizeBeenExceeded()) {
+            if ($form->isRoot() && $form->getConfig()->getMethod() === 'POST' && $serverParams->hasPostMaxSizeBeenExceeded()) {
                 return;
             }
 
@@ -54,18 +56,21 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
                 return;
             }
 
+            $isArray = is_array($data);
             $patched = false;
             foreach ($form->all() as $name => $child) {
-                if ($child->isDisabled() || (is_array($data) && array_key_exists($name, $data))) {
+                if ($child->isDisabled() || ($isArray && array_key_exists($name, $data))) {
                     continue;
                 }
 
                 if ($child->getConfig()->getType()->getInnerType() instanceof CaptchaType) {
-                    $data = is_array($data) ? $data : [];
+                    $data = $isArray ? $data : [];
+                    $isArray = true;
                     $data[$name] = '';
                     $patched = true;
                 } elseif ($child->getConfig()->getCompound() && self::hasEnabledCaptchaDescendant($child)) {
-                    $data = is_array($data) ? $data : [];
+                    $data = $isArray ? $data : [];
+                    $isArray = true;
                     $data[$name] = [];
                     $patched = true;
                 }
@@ -74,17 +79,18 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
             if ($patched) {
                 $event->setData($data);
             }
-        });
+        }, -256);
 
         // Without symfony/validator (or with validation_groups=false), submitting a scalar string to a compound form
         // triggers TransformationFailedException before child fields run POST_SUBMIT, leaving isValid() true with 0 errors.
-        $builder->addEventListener(FormEvents::POST_SUBMIT, function (FormEvent $event): void {
+        $requestStack = $this->requestStack;
+        $builder->addEventListener(FormEvents::POST_SUBMIT, static function (FormEvent $event) use ($requestStack): void {
             $form = $event->getForm();
             if (!$form->isSubmitted() || $form->isDisabled() || $form->isSynchronized()) {
                 return;
             }
 
-            if ($this->requestStack?->getCurrentRequest()?->attributes->get('_component_default_action') === true) {
+            if ($requestStack?->getCurrentRequest()?->attributes->get('_component_default_action') === true) {
                 return;
             }
 
