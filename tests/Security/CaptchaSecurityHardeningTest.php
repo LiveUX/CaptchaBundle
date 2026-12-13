@@ -1506,6 +1506,82 @@ final class CaptchaSecurityHardeningTest extends TestCase
             ->add('captcha', CaptchaType::class, ['form_code' => '  contact  '])
             ->getForm();
         self::assertSame('contact', $normForm->get('captcha')->getConfig()->getOption('form_code'));
+
+        // 18. Turnstile rejects non-printable/whitespace tokens with zero outbound HTTP calls and normalizes IDN hostnames
+        $badTokenCalls = 0;
+        $badTokenClient = new MockHttpClient(static function () use (&$badTokenCalls): MockResponse {
+            ++$badTokenCalls;
+
+            return new MockResponse('{"success":true}');
+        });
+        $strictTokenTurnstile = new TurnstileService($badTokenClient);
+        foreach (["tok\x00evil", 'tok with spaces', "tok\r\ninject", 'türkçe-token'] as $malformedToken) {
+            self::assertFalse($strictTokenTurnstile->verify('secret', $malformedToken));
+        }
+        self::assertSame(0, $badTokenCalls, 'Malformed Turnstile tokens must be rejected locally without outbound HTTP calls.');
+
+        if (\function_exists('idn_to_ascii')) {
+            $idnTurnstile = new TurnstileService(
+                httpClient: new MockHttpClient([
+                    new MockResponse(json_encode(['success' => true, 'hostname' => 'xn--rnek-4qa.com'], \JSON_THROW_ON_ERROR)),
+                ]),
+                allowedHostnames: ['ÖRNEK.COM.'],
+            );
+            self::assertSame(['xn--rnek-4qa.com'], $idnTurnstile->getAllowedHostnames());
+            self::assertTrue($idnTurnstile->verify('secret', 'tok-idn'));
+        }
+
+        // 19. Lowering AltchaService TTL immediately rejects previously minted longer-TTL challenges
+        $longTtlAltcha = new AltchaService('shared-incident-secret', new ArrayAdapter(), 3600);
+        $shortTtlAltcha = new AltchaService('shared-incident-secret', new ArrayAdapter(), 120);
+        $longTtlPayload = $this->solve($longTtlAltcha->createChallenge(5000, 'login'));
+        self::assertNotNull($longTtlPayload);
+        self::assertFalse($shortTtlAltcha->verify($longTtlPayload, 'login'), 'Challenge whose expiresAt exceeds current ttl + 60s skew must be rejected.');
+
+        // 20. Runtime CaptchaVerifier field-collision guards, identical env placeholder rejection, comma-separated enabled_forms, and norender| deduplication
+        foreach ([
+            ['', '_hp_website'],
+            ['_same', '_same'],
+            ['_captcha_token', 'CF-TURNSTILE-RESPONSE'],
+        ] as [$badTokField, $badHpField]) {
+            try {
+                new CaptchaVerifier(
+                    new StaticCaptchaSettingsProvider(new CaptchaSettings()),
+                    new AltchaService('secret', new ArrayAdapter()),
+                    new TurnstileService(new MockHttpClient()),
+                    tokenField: $badTokField,
+                    honeypotField: $badHpField,
+                );
+                self::fail('Expected InvalidArgumentException for invalid runtime token/honeypot field pair.');
+            } catch (\InvalidArgumentException) {
+                $this->addToAssertionCount(1);
+            }
+        }
+
+        $samePlaceholder = 'env_1234567890abcdef_SAME_FIELD_1234567890abcdef1234567890abcdef';
+        try {
+            $processor->processConfiguration($configuration, [[
+                'token_field' => $samePlaceholder,
+                'honeypot_field' => $samePlaceholder,
+            ]]);
+            self::fail('Identical env placeholders on token_field and honeypot_field must be rejected.');
+        } catch (InvalidConfigurationException) {
+            $this->addToAssertionCount(1);
+        }
+
+        $csvProcessed = $processor->processConfiguration($configuration, [[
+            'enabled_forms' => ['login, register, contact'],
+        ]]);
+        self::assertSame(['login, register, contact'], $csvProcessed['enabled_forms']);
+        $csvSettings = new CaptchaSettings(provider: CaptchaProvider::ALTCHA, enabledForms: $csvProcessed['enabled_forms']);
+        self::assertSame(['login', 'register', 'contact'], $csvSettings->enabledForms);
+        self::assertTrue($csvSettings->isFormEnabled('register'));
+
+        $norenderWidget = new CaptchaWidget(new StaticCaptchaSettingsProvider($csvSettings), new AltchaService('secret', new ArrayAdapter()));
+        $norenderWidget->liveModel = '  norender|norender|captchaToken  ';
+        $norenderWidget->honeypotLiveModel = 'norender|on(change)|hpField';
+        self::assertSame('captchaToken', $norenderWidget->getResolvedLiveModel());
+        self::assertSame('on(change)|hpField', $norenderWidget->getResolvedHoneypotLiveModel());
     }
 
     /**

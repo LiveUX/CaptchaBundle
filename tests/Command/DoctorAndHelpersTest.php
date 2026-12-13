@@ -192,6 +192,17 @@ final class DoctorAndHelpersTest extends TestCase
         $strongAltcha = new AltchaService('f4a9c2e81b7d0365a8e4c1902b7f6d31', new ArrayAdapter(), 600);
         self::assertFalse($strongAltcha->hasWeakSecret());
         self::assertStringContainsString('shorter than 16 bytes or uses a default placeholder', (string) preg_replace('/\s+/', ' ', $localizedTester->getDisplay()));
+
+        // Blank runtime allowedHostnames (e.g. unset %env(TURNSTILE_ALLOWED_HOSTS)%) must display "unrestricted"
+        $emptyHostCommand = new DoctorCommand(
+            new StaticCaptchaSettingsProvider(new CaptchaSettings(provider: CaptchaProvider::ALTCHA, enabledForms: ['login'])),
+            $strongAltcha,
+            allowedHostnames: ['   '],
+            turnstileService: new TurnstileService(allowedHostnames: ['   ']),
+        );
+        $emptyHostTester = new CommandTester($emptyHostCommand);
+        self::assertSame(Command::SUCCESS, $emptyHostTester->execute(['--skip-self-test' => true]));
+        self::assertStringContainsString('Turnstile Hostnames unrestricted', (string) preg_replace('/\s+/', ' ', $emptyHostTester->getDisplay()));
     }
 
     public function testTwigExtensionExposesHelperFunctions(): void

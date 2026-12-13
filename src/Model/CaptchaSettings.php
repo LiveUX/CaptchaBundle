@@ -57,14 +57,16 @@ final readonly class CaptchaSettings
             if (!is_string($entry)) {
                 continue;
             }
-            $clean = trim($entry);
-            if ($clean === '' || isset($formSet[$clean])) {
-                continue;
-            }
-            $normalizedForms[] = $clean;
-            $formSet[$clean] = true;
-            if ($clean === '*') {
-                $wildcard = true;
+            foreach (explode(',', $entry) as $part) {
+                $clean = trim($part);
+                if ($clean === '' || isset($formSet[$clean])) {
+                    continue;
+                }
+                $normalizedForms[] = $clean;
+                $formSet[$clean] = true;
+                if ($clean === '*') {
+                    $wildcard = true;
+                }
             }
         }
 

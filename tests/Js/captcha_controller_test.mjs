@@ -912,8 +912,97 @@ test('Stimulus controller executes solveAltcha, #setToken, reset, and disconnect
         await new Promise((r) => queueMicrotask(r));
         assert.equal(okEvent.defaultPrevented, false);
         assert.equal(w1._inlineChallengeSubmitted, true, 'Unblocked submit must mark Widget 1 inline challenge as spent');
+
+        // Scoped liveux:captcha:reset from another LiveComponent container must NOT reset w1, while w1's own container DOES reset w1
+        const otherLiveComponentEl = { contains: () => false };
+        w1._onReset({ target: otherLiveComponentEl, detail: {} });
+        assert.ok(w1Token.value !== '', 'Reset event bubbling from an unrelated LiveComponent must not clear w1 token');
+
+        const ownLiveComponentEl = { contains: (el) => el === w1Root };
+        w1._inlineChallengeSubmitted = false;
+        w1.modeValue = 'checkbox';
+        w1._onReset({ target: ownLiveComponentEl, detail: {} });
+        assert.equal(w1Token.value, '', 'Reset event bubbling from w1 ancestor LiveComponent must reset w1');
+
+        // Non-string algorithm (e.g. 123) and oversized challenge Content-Length (> 16 KB) must fail cleanly
+        w1.challengeValue = JSON.stringify({
+            algorithm: 123,
+            challenge: 'a'.repeat(64),
+            maxnumber: 50,
+            salt: w1Salt,
+            signature: signatureHex,
+        });
+        w1.challengeValueChanged();
+        assert.equal(await w1.solveAltcha(), false, 'Non-string algorithm field must be rejected');
+
+        w1.hasChallengeValue = false;
+        w1.challengeValue = '';
+        w1.hasChallengeUrlValue = true;
+        w1.challengeUrlValue = '/_captcha/altcha-challenge?form=login';
+        let oversizedJsonParsed = false;
+        sandbox.fetch = async () => ({
+            ok: true,
+            headers: {
+                get: (h) => {
+                    const key = h.toLowerCase();
+                    if (key === 'content-type') return 'application/json';
+                    if (key === 'content-length') return '50000';
+                    return null;
+                },
+            },
+            json: async () => {
+                oversizedJsonParsed = true;
+                return {};
+            },
+        });
+        assert.equal(await w1.solveAltcha(), false, 'Oversized challenge endpoint response (>16 KB) must be rejected');
+        assert.equal(oversizedJsonParsed, false, 'response.json() must not run when Content-Length exceeds 16 KB');
     } finally {
         w1.disconnect();
         w2.disconnect();
+    }
+
+    // DOM clobbering (<div id="turnstile"> / <a id="__liveuxCaptchaTurnstilePromise">) must not prevent loading real Turnstile SDK
+    let appendedScript = null;
+    sandbox.window.turnstile = { tagName: 'DIV', id: 'turnstile' };
+    sandbox.window.__liveuxCaptchaTurnstilePromise = { tagName: 'A', id: '__liveuxCaptchaTurnstilePromise' };
+    sandbox.document.querySelector = () => null;
+    sandbox.document.createElement = (tag) => {
+        const el = createElementMock();
+        el.tagName = tag.toUpperCase();
+        el.dataset = {};
+        return el;
+    };
+    sandbox.document.head = {
+        appendChild: (script) => {
+            appendedScript = script;
+            sandbox.window.turnstile = {
+                render: () => 'clobber-recovered-id',
+                remove: () => {},
+            };
+            if (typeof script.onload === 'function') {
+                script.onload();
+            }
+        },
+    };
+    const clobberRoot = createElementMock();
+    const clobberBox = createElementMock();
+    clobberBox.replaceChildren = () => {};
+    const clobberToken = createElementMock();
+    const clobberCtrl = new sandbox.CaptchaController(clobberRoot);
+    clobberCtrl.providerValue = 'turnstile';
+    clobberCtrl.hasSiteKeyValue = true;
+    clobberCtrl.siteKeyValue = '1x00000000000000000000AA';
+    clobberCtrl.hasTurnstileBoxTarget = true;
+    clobberCtrl.turnstileBoxTarget = clobberBox;
+    clobberCtrl.hasTokenInputTarget = true;
+    clobberCtrl.tokenInputTarget = clobberToken;
+    clobberCtrl.connect();
+    try {
+        await new Promise((r) => setTimeout(r, 0));
+        assert.ok(appendedScript !== null, 'DOM-clobbered window.turnstile must still load the official Turnstile script');
+        assert.equal(clobberCtrl._widgetId, 'clobber-recovered-id');
+    } finally {
+        clobberCtrl.disconnect();
     }
 });

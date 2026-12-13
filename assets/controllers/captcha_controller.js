@@ -23,12 +23,18 @@ const SHA256_K = [
     0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
 ];
 
+function getTurnstileApi() {
+    const api = window.turnstile;
+    return api && typeof api.render === 'function' ? api : null;
+}
+
 function loadTurnstileScript() {
-    if (window.turnstile) {
-        return Promise.resolve(window.turnstile);
+    const existingApi = getTurnstileApi();
+    if (existingApi) {
+        return Promise.resolve(existingApi);
     }
 
-    if (window.__liveuxCaptchaTurnstilePromise) {
+    if (window.__liveuxCaptchaTurnstilePromise && typeof window.__liveuxCaptchaTurnstilePromise.then === 'function') {
         return window.__liveuxCaptchaTurnstilePromise;
     }
 
@@ -38,7 +44,8 @@ function loadTurnstileScript() {
             if (settled) {
                 return;
             }
-            if (!window.turnstile) {
+            const loadedApi = getTurnstileApi();
+            if (!loadedApi) {
                 finishReject(targetScript);
                 return;
             }
@@ -47,7 +54,7 @@ function loadTurnstileScript() {
             if (targetScript && targetScript.dataset) {
                 targetScript.dataset.liveuxTurnstile = 'ready';
             }
-            resolve(window.turnstile);
+            resolve(loadedApi);
         };
         const finishReject = (scriptEl) => {
             if (settled) {
@@ -544,8 +551,23 @@ export default class extends Controller {
         }
         this._onReset = (event) => {
             const targetForm = event?.detail?.form;
-            if (targetForm && targetForm !== this.formValue) {
-                return;
+            if (targetForm) {
+                if (targetForm !== this.formValue) {
+                    return;
+                }
+            } else {
+                const target = event?.target;
+                if (
+                    target
+                    && target !== window
+                    && target !== document
+                    && typeof target.contains === 'function'
+                    && !target.contains(this.element)
+                    && !this.element.contains?.(target)
+                    && !(this._form && typeof this._form.contains === 'function' && this._form.contains(target))
+                ) {
+                    return;
+                }
             }
             this.reset();
         };
@@ -716,9 +738,10 @@ export default class extends Controller {
             this._form.removeEventListener('reset', this._onFormReset);
             this._form = null;
         }
-        if (this._widgetId !== null && window.turnstile) {
+        const turnstile = getTurnstileApi();
+        if (this._widgetId !== null && turnstile && typeof turnstile.remove === 'function') {
             try {
-                window.turnstile.remove(this._widgetId);
+                turnstile.remove(this._widgetId);
             } catch {
                 // ignore cleanup errors
             }
@@ -740,9 +763,10 @@ export default class extends Controller {
         );
 
         if (this.providerValue === 'turnstile') {
-            if (this._widgetId !== null && window.turnstile) {
+            const turnstile = getTurnstileApi();
+            if (this._widgetId !== null && turnstile && typeof turnstile.reset === 'function') {
                 try {
-                    window.turnstile.reset(this._widgetId);
+                    turnstile.reset(this._widgetId);
                 } catch {
                     this._widgetId = null;
                     if (!this._disconnected) {
@@ -779,9 +803,10 @@ export default class extends Controller {
         );
 
         if (this.providerValue === 'turnstile') {
-            if (this._widgetId !== null && window.turnstile) {
+            const turnstile = getTurnstileApi();
+            if (this._widgetId !== null && turnstile && typeof turnstile.remove === 'function') {
                 try {
-                    window.turnstile.remove(this._widgetId);
+                    turnstile.remove(this._widgetId);
                 } catch {
                     // ignore cleanup errors
                 }
@@ -873,9 +898,9 @@ export default class extends Controller {
                     return false;
                 }
 
-                const algorithm = typeof data?.algorithm === 'string' && data.algorithm.trim() !== ''
-                    ? data.algorithm.trim().toUpperCase()
-                    : 'SHA-256';
+                const algorithm = data?.algorithm === undefined
+                    ? 'SHA-256'
+                    : (typeof data?.algorithm === 'string' ? data.algorithm.trim().toUpperCase() : '');
                 const parsedMax = Math.floor(Number(data?.maxnumber));
                 const max = Number.isFinite(parsedMax) && parsedMax > 0
                     ? Math.min(200000, Math.max(100, parsedMax))
@@ -1094,6 +1119,11 @@ export default class extends Controller {
             const contentType = response.headers?.get?.('content-type');
             if (typeof contentType === 'string' && contentType !== '' && !contentType.toLowerCase().includes('json')) {
                 throw new Error('Challenge endpoint did not return JSON.');
+            }
+
+            const contentLength = Number(response.headers?.get?.('content-length'));
+            if (Number.isFinite(contentLength) && contentLength > 16384) {
+                throw new Error('Challenge response exceeded maximum allowed size.');
             }
 
             // Read the body inside the timeout window so a stalled response stream cannot hang the widget.

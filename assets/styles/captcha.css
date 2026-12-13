@@ -214,11 +214,13 @@
     font-size: 0.78rem;
     font-weight: 600;
     color: var(--liveux-captcha-text);
+    overflow-wrap: anywhere;
 }
 
 .liveux-captcha__status {
     font-size: 0.68rem;
     color: var(--liveux-captcha-muted);
+    overflow-wrap: anywhere;
 }
 
 .liveux-captcha__badge {
@@ -332,6 +334,7 @@
     margin: 0;
     font-size: 0.72rem;
     color: var(--liveux-captcha-error);
+    overflow-wrap: anywhere;
 }
 
 .liveux-captcha__message {

@@ -17,16 +17,32 @@ final readonly class CaptchaVerifier
     public const string TRANSLATION_DOMAIN = 'LiveUXCaptchaBundle';
     private const int MAX_JSON_BYTES = 65536;
 
+    private string $tokenField;
+    private string $honeypotField;
+
     public function __construct(
         private CaptchaSettingsProviderInterface $settingsProvider,
         private AltchaService $altchaService,
         private TurnstileService $turnstileService,
         private ?TranslatorInterface $translator = null,
         private ?CaptchaProfilerRecorder $profilerRecorder = null,
-        private string $tokenField = '_captcha_token',
-        private string $honeypotField = '_hp_website',
+        string $tokenField = '_captcha_token',
+        string $honeypotField = '_hp_website',
         private ?LoggerInterface $logger = null,
     ) {
+        $cleanTokenField = trim($tokenField);
+        $cleanHoneypotField = trim($honeypotField);
+        if ($cleanTokenField === '' || $cleanHoneypotField === '') {
+            throw new \InvalidArgumentException('CAPTCHA token_field and honeypot_field cannot be empty.');
+        }
+        if ($cleanTokenField === $cleanHoneypotField) {
+            throw new \InvalidArgumentException('CAPTCHA token_field and honeypot_field must not be identical.');
+        }
+        if (strtolower($cleanHoneypotField) === 'cf-turnstile-response') {
+            throw new \InvalidArgumentException('CAPTCHA honeypot_field cannot be "cf-turnstile-response".');
+        }
+        $this->tokenField = $cleanTokenField;
+        $this->honeypotField = $cleanHoneypotField;
     }
 
     public function getSettings(): CaptchaSettings

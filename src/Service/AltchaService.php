@@ -121,7 +121,8 @@ final readonly class AltchaService
 
         $now = $this->nowTimestamp();
         $expiresAt = $decoded['expiresAt'];
-        if ($expiresAt < $now || $expiresAt > $now + 3660) {
+        $maxFuture = max(60, min(3600, $this->ttl)) + 60;
+        if ($expiresAt < $now || $expiresAt > $now + $maxFuture) {
             return false;
         }
 

@@ -353,7 +353,41 @@ final class CaptchaTypeTest extends TestCase
         self::assertFalse($arrayFieldForm->isValid(), 'Unsynchronized array injection on CaptchaType must not fall back to top-level _captcha_token.');
         $requestStack->pop();
 
-        // 8. Passing compound=true to CaptchaType fails fast at form build time
+        // 8. A single top-level fallback token (e.g. cf-turnstile-response) cannot satisfy two CaptchaType fields in one request or trigger duplicate HTTP calls
+        $tsCalls = 0;
+        $tsClient = new MockHttpClient(static function () use (&$tsCalls): \Symfony\Component\HttpClient\Response\MockResponse {
+            ++$tsCalls;
+
+            return new \Symfony\Component\HttpClient\Response\MockResponse('{"success":true}');
+        });
+        $tsVerifier = new CaptchaVerifier(
+            new StaticCaptchaSettingsProvider(new CaptchaSettings(
+                provider: CaptchaProvider::TURNSTILE,
+                turnstileSiteKey: '1x00000000000000000000AA',
+                turnstileSecretKey: '1x0000000000000000000000000000000AA',
+                enabledForms: ['checkout'],
+            )),
+            $altcha,
+            new TurnstileService($tsClient),
+        );
+        $tsStack = new RequestStack();
+        $tsStack->push(Request::create('/checkout', 'POST', ['cf-turnstile-response' => 'single-fallback-token']));
+        $tsFactory = Forms::createFormFactoryBuilder()
+            ->addExtension(new PreloadedExtension(
+                [new CaptchaType($tsVerifier, $tsStack)],
+                [FormType::class => [new CaptchaFormTypeExtension()]],
+            ))
+            ->getFormFactory();
+        $multiCaptchaForm = $tsFactory->createNamedBuilder('checkout', FormType::class)
+            ->add('captcha_one', CaptchaType::class, ['form_code' => 'checkout'])
+            ->add('captcha_two', CaptchaType::class, ['form_code' => 'checkout'])
+            ->getForm();
+        $multiCaptchaForm->submit(['captcha_one' => '', 'captcha_two' => '']);
+        self::assertFalse($multiCaptchaForm->isValid(), 'One top-level fallback token must not satisfy multiple CaptchaType fields.');
+        self::assertSame(1, $tsCalls, 'Second CaptchaType field must not send a duplicate outbound Turnstile request for an already-consumed fallback token.');
+        $tsStack->pop();
+
+        // 9. Passing compound=true to CaptchaType fails fast at form build time
         $this->expectException(InvalidOptionsException::class);
         $factory->createBuilder(CaptchaType::class, null, ['compound' => true]);
     }

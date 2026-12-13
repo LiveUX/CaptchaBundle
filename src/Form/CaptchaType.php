@@ -29,6 +29,7 @@ final class CaptchaType extends AbstractType
      * It is stored on the request, not on the form, because LiveComponent resetForm() builds a new form after a save.
      */
     private const string CHECKED_ATTRIBUTE = '_liveux_captcha_checked';
+    private const string FALLBACK_CONSUMED_ATTRIBUTE = '_liveux_captcha_fallback_consumed';
 
     public function __construct(
         private readonly CaptchaVerifier $captchaVerifier,
@@ -79,7 +80,8 @@ final class CaptchaType extends AbstractType
                     clientIp: $request?->getClientIp(),
                     honeypotValue: $honeypot,
                 );
-            } elseif ($request !== null) {
+            } elseif ($request !== null && $request->attributes->get(self::FALLBACK_CONSUMED_ATTRIBUTE) !== true) {
+                $request->attributes->set(self::FALLBACK_CONSUMED_ATTRIBUTE, true);
                 $error = $this->captchaVerifier->verifyRequest(
                     request: $request,
                     formCode: $formCode,
@@ -87,9 +89,15 @@ final class CaptchaType extends AbstractType
                     honeypotField: $this->honeypotField,
                 );
             } else {
+                $honeypot = $request !== null
+                    ? $this->captchaVerifier->extractHoneypotValue($request, $this->honeypotField)
+                    : '';
+
                 $error = $this->captchaVerifier->verify(
                     token: '',
                     formCode: $formCode,
+                    clientIp: $request?->getClientIp(),
+                    honeypotValue: $honeypot,
                 );
             }
 

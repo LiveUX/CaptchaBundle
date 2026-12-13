@@ -77,7 +77,25 @@ final class Configuration implements ConfigurationInterface
             ->defaultValue([])
             ->scalarPrototype()
                 ->validate()
-                    ->ifTrue(static fn (mixed $v): bool => !is_string($v) || (!self::isEnvPlaceholder($v) && trim($v) !== '*' && preg_match('/^[a-zA-Z0-9_.:-]{1,64}\z/', trim($v)) !== 1))
+                    ->ifTrue(static function (mixed $v): bool {
+                        if (!is_string($v)) {
+                            return true;
+                        }
+                        if (self::isEnvPlaceholder($v)) {
+                            return false;
+                        }
+                        $parts = array_filter(array_map('trim', explode(',', $v)), static fn (string $p): bool => $p !== '');
+                        if ($parts === []) {
+                            return true;
+                        }
+                        foreach ($parts as $part) {
+                            if ($part !== '*' && preg_match('/^[a-zA-Z0-9_.:-]{1,64}\z/', $part) !== 1) {
+                                return true;
+                            }
+                        }
+
+                        return false;
+                    })
                     ->thenInvalid('enabled_forms entries must be "*" or 1 to 64 characters matching [a-zA-Z0-9_.:-].')
                 ->end()
             ->end();
@@ -187,7 +205,7 @@ final class Configuration implements ConfigurationInterface
             ->defaultValue('normal');
 
         $rootNode->validate()
-            ->ifTrue(static fn (array $v): bool => !self::isEnvPlaceholder($v['token_field'] ?? null) && ($v['token_field'] ?? '') === ($v['honeypot_field'] ?? ''))
+            ->ifTrue(static fn (array $v): bool => is_string($v['token_field'] ?? null) && trim($v['token_field']) !== '' && $v['token_field'] === ($v['honeypot_field'] ?? ''))
             ->thenInvalid('token_field and honeypot_field must not be identical.')
             ->end();
     }

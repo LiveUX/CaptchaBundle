@@ -77,6 +77,10 @@ final class DoctorCommand extends Command
             }
         }
 
+        $resolvedHostnames = $this->turnstileService !== null && $this->turnstileService->getAllowedHostnames() !== []
+            ? $this->turnstileService->getAllowedHostnames()
+            : array_values(array_filter(array_map(static fn (string $h): string => rtrim(strtolower(trim($h)), '.'), $this->allowedHostnames), static fn (string $h): bool => $h !== ''));
+
         $io->definitionList(
             ['Settings Provider' => $this->settingsProvider::class],
             ['Configured Provider' => $settings->provider->value],
@@ -87,7 +91,7 @@ final class DoctorCommand extends Command
             ['ALTCHA Challenge Route' => $challengeRoute],
             ['ALTCHA Replay Lock' => $this->altchaService->hasReplayLock() ? 'configured' : 'not configured (optional symfony/lock)'],
             ['Challenge Rate Limiter' => $this->hasRateLimiter ? 'configured' : 'not configured'],
-            ['Turnstile Hostnames' => $this->allowedHostnames !== [] ? implode(', ', $this->allowedHostnames) : 'unrestricted'],
+            ['Turnstile Hostnames' => $resolvedHostnames !== [] ? implode(', ', $resolvedHostnames) : 'unrestricted'],
             ['Widget Default Mode / Skin' => sprintf('%s / %s', $this->defaultMode, $this->defaultSkin)],
             ['Protected Forms' => $settings->enabledForms !== [] ? implode(', ', $settings->enabledForms) : '(none)'],
             ['Login Routes' => $this->loginRoutes !== [] ? implode(', ', array_map(static fn (string $r, string $f): string => sprintf('%s -> %s', $r, $f), array_keys($this->loginRoutes), array_values($this->loginRoutes))) : '(none)'],

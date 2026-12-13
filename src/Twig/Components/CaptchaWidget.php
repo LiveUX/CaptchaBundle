@@ -129,14 +129,21 @@ final class CaptchaWidget
 
     public function getResolvedLiveModel(): ?string
     {
-        $clean = $this->liveModel !== null ? trim($this->liveModel) : '';
-
-        return $clean !== '' ? $clean : null;
+        return self::normalizeLiveModelBinding($this->liveModel);
     }
 
     public function getResolvedHoneypotLiveModel(): ?string
     {
-        $clean = $this->honeypotLiveModel !== null ? trim($this->honeypotLiveModel) : '';
+        return self::normalizeLiveModelBinding($this->honeypotLiveModel);
+    }
+
+    private static function normalizeLiveModelBinding(?string $binding): ?string
+    {
+        if ($binding === null) {
+            return null;
+        }
+
+        $clean = trim(preg_replace('/^(?:norender\|)+/', '', trim($binding)) ?? '');
 
         return $clean !== '' ? $clean : null;
     }

@@ -33,7 +33,7 @@ final readonly class TurnstileService
         $normalized = [];
         foreach ($allowedHostnames as $host) {
             foreach (explode(',', $host) as $part) {
-                $clean = rtrim(strtolower(trim($part)), '.');
+                $clean = self::normalizeHostname($part);
                 if ($clean === '') {
                     continue;
                 }
@@ -44,6 +44,14 @@ final readonly class TurnstileService
             }
         }
         $this->allowedHostnames = array_values(array_unique($normalized));
+    }
+
+    /**
+     * @return list<string>
+     */
+    public function getAllowedHostnames(): array
+    {
+        return $this->allowedHostnames;
     }
 
     public function hasHttpClient(): bool
@@ -81,6 +89,7 @@ final readonly class TurnstileService
         if (
             $cleanToken === ''
             || strlen($cleanToken) > self::MAX_TOKEN_LENGTH
+            || preg_match('/^[\x21-\x7e]+\z/', $cleanToken) !== 1
             || $cleanSecret === ''
             || $this->httpClient === null
         ) {
@@ -137,7 +146,7 @@ final readonly class TurnstileService
             }
 
             if ($this->allowedHostnames !== []) {
-                $hostname = is_string($data['hostname'] ?? null) ? rtrim(strtolower(trim($data['hostname'])), '.') : '';
+                $hostname = is_string($data['hostname'] ?? null) ? self::normalizeHostname($data['hostname']) : '';
                 if ($hostname === '' || !in_array($hostname, $this->allowedHostnames, true)) {
                     $this->logger?->warning('Cloudflare Turnstile hostname mismatch.', [
                         'hostname' => $hostname,
@@ -237,6 +246,20 @@ final readonly class TurnstileService
                 ]);
             }
         }
+    }
+
+    private static function normalizeHostname(string $hostname): string
+    {
+        $trimmed = rtrim(trim($hostname), '.');
+        $clean = \function_exists('mb_strtolower') ? mb_strtolower($trimmed, 'UTF-8') : strtolower($trimmed);
+        if ($clean !== '' && \function_exists('idn_to_ascii') && preg_match('/[^\x00-\x7f]/', $clean) === 1 && preg_match('#[/:?\s*\#@]#', $clean) !== 1) {
+            $ascii = idn_to_ascii($clean);
+            if (is_string($ascii) && $ascii !== '') {
+                return strtolower($ascii);
+            }
+        }
+
+        return $clean;
     }
 
     private static function uuidV4(): string
