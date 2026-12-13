@@ -133,10 +133,15 @@ final readonly class LoginCaptchaSubscriber implements EventSubscriberInterface
             ]);
             $candidates = [];
             foreach ($rawLocales as $loc) {
-                $candidates[] = $loc;
-                $langPrefix = strstr(str_replace('-', '_', $loc), '_', true);
-                if ($langPrefix !== false && $langPrefix !== '') {
-                    $candidates[] = $langPrefix;
+                $segments = preg_split('/[_-]/', $loc, -1, \PREG_SPLIT_NO_EMPTY) ?: [];
+                for ($len = count($segments); $len >= 1; --$len) {
+                    $slice = array_slice($segments, 0, $len);
+                    $underscore = implode('_', $slice);
+                    $hyphen = implode('-', $slice);
+                    $candidates[] = $underscore;
+                    if ($hyphen !== $underscore) {
+                        $candidates[] = $hyphen;
+                    }
                 }
             }
             foreach (array_unique($candidates) as $locale) {

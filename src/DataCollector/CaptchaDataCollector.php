@@ -30,8 +30,10 @@ final class CaptchaDataCollector extends DataCollector
         $this->settingsProvider = $settingsProvider;
         $this->recorder = $recorder;
         $this->inlineChallenge = $inlineChallenge;
-        $this->defaultMode = $defaultMode;
-        $this->defaultSkin = $defaultSkin;
+        $cleanMode = strtolower(trim($defaultMode));
+        $this->defaultMode = in_array($cleanMode, ['checkbox', 'compact', 'auto', 'invisible'], true) ? $cleanMode : 'checkbox';
+        $cleanSkin = strtolower(trim($defaultSkin));
+        $this->defaultSkin = in_array($cleanSkin, ['default', 'shadcn', 'bootstrap', 'minimal', 'unstyled'], true) ? $cleanSkin : 'default';
         $this->data = $this->emptyData();
     }
 

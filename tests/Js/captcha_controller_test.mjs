@@ -197,6 +197,7 @@ test('Stimulus controller executes solveAltcha, #setToken, reset, and disconnect
         TextEncoder,
         crypto,
         btoa,
+        atob,
         setTimeout,
         clearTimeout,
         Date,
@@ -1104,5 +1105,107 @@ test('Stimulus controller executes solveAltcha, #setToken, reset, and disconnect
         }
     } finally {
         sleepCtrl.disconnect();
+    }
+
+    // DOM reparenting (disconnect -> connect), browser form-restoration purge, Turnstile load-error cleanup, and uppercase Stimulus value normalization
+    const reparentRoot = createElementMock();
+    const reparentToken = createElementMock();
+    const reparentBtn = createElementMock();
+    const reparentSalt = `abcdef1234567890abcdef12?expires=${Math.floor(Date.now() / 1000) + 300}&s=1&`;
+    const reparentCtrl = new sandbox.CaptchaController(reparentRoot);
+    reparentCtrl.providerValue = '  ALTCHA  ';
+    reparentCtrl.modeValue = '  CHECKBOX  ';
+    reparentCtrl.hasChallengeUrlValue = false;
+    reparentCtrl.hasChallengeValue = true;
+    reparentCtrl.challengeValue = JSON.stringify({
+        algorithm: 'SHA-256',
+        challenge: crypto.createHash('sha256').update(reparentSalt + 11).digest('hex'),
+        maxnumber: 50,
+        salt: reparentSalt,
+        signature: signatureHex,
+    });
+    reparentCtrl.hasTokenInputTarget = true;
+    reparentCtrl.tokenInputTarget = reparentToken;
+    reparentCtrl.hasAltchaButtonTarget = true;
+    reparentCtrl.altchaButtonTarget = reparentBtn;
+    reparentCtrl.labelIdleValue = 'Idle';
+    reparentCtrl.statusIdleValue = 'Idle';
+    reparentCtrl.labelLoadingValue = 'Loading';
+    reparentCtrl.statusLoadingValue = 'Loading';
+    reparentCtrl.labelVerifiedValue = 'Verified';
+    reparentCtrl.statusVerifiedValue = 'Verified';
+
+    // 1. Browser soft-reload form-restoration (stale tokenInput.value on unverified idle DOM) must be purged on connect()
+    reparentToken.value = 'restored-stale-token';
+    reparentCtrl.connect();
+    assert.equal(reparentToken.value, '', 'Form-restored token on unverified DOM must be cleared on connect()');
+
+    // 2. Solved ALTCHA widget reparented into a modal (disconnect -> connect) preserves valid token and re-arms expiry timer
+    assert.equal(await reparentCtrl.solveAltcha(), true);
+    const solvedModalToken = reparentToken.value;
+    assert.ok(solvedModalToken !== '');
+    reparentCtrl.disconnect();
+    assert.equal(reparentCtrl._tokenExpiresAt, null);
+    reparentCtrl.connect();
+    assert.equal(reparentToken.value, solvedModalToken, 'Fresh solved ALTCHA token must survive DOM reparenting');
+    assert.ok(reparentCtrl._tokenExpiresAt !== null, 'Expiry tracking must be re-armed after DOM reparenting');
+    reparentCtrl.disconnect();
+
+    // 3. Mid-solve loading widget aborted by disconnect() must reset to idle on connect() instead of staying frozen on spinner
+    reparentToken.value = '';
+    reparentRoot.classList.remove('liveux-captcha--verified');
+    reparentRoot.classList.add('liveux-captcha--loading');
+    reparentBtn.setAttribute('aria-busy', 'true');
+    reparentCtrl.connect();
+    assert.equal(reparentRoot.classList.contains('liveux-captcha--loading'), false);
+    assert.equal(reparentBtn.getAttribute('aria-busy'), 'false');
+    reparentCtrl.disconnect();
+
+    // 4. Turnstile load-error after a previously mounted widget removes old widgetId, clears stale token, and normalizes uppercase theme/size
+    let removedWidgetIds = [];
+    let normalizedRenderOpts = null;
+    sandbox.window.turnstile = {
+        render: (_box, opts) => {
+            normalizedRenderOpts = opts;
+            return 'ts-reparent-1';
+        },
+        remove: (id) => {
+            removedWidgetIds.push(id);
+        },
+    };
+    const tsNormRoot = createElementMock();
+    tsNormRoot.dataset = {};
+    const tsNormBox = createElementMock();
+    tsNormBox.replaceChildren = () => {};
+    const tsNormToken = createElementMock();
+    const tsNormCtrl = new sandbox.CaptchaController(tsNormRoot);
+    tsNormCtrl.providerValue = ' TURNSTILE ';
+    tsNormCtrl.themeValue = ' DARK ';
+    tsNormCtrl.turnstileSizeValue = ' COMPACT ';
+    tsNormCtrl.modeValue = ' INVISIBLE ';
+    tsNormCtrl.hasSiteKeyValue = true;
+    tsNormCtrl.siteKeyValue = '1x00000000000000000000AA';
+    tsNormCtrl.hasTurnstileBoxTarget = true;
+    tsNormCtrl.turnstileBoxTarget = tsNormBox;
+    tsNormCtrl.hasTokenInputTarget = true;
+    tsNormCtrl.tokenInputTarget = tsNormToken;
+    tsNormCtrl.turnstileErrorValue = 'Load error';
+    tsNormCtrl.connect();
+    try {
+        await new Promise((r) => setTimeout(r, 0));
+        assert.equal(normalizedRenderOpts?.theme, 'dark');
+        assert.equal(normalizedRenderOpts?.size, 'compact');
+        assert.equal(normalizedRenderOpts?.appearance, 'interaction-only');
+        normalizedRenderOpts.callback('ts-valid-tok');
+        assert.equal(tsNormToken.value, 'ts-valid-tok');
+
+        // Clearing siteKey triggers #renderTurnstileLoadError: must remove old widgetId and purge stale token
+        tsNormCtrl.siteKeyValue = '';
+        tsNormCtrl.siteKeyValueChanged();
+        assert.deepEqual(removedWidgetIds, ['ts-reparent-1']);
+        assert.equal(tsNormCtrl._widgetId, null);
+        assert.equal(tsNormToken.value, '');
+    } finally {
+        tsNormCtrl.disconnect();
     }
 });

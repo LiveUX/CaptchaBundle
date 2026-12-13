@@ -174,14 +174,14 @@ final class Configuration implements ConfigurationInterface
                             return true;
                         }
                         foreach ($parts as $part) {
-                            if (preg_match('#[/:?\s*\#@]#', $part) === 1) {
+                            if (str_starts_with($part, '.') || trim($part, '.') === '' || preg_match('#[/:?\s*\#@]#', $part) === 1) {
                                 return true;
                             }
                         }
 
                         return false;
                     })
-                    ->thenInvalid('turnstile.allowed_hostnames entries must be exact bare hostnames without wildcards, scheme, port, or path (e.g. "example.com").')
+                    ->thenInvalid('turnstile.allowed_hostnames entries must be exact bare hostnames without leading dots, wildcards, scheme, port, or path (e.g. "example.com").')
                 ->end()
             ->end();
         $turnstileChildren->booleanNode('enforce_action')

@@ -164,11 +164,24 @@ final readonly class AltchaChallengeController
             return $ipv4 !== false ? $ipv4 : 'unknown';
         }
 
-        // Normalize IPv4-mapped IPv6 (::ffff:a.b.c.d) to canonical IPv4 so dual-stack requests share one bucket.
-        if (strlen($packed) === 16 && str_starts_with($packed, "\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\xff\xff")) {
-            $mappedIpv4 = inet_ntop(substr($packed, 12, 4));
+        // Normalize IPv4-mapped (::ffff:a.b.c.d), SIIT IPv4-translated (::ffff:0:a.b.c.d), and well-known NAT64 (64:ff9b::a.b.c.d)
+        // addresses to canonical IPv4 so dual-stack requests share one bucket and NAT64 gateways never collapse all IPv4 users into one /64.
+        if (
+            strlen($packed) === 16
+            && (
+                str_starts_with($packed, "\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\xff\xff")
+                || str_starts_with($packed, "\x00\x00\x00\x00\x00\x00\x00\x00\xff\xff\x00\x00")
+                || str_starts_with($packed, "\x00\x64\xff\x9b\x00\x00\x00\x00\x00\x00\x00\x00")
+            )
+        ) {
+            $embeddedIpv4 = inet_ntop(substr($packed, 12, 4));
 
-            return $mappedIpv4 !== false ? $mappedIpv4 : 'unknown';
+            return $embeddedIpv4 !== false ? $embeddedIpv4 : 'unknown';
+        }
+
+        // Bucket Teredo (2001:0000::/32, RFC 4380) addresses by their obfuscated client IPv4 instead of the shared relay server /64.
+        if (strlen($packed) === 16 && str_starts_with($packed, "\x20\x01\x00\x00")) {
+            return 'v6_teredo_' . bin2hex(substr($packed, 12, 4) ^ "\xff\xff\xff\xff");
         }
 
         // Bucket 6to4 (2002::/16) addresses by their embedded IPv4 /48 prefix so one IPv4 host cannot rotate across 65,536 /64 subnets.

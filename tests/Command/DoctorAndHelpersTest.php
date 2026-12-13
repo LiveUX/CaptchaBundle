@@ -203,6 +203,20 @@ final class DoctorAndHelpersTest extends TestCase
         $emptyHostTester = new CommandTester($emptyHostCommand);
         self::assertSame(Command::SUCCESS, $emptyHostTester->execute(['--skip-self-test' => true]));
         self::assertStringContainsString('Turnstile Hostnames unrestricted', (string) preg_replace('/\s+/', ' ', $emptyHostTester->getDisplay()));
+
+        // Uppercase/whitespace mode & skin and comma-separated fallback allowedHostnames normalize cleanly
+        $csvHostCommand = new DoctorCommand(
+            new StaticCaptchaSettingsProvider(new CaptchaSettings(provider: CaptchaProvider::ALTCHA, enabledForms: ['login'])),
+            $strongAltcha,
+            defaultMode: ' COMPACT ',
+            defaultSkin: ' SHADCN ',
+            allowedHostnames: ['EXAMPLE.COM., www.example.com'],
+        );
+        $csvHostTester = new CommandTester($csvHostCommand);
+        self::assertSame(Command::SUCCESS, $csvHostTester->execute(['--skip-self-test' => true]));
+        $csvDisplay = (string) preg_replace('/\s+/', ' ', $csvHostTester->getDisplay());
+        self::assertStringContainsString('Turnstile Hostnames example.com, www.example.com', $csvDisplay);
+        self::assertStringContainsString('Widget Default Mode / Skin compact / shadcn', $csvDisplay);
     }
 
     public function testTwigExtensionExposesHelperFunctions(): void

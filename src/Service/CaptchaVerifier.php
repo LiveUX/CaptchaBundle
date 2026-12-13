@@ -16,6 +16,7 @@ final readonly class CaptchaVerifier
 {
     public const string TRANSLATION_DOMAIN = 'LiveUXCaptchaBundle';
     private const int MAX_JSON_BYTES = 65536;
+    private const string FIELD_PATTERN = '/^[a-zA-Z0-9_-]{1,64}\z/';
 
     private string $tokenField;
     private string $honeypotField;
@@ -34,6 +35,9 @@ final readonly class CaptchaVerifier
         $cleanHoneypotField = trim($honeypotField);
         if ($cleanTokenField === '' || $cleanHoneypotField === '') {
             throw new \InvalidArgumentException('CAPTCHA token_field and honeypot_field cannot be empty.');
+        }
+        if (preg_match(self::FIELD_PATTERN, $cleanTokenField) !== 1 || preg_match(self::FIELD_PATTERN, $cleanHoneypotField) !== 1) {
+            throw new \InvalidArgumentException('CAPTCHA token_field and honeypot_field must contain 1 to 64 alphanumeric, underscore, or hyphen characters.');
         }
         if ($cleanTokenField === $cleanHoneypotField) {
             throw new \InvalidArgumentException('CAPTCHA token_field and honeypot_field must not be identical.');
@@ -91,7 +95,7 @@ final readonly class CaptchaVerifier
             ? $primaryToken
             : $this->extractString($payload['cf-turnstile-response'] ?? null);
 
-        $honeypot = $this->extractHoneypotFromPayload($payload, $honeypotField);
+        $honeypot = $this->extractHoneypotFromPayload($payload, $honeypotField, $primaryKey);
 
         return $this->verify(
             token: $token,
@@ -106,16 +110,19 @@ final readonly class CaptchaVerifier
      */
     public function extractHoneypotValue(Request $request, ?string $honeypotField = null): string
     {
-        return $this->extractHoneypotFromPayload($this->payloadOf($request), $honeypotField);
+        return $this->extractHoneypotFromPayload($this->payloadOf($request), $honeypotField, $this->tokenField);
     }
 
     /**
      * @param array<mixed> $payload
      */
-    private function extractHoneypotFromPayload(array $payload, ?string $honeypotField = null): string
+    private function extractHoneypotFromPayload(array $payload, ?string $honeypotField = null, ?string $activeTokenField = null): string
     {
         $customHoneypotField = $honeypotField !== null ? trim($honeypotField) : '';
         $honeypotKey = $customHoneypotField !== '' ? $customHoneypotField : $this->honeypotField;
+        if (strtolower($honeypotKey) === 'cf-turnstile-response' || $honeypotKey === ($activeTokenField ?? $this->tokenField)) {
+            throw new \InvalidArgumentException('CAPTCHA honeypot_field must not collide with token_field or "cf-turnstile-response".');
+        }
         $rawHoneypot = $payload[$honeypotKey] ?? null;
 
         if ($rawHoneypot === null || $rawHoneypot === '') {
@@ -164,11 +171,15 @@ final readonly class CaptchaVerifier
         }
 
         // Stream at most MAX_JSON_BYTES + 1 bytes so chunked requests without Content-Length cannot exhaust memory.
-        $stream = $request->getContent(true);
-        if (!is_resource($stream)) {
-            return $form;
+        try {
+            $stream = $request->getContent(true);
+            if (!is_resource($stream)) {
+                return $form;
+            }
+            $content = stream_get_contents($stream, self::MAX_JSON_BYTES + 1);
+        } catch (\Throwable) {
+            return [];
         }
-        $content = stream_get_contents($stream, self::MAX_JSON_BYTES + 1);
         if (!is_string($content) || strlen($content) > self::MAX_JSON_BYTES) {
             return [];
         }

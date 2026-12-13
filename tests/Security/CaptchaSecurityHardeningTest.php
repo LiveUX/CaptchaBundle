@@ -1712,6 +1712,104 @@ final class CaptchaSecurityHardeningTest extends TestCase
         self::assertSame('shadcn', $caseWidget->getResolvedSkin());
         self::assertSame('dark', $caseWidget->getResolvedTheme());
         self::assertSame('flexible', $caseWidget->getResolvedTurnstileSize());
+
+        // 24. NAT64/SIIT/Teredo rate-limit bucketing, leading-dot hostname rejection, runtime field grammar, and 3-part locale route matching
+        $natLimiter = new RateLimiterFactory([
+            'id' => 'test_nat64_siit_teredo_bucket',
+            'policy' => 'fixed_window',
+            'limit' => 1,
+            'interval' => '1 minute',
+        ], new InMemoryStorage());
+        $natController = new AltchaChallengeController(
+            new AltchaService('strong-secret', new ArrayAdapter(), 600),
+            new StaticCaptchaSettingsProvider(new CaptchaSettings(
+                provider: CaptchaProvider::ALTCHA,
+                enabledForms: ['login'],
+            )),
+            $natLimiter,
+        );
+        // Two distinct IPv4 clients behind a 64:ff9b::/96 NAT64 gateway must NOT share one /64 bucket
+        self::assertSame(200, $natController(Request::create('/_captcha/altcha-challenge?form=login', 'GET', server: ['REMOTE_ADDR' => '64:ff9b::203.0.113.50']))->getStatusCode());
+        self::assertSame(200, $natController(Request::create('/_captcha/altcha-challenge?form=login', 'GET', server: ['REMOTE_ADDR' => '64:ff9b::198.51.100.50']))->getStatusCode());
+        // Direct IPv4 and SIIT IPv4-translated requests for those already-spent IPs share their canonical IPv4 buckets (429)
+        self::assertSame(429, $natController(Request::create('/_captcha/altcha-challenge?form=login', 'GET', server: ['REMOTE_ADDR' => '203.0.113.50']))->getStatusCode());
+        self::assertSame(429, $natController(Request::create('/_captcha/altcha-challenge?form=login', 'GET', server: ['REMOTE_ADDR' => '::ffff:0:198.51.100.50']))->getStatusCode());
+        // Teredo (2001:0000::/32) buckets by obfuscated client IPv4 across different Teredo relay servers without colliding distinct clients
+        self::assertSame(200, $natController(Request::create('/_captcha/altcha-challenge?form=login', 'GET', server: ['REMOTE_ADDR' => '2001:0000:4136:e378:8000:63bf:3fff:fdd2']))->getStatusCode());
+        self::assertSame(429, $natController(Request::create('/_captcha/altcha-challenge?form=login', 'GET', server: ['REMOTE_ADDR' => '2001:0000:9999:1111:0000:0000:3fff:fdd2']))->getStatusCode());
+        self::assertSame(200, $natController(Request::create('/_captcha/altcha-challenge?form=login', 'GET', server: ['REMOTE_ADDR' => '2001:0000:4136:e378:8000:63bf:3fff:fdd3']))->getStatusCode());
+
+        foreach (['.example.com', '.', '...'] as $dotHost) {
+            try {
+                $processor->processConfiguration($configuration, [['turnstile' => ['allowed_hostnames' => [$dotHost]]]]);
+                self::fail('Compile-time Configuration must reject leading-dot or dot-only allowed_hostnames: ' . $dotHost);
+            } catch (InvalidConfigurationException) {
+                $this->addToAssertionCount(1);
+            }
+            try {
+                new TurnstileService(allowedHostnames: [$dotHost]);
+                self::fail('Runtime TurnstileService must reject leading-dot or dot-only allowed_hostnames: ' . $dotHost);
+            } catch (\InvalidArgumentException) {
+                $this->addToAssertionCount(1);
+            }
+        }
+
+        foreach ([['my.token', '_hp'], ['_tok', 'my hp'], ['tok[0]', '_hp']] as [$invalidTok, $invalidHp]) {
+            try {
+                new CaptchaVerifier(
+                    new StaticCaptchaSettingsProvider(new CaptchaSettings()),
+                    new AltchaService('secret', new ArrayAdapter()),
+                    new TurnstileService(new MockHttpClient()),
+                    tokenField: $invalidTok,
+                    honeypotField: $invalidHp,
+                );
+                self::fail('CaptchaVerifier must reject field names that PHP $_POST parser mangles.');
+            } catch (\InvalidArgumentException) {
+                $this->addToAssertionCount(1);
+            }
+        }
+
+        try {
+            $hpOnlyVerifier->verifyRequest(Request::create('/contact', 'POST'), 'contact', '_tok', 'CF-TURNSTILE-RESPONSE');
+            self::fail('verifyRequest() must reject honeypotField override colliding with cf-turnstile-response.');
+        } catch (\InvalidArgumentException) {
+            $this->addToAssertionCount(1);
+        }
+        try {
+            $hpOnlyVerifier->verifyRequest(Request::create('/contact', 'POST'), 'contact', '_same_override', '_same_override');
+            self::fail('verifyRequest() must reject identical tokenField and honeypotField overrides.');
+        } catch (\InvalidArgumentException) {
+            $this->addToAssertionCount(1);
+        }
+
+        $scriptLocaleReq = Request::create('/sr/prijava', 'POST', ['_captcha_token' => '']);
+        $scriptLocaleReq->setLocale('sr_Latn_RS');
+        $scriptLocaleReq->attributes->set('_route', 'app_login.sr_Latn');
+        $stack->push($scriptLocaleReq);
+        try {
+            $subscriber->onCheckPassport(new CheckPassportEvent($auth, $passport));
+            self::fail('Expected CAPTCHA check for 3-part ICU locale route app_login.sr_Latn.');
+        } catch (CustomUserMessageAuthenticationException) {
+            $this->addToAssertionCount(1);
+        } finally {
+            $stack->pop();
+        }
+
+        $bcp47LocaleReq = Request::create('/pt-br/entrar', 'POST', ['_captcha_token' => '']);
+        $bcp47LocaleReq->setLocale('pt_BR');
+        $bcp47LocaleReq->attributes->set('_route', 'app_login.pt-BR');
+        $stack->push($bcp47LocaleReq);
+        try {
+            $subscriber->onCheckPassport(new CheckPassportEvent($auth, $passport));
+            self::fail('Expected CAPTCHA check for hyphenated BCP-47 localized route app_login.pt-BR.');
+        } catch (CustomUserMessageAuthenticationException) {
+            $this->addToAssertionCount(1);
+        } finally {
+            $stack->pop();
+        }
+
+        $widgetTemplate = (string) file_get_contents(\dirname(__DIR__, 2) . '/templates/components/captcha_widget.html.twig');
+        self::assertMatchesRegularExpression('/<input[^>]*type="hidden"[^>]*autocomplete="off"[^>]*data-liveux--captcha-target="tokenInput"/s', $widgetTemplate);
     }
 
     /**

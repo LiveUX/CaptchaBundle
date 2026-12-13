@@ -94,7 +94,7 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
                 return;
             }
 
-            if (self::hasEnabledCaptchaDescendant($form) && count($form->getErrors(true)) === 0) {
+            if (self::hasEnabledCaptchaDescendant($form) && count($form->getErrors()) === 0) {
                 $form->addError(new FormError('Invalid form submission.'));
             }
         }, -256);

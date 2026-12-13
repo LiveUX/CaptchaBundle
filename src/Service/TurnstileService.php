@@ -33,12 +33,16 @@ final readonly class TurnstileService
         $normalized = [];
         foreach ($allowedHostnames as $host) {
             foreach (explode(',', $host) as $part) {
-                $clean = self::normalizeHostname($part);
-                if ($clean === '') {
+                $trimmedPart = trim($part);
+                if ($trimmedPart === '') {
                     continue;
                 }
-                if (preg_match('#[/:?\s*\#@]#', $clean) === 1) {
-                    throw new \InvalidArgumentException(sprintf('Invalid Turnstile allowed hostname "%s". Use exact bare hostnames without wildcards, scheme, port, or path.', $part));
+                if (str_starts_with($trimmedPart, '.') || trim($trimmedPart, '.') === '') {
+                    throw new \InvalidArgumentException(sprintf('Invalid Turnstile allowed hostname "%s". Use exact bare hostnames without leading dots, wildcards, scheme, port, or path.', $part));
+                }
+                $clean = self::normalizeHostname($trimmedPart);
+                if ($clean === '' || preg_match('#[/:?\s*\#@]#', $clean) === 1) {
+                    throw new \InvalidArgumentException(sprintf('Invalid Turnstile allowed hostname "%s". Use exact bare hostnames without leading dots, wildcards, scheme, port, or path.', $part));
                 }
                 $normalized[] = $clean;
             }

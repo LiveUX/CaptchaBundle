@@ -837,7 +837,7 @@
           <div class="form-row">
             <label data-i18n="captchaRowLabel">Security</label>
             <div>
-              <input type="hidden" id="captchaTokenInput" name="_captcha_token" value="" />
+              <input type="hidden" id="captchaTokenInput" name="_captcha_token" value="" autocomplete="off" />
               <div id="widgetMount"></div>
               <div id="honeypotHint" class="honeypot-visible-hint"></div>
             </div>
@@ -1081,7 +1081,7 @@
         crypto.getRandomValues(randBytes);
         const randomHex = Array.from(randBytes).map((b) => b.toString(16).padStart(2, '0')).join('');
         const expires = Math.floor(Date.now() / 1000) + 600;
-        const secretNumber = 100 + Math.floor(Math.random() * (maxNumber - 100));
+        const secretNumber = 100 + Math.floor(Math.random() * (maxNumber - 99));
         const salt = `${randomHex}?expires=${expires}${scope ? '&s=1&' : '&'}`;
         const challenge = await sha256Hex(salt + secretNumber);
         const sigInput = scope ? `${challenge}|${scope}` : challenge;

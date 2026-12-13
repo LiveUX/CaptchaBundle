@@ -1,11 +1,14 @@
 {% block liveux_captcha_widget %}
     {% set root_form = form %}
+    {% set is_live_form = form.vars.attr['data-model'] is defined and form.vars.attr['data-model'] is not same as(false) and form.vars.attr['data-model'] != '' %}
     {% for _ in 0..16 %}
         {% if root_form.parent is not null %}
             {% set root_form = root_form.parent %}
+            {% if not is_live_form and root_form.vars.attr['data-model'] is defined and root_form.vars.attr['data-model'] is not same as(false) and root_form.vars.attr['data-model'] != '' %}
+                {% set is_live_form = true %}
+            {% endif %}
         {% endif %}
     {% endfor %}
-    {% set is_live_form = root_form.vars.attr['data-model'] is defined and root_form.vars.attr['data-model'] is not same as(false) and root_form.vars.attr['data-model'] != '' %}
     <twig:LiveUX:CaptchaWidget
         :form="captcha_form_code"
         :tokenName="full_name"

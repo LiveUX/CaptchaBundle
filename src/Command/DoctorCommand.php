@@ -25,6 +25,9 @@ use Symfony\Component\Routing\Generator\UrlGeneratorInterface;
 )]
 final class DoctorCommand extends Command
 {
+    private readonly string $defaultMode;
+    private readonly string $defaultSkin;
+
     /**
      * @param list<string>          $allowedHostnames
      * @param array<string, string> $loginRoutes
@@ -34,13 +37,17 @@ final class DoctorCommand extends Command
         private readonly AltchaService $altchaService,
         private readonly ?UrlGeneratorInterface $urlGenerator = null,
         private readonly bool $inlineChallenge = true,
-        private readonly string $defaultMode = 'checkbox',
-        private readonly string $defaultSkin = 'default',
+        string $defaultMode = 'checkbox',
+        string $defaultSkin = 'default',
         private readonly bool $hasRateLimiter = false,
         private readonly array $allowedHostnames = [],
         private readonly ?TurnstileService $turnstileService = null,
         private readonly array $loginRoutes = [],
     ) {
+        $cleanMode = strtolower(trim($defaultMode));
+        $this->defaultMode = in_array($cleanMode, ['checkbox', 'compact', 'auto', 'invisible'], true) ? $cleanMode : 'checkbox';
+        $cleanSkin = strtolower(trim($defaultSkin));
+        $this->defaultSkin = in_array($cleanSkin, ['default', 'shadcn', 'bootstrap', 'minimal', 'unstyled'], true) ? $cleanSkin : 'default';
         parent::__construct();
     }
 
@@ -77,9 +84,20 @@ final class DoctorCommand extends Command
             }
         }
 
-        $resolvedHostnames = $this->turnstileService !== null && $this->turnstileService->getAllowedHostnames() !== []
-            ? $this->turnstileService->getAllowedHostnames()
-            : array_values(array_filter(array_map(static fn (string $h): string => rtrim(strtolower(trim($h)), '.'), $this->allowedHostnames), static fn (string $h): bool => $h !== ''));
+        if ($this->turnstileService !== null && $this->turnstileService->getAllowedHostnames() !== []) {
+            $resolvedHostnames = $this->turnstileService->getAllowedHostnames();
+        } else {
+            $fallbackHosts = [];
+            foreach ($this->allowedHostnames as $rawHost) {
+                foreach (explode(',', $rawHost) as $part) {
+                    $cleanHost = rtrim(strtolower(trim($part)), '.');
+                    if ($cleanHost !== '') {
+                        $fallbackHosts[] = $cleanHost;
+                    }
+                }
+            }
+            $resolvedHostnames = array_values(array_unique($fallbackHosts));
+        }
 
         $io->definitionList(
             ['Settings Provider' => $this->settingsProvider::class],

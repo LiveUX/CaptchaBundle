@@ -78,6 +78,7 @@
             type="hidden"
             name="{{ this.tokenInputName }}"
             value=""
+            autocomplete="off"
             data-liveux--captcha-target="tokenInput"
             {% set tokenLiveModel = this.resolvedLiveModel %}
             {% if tokenLiveModel %}data-model="norender|{{ tokenLiveModel }}"{% endif %}

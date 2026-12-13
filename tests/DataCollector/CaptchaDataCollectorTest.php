@@ -42,11 +42,13 @@ final class CaptchaDataCollectorTest extends TestCase
         // Missing token => recorded as failed
         self::assertNotNull($verifier->verify('', 'login'));
 
-        $collector = new CaptchaDataCollector($provider, $recorder, true, 'checkbox', 'shadcn');
+        $collector = new CaptchaDataCollector($provider, $recorder, true, ' CHECKBOX ', ' SHADCN ');
         $collector->collect(new Request(), new Response());
 
         self::assertSame('liveux_captcha', $collector->getName());
         self::assertSame('altcha', $collector->getEffectiveProvider());
+        self::assertSame('checkbox', $collector->getDefaultMode());
+        self::assertSame('shadcn', $collector->getDefaultSkin());
         self::assertSame(1, $collector->getFailedCount());
         self::assertSame(0, $collector->getPassedCount());
 
