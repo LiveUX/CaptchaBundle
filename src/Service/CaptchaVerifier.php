@@ -27,12 +27,12 @@ final readonly class CaptchaVerifier
         private TurnstileService $turnstileService,
         private ?TranslatorInterface $translator = null,
         private ?CaptchaProfilerRecorder $profilerRecorder = null,
-        string $tokenField = '_captcha_token',
-        string $honeypotField = '_hp_website',
+        ?string $tokenField = '_captcha_token',
+        ?string $honeypotField = '_hp_website',
         private ?LoggerInterface $logger = null,
     ) {
-        $cleanTokenField = trim($tokenField);
-        $cleanHoneypotField = trim($honeypotField);
+        $cleanTokenField = trim($tokenField ?? '_captcha_token');
+        $cleanHoneypotField = trim($honeypotField ?? '_hp_website');
         if ($cleanTokenField === '' || $cleanHoneypotField === '') {
             throw new \InvalidArgumentException('CAPTCHA token_field and honeypot_field cannot be empty.');
         }
@@ -88,6 +88,9 @@ final readonly class CaptchaVerifier
     ): ?string {
         $payload = $this->payloadOf($request);
         $customTokenField = $tokenField !== null ? trim($tokenField) : '';
+        if ($customTokenField !== '' && preg_match(self::FIELD_PATTERN, $customTokenField) !== 1) {
+            throw new \InvalidArgumentException('CAPTCHA token_field must contain 1 to 64 alphanumeric, underscore, or hyphen characters.');
+        }
         $primaryKey = $customTokenField !== '' ? $customTokenField : $this->tokenField;
 
         $primaryToken = $this->extractString($payload[$primaryKey] ?? null);
@@ -119,6 +122,9 @@ final readonly class CaptchaVerifier
     private function extractHoneypotFromPayload(array $payload, ?string $honeypotField = null, ?string $activeTokenField = null): string
     {
         $customHoneypotField = $honeypotField !== null ? trim($honeypotField) : '';
+        if ($customHoneypotField !== '' && preg_match(self::FIELD_PATTERN, $customHoneypotField) !== 1) {
+            throw new \InvalidArgumentException('CAPTCHA honeypot_field must contain 1 to 64 alphanumeric, underscore, or hyphen characters.');
+        }
         $honeypotKey = $customHoneypotField !== '' ? $customHoneypotField : $this->honeypotField;
         if (strtolower($honeypotKey) === 'cf-turnstile-response' || $honeypotKey === ($activeTokenField ?? $this->tokenField)) {
             throw new \InvalidArgumentException('CAPTCHA honeypot_field must not collide with token_field or "cf-turnstile-response".');
@@ -155,10 +161,13 @@ final readonly class CaptchaVerifier
             return $form;
         }
 
-        // Reject malformed or oversized Content-Length headers (RFC 9110 Section 8.6: 1*DIGIT) before reading php://input.
-        $contentLength = $request->headers->get('Content-Length');
-        if ($contentLength !== null) {
-            $trimmedLength = trim($contentLength);
+        // Reject malformed, differing, or oversized Content-Length headers (RFC 9110 Section 8.6: 1*DIGIT) before reading php://input.
+        $seenLength = null;
+        foreach ($request->headers->all('content-length') as $rawLength) {
+            if (!is_string($rawLength)) {
+                return [];
+            }
+            $trimmedLength = trim($rawLength);
             $normalizedLength = ltrim($trimmedLength, '0');
             if (
                 $trimmedLength === ''
@@ -168,6 +177,11 @@ final readonly class CaptchaVerifier
             ) {
                 return [];
             }
+            $canonicalLength = $normalizedLength === '' ? '0' : $normalizedLength;
+            if ($seenLength !== null && $seenLength !== $canonicalLength) {
+                return [];
+            }
+            $seenLength = $canonicalLength;
         }
 
         // Stream at most MAX_JSON_BYTES + 1 bytes so chunked requests without Content-Length cannot exhaust memory.

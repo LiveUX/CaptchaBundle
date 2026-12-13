@@ -387,6 +387,49 @@ final class CaptchaBundleCompilationTest extends TestCase
         $afterTags = $workerContainer->getDefinition('app.manual_captcha_settings')->getTag('kernel.reset');
         self::assertSame([['method' => 'clearCache']], $afterTags);
 
+        // Unset %env(default::...)% placeholders resolving to PHP null at runtime must not trigger TypeError across services
+        $nullEnvContainer = $this->createBaseContainer();
+        $nullEnvContainer->register('cache.app', ArrayAdapter::class);
+        $nullEnvContainer->register('request_stack', RequestStack::class);
+        $nullEnvContainer->setAlias(RequestStack::class, 'request_stack');
+        $nullEnvBundle = new CaptchaBundle();
+        $nullEnvExt = $nullEnvBundle->getContainerExtension();
+        self::assertNotNull($nullEnvExt);
+        $nullEnvContainer->registerExtension($nullEnvExt);
+        $nullEnvContainer->loadFromExtension('liveux_captcha', [
+            'token_field' => '%env(default::LIVEUX_UNSET_TOK_FIELD)%',
+            'honeypot_field' => '%env(default::LIVEUX_UNSET_HP_FIELD)%',
+            'enabled_forms' => ['%env(default::LIVEUX_UNSET_ENABLED_FORMS)%'],
+            'login_routes' => [
+                'app_login' => '%env(default::LIVEUX_UNSET_LOGIN_CODE)%',
+            ],
+            'altcha' => [
+                'hmac_namespace' => '%env(default::LIVEUX_UNSET_NS)%',
+            ],
+            'turnstile' => [
+                'allowed_hostnames' => ['%env(default::LIVEUX_UNSET_HOSTS)%'],
+            ],
+        ]);
+        $nullEnvContainer->addCompilerPass(new class implements CompilerPassInterface {
+            public function process(ContainerBuilder $container): void
+            {
+                foreach ([CaptchaVerifier::class, AltchaService::class, TurnstileService::class, CaptchaWidget::class, LoginCaptchaSubscriber::class, DoctorCommand::class] as $id) {
+                    if ($container->hasDefinition($id)) {
+                        $container->getDefinition($id)->setPublic(true);
+                    }
+                }
+            }
+        });
+        $nullEnvContainer->compile(true);
+        self::assertInstanceOf(CaptchaVerifier::class, $nullEnvContainer->get(CaptchaVerifier::class));
+        self::assertInstanceOf(AltchaService::class, $nullEnvContainer->get(AltchaService::class));
+        $nullEnvTurnstile = $nullEnvContainer->get(TurnstileService::class);
+        self::assertInstanceOf(TurnstileService::class, $nullEnvTurnstile);
+        self::assertSame([], $nullEnvTurnstile->getAllowedHostnames());
+        self::assertInstanceOf(CaptchaWidget::class, $nullEnvContainer->get(CaptchaWidget::class));
+        self::assertInstanceOf(LoginCaptchaSubscriber::class, $nullEnvContainer->get(LoginCaptchaSubscriber::class));
+        self::assertInstanceOf(DoctorCommand::class, $nullEnvContainer->get(DoctorCommand::class));
+
         $this->expectException(\InvalidArgumentException::class);
         new CaptchaSettings(provider: 'recaptcha');
     }

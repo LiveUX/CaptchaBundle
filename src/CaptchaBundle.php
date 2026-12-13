@@ -465,7 +465,7 @@ final class CaptchaBundle extends AbstractBundle
 
     private static function boolOrEnvPlaceholder(mixed $value, bool $default): bool|string
     {
-        if (is_bool($value) || Configuration::isEnvPlaceholder($value)) {
+        if (is_bool($value) || (is_string($value) && Configuration::isEnvPlaceholder($value))) {
             return $value;
         }
 
@@ -474,7 +474,7 @@ final class CaptchaBundle extends AbstractBundle
 
     private static function intOrEnvPlaceholder(mixed $value, int $default): int|string
     {
-        if (is_int($value) || Configuration::isEnvPlaceholder($value)) {
+        if (is_int($value) || (is_string($value) && Configuration::isEnvPlaceholder($value))) {
             return $value;
         }
 
@@ -483,7 +483,7 @@ final class CaptchaBundle extends AbstractBundle
 
     private static function floatOrEnvPlaceholder(mixed $value, float $default): float|string
     {
-        if (is_float($value) || Configuration::isEnvPlaceholder($value)) {
+        if (is_float($value) || (is_string($value) && Configuration::isEnvPlaceholder($value))) {
             return $value;
         }
 

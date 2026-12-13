@@ -70,24 +70,45 @@ final class CaptchaWidget
 
     private readonly string $tokenField;
     private readonly string $honeypotField;
+    private readonly string $defaultMode;
+    private readonly string $defaultSkin;
+    private readonly string $defaultTheme;
+    private readonly string $defaultTurnstileSize;
+    private readonly bool $defaultInlineChallenge;
 
     public function __construct(
         private readonly CaptchaSettingsProviderInterface $settingsProvider,
         private readonly AltchaService $altchaService,
         private readonly ?UrlGeneratorInterface $urlGenerator = null,
-        string $tokenField = '_captcha_token',
-        string $honeypotField = '_hp_website',
-        private readonly string $defaultMode = 'checkbox',
-        private readonly string $defaultSkin = 'default',
-        private readonly string $defaultTheme = 'auto',
-        private readonly string $defaultTurnstileSize = 'normal',
-        private readonly bool $defaultInlineChallenge = true,
+        ?string $tokenField = '_captcha_token',
+        ?string $honeypotField = '_hp_website',
+        ?string $defaultMode = 'checkbox',
+        ?string $defaultSkin = 'default',
+        ?string $defaultTheme = 'auto',
+        ?string $defaultTurnstileSize = 'normal',
+        ?bool $defaultInlineChallenge = true,
         private readonly ?LoggerInterface $logger = null,
     ) {
-        $cleanToken = trim($tokenField);
-        $cleanHoneypot = trim($honeypotField);
-        $this->tokenField = $cleanToken !== '' ? $cleanToken : '_captcha_token';
-        $this->honeypotField = $cleanHoneypot !== '' ? $cleanHoneypot : '_hp_website';
+        $cleanToken = trim((string) $tokenField);
+        $cleanHoneypot = trim((string) $honeypotField);
+        $this->tokenField = $cleanToken !== '' && preg_match('/^[a-zA-Z0-9_-]{1,64}\z/', $cleanToken) === 1
+            ? $cleanToken
+            : '_captcha_token';
+        if (
+            $cleanHoneypot === ''
+            || preg_match('/^[a-zA-Z0-9_-]{1,64}\z/', $cleanHoneypot) !== 1
+            || strtolower($cleanHoneypot) === 'cf-turnstile-response'
+            || $cleanHoneypot === $this->tokenField
+        ) {
+            $this->honeypotField = $this->tokenField !== '_hp_website' ? '_hp_website' : '_hp_trap';
+        } else {
+            $this->honeypotField = $cleanHoneypot;
+        }
+        $this->defaultMode = $defaultMode ?? 'checkbox';
+        $this->defaultSkin = $defaultSkin ?? 'default';
+        $this->defaultTheme = $defaultTheme ?? 'auto';
+        $this->defaultTurnstileSize = $defaultTurnstileSize ?? 'normal';
+        $this->defaultInlineChallenge = $defaultInlineChallenge ?? true;
     }
 
     public function getSettings(): CaptchaSettings

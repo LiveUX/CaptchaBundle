@@ -37,11 +37,11 @@ final class CaptchaType extends AbstractType
     public function __construct(
         private readonly CaptchaVerifier $captchaVerifier,
         private readonly RequestStack $requestStack,
-        string $tokenField = '_captcha_token',
-        string $honeypotField = '_hp_website',
+        ?string $tokenField = '_captcha_token',
+        ?string $honeypotField = '_hp_website',
     ) {
-        $cleanToken = trim($tokenField);
-        $cleanHoneypot = trim($honeypotField);
+        $cleanToken = trim((string) $tokenField);
+        $cleanHoneypot = trim((string) $honeypotField);
         $this->tokenField = $cleanToken !== '' ? $cleanToken : '_captcha_token';
         $this->honeypotField = $cleanHoneypot !== '' ? $cleanHoneypot : '_hp_website';
     }

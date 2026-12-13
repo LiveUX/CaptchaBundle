@@ -48,7 +48,9 @@
 
 /* Automatic dark mode (:where keeps specificity at 0,1,0 so skin overrides below continue to win while inheriting dark fallbacks) */
 @media (prefers-color-scheme: dark) {
-    .liveux-captcha:where([data-liveux-theme="auto"]) {
+    .liveux-captcha:where([data-liveux-theme="auto"]):not(
+        :where([data-bs-theme="light"] *, [data-theme="light"] *, .light *)
+    ) {
         --_liveux-fb-bg: #1e293b;
         --_liveux-fb-bg-hover: #273449;
         --_liveux-fb-surface: #0f172a;
@@ -77,6 +79,23 @@
     --_liveux-fb-muted: #94a3b8;
     --_liveux-fb-accent: #60a5fa;
     --_liveux-fb-error: #f87171;
+}
+
+.liveux-captcha:where(
+    .dark .light [data-liveux-theme="auto"],
+    [data-bs-theme="dark"] [data-bs-theme="light"] [data-liveux-theme="auto"],
+    [data-theme="dark"] [data-theme="light"] [data-liveux-theme="auto"],
+    [data-liveux-theme="light"]
+) {
+    --_liveux-fb-bg: #f8fafc;
+    --_liveux-fb-bg-hover: #f1f5f9;
+    --_liveux-fb-surface: #ffffff;
+    --_liveux-fb-border: #cbd5e1;
+    --_liveux-fb-checkbox-border: #94a3b8;
+    --_liveux-fb-text: #0f172a;
+    --_liveux-fb-muted: #64748b;
+    --_liveux-fb-accent: #2563eb;
+    --_liveux-fb-error: #dc2626;
 }
 
 /* Skin: Shadcn / Tailwind CSS variables (with theme-aware fallbacks when Shadcn tokens are absent) */

@@ -33,18 +33,18 @@ final readonly class LoginCaptchaSubscriber implements EventSubscriberInterface
     private string $honeypotField;
 
     /**
-     * @param array<string, string> $routeFormMap maps Symfony route names or check_path URLs to CAPTCHA form codes
+     * @param array<string, mixed> $routeFormMap maps Symfony route names or check_path URLs to CAPTCHA form codes
      */
     public function __construct(
         private CaptchaVerifier $captchaVerifier,
         private RequestStack $requestStack,
         array $routeFormMap = [],
-        string $tokenField = '_captcha_token',
-        string $honeypotField = '_hp_website',
+        ?string $tokenField = '_captcha_token',
+        ?string $honeypotField = '_hp_website',
         private ?HttpUtils $httpUtils = null,
     ) {
-        $cleanToken = trim($tokenField);
-        $cleanHoneypot = trim($honeypotField);
+        $cleanToken = trim((string) $tokenField);
+        $cleanHoneypot = trim((string) $honeypotField);
         $this->tokenField = $cleanToken !== '' ? $cleanToken : '_captcha_token';
         $this->honeypotField = $cleanHoneypot !== '' ? $cleanHoneypot : '_hp_website';
 
@@ -57,7 +57,7 @@ final readonly class LoginCaptchaSubscriber implements EventSubscriberInterface
             if (str_starts_with($key, '/')) {
                 $key = self::normalizePath($key);
             }
-            $normalized[$key] = trim($formCode);
+            $normalized[$key] = is_string($formCode) ? trim($formCode) : '';
         }
         $this->routeFormMap = $normalized;
     }

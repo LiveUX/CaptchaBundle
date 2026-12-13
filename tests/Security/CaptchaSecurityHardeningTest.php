@@ -1810,6 +1810,36 @@ final class CaptchaSecurityHardeningTest extends TestCase
 
         $widgetTemplate = (string) file_get_contents(\dirname(__DIR__, 2) . '/templates/components/captcha_widget.html.twig');
         self::assertMatchesRegularExpression('/<input[^>]*type="hidden"[^>]*autocomplete="off"[^>]*data-liveux--captcha-target="tokenInput"/s', $widgetTemplate);
+
+        // 25. Conflicting multiple Content-Length headers, mangled per-call field overrides, and GET-safe CaptchaWidget collision fallback
+        $smuggledValidToken = $this->solve($jsonAltcha->createChallenge(5000, 'login'));
+        self::assertNotNull($smuggledValidToken);
+        $smuggledBody = json_encode(['_captcha_token' => $smuggledValidToken], \JSON_THROW_ON_ERROR);
+        $conflictingClReq = Request::create('/api/login', 'POST', server: ['CONTENT_TYPE' => 'application/json'], content: $smuggledBody);
+        $conflictingClReq->headers->set('Content-Length', [(string) strlen($smuggledBody), '999999']);
+        self::assertNotNull($jsonVerifier->verifyRequest($conflictingClReq, 'login'), 'Conflicting multiple Content-Length headers must reject JSON payload.');
+
+        $identicalClReq = Request::create('/api/login', 'POST', server: ['CONTENT_TYPE' => 'application/json'], content: $smuggledBody);
+        $identicalClReq->headers->set('Content-Length', [(string) strlen($smuggledBody), '0' . strlen($smuggledBody)]);
+        self::assertNull($jsonVerifier->verifyRequest($identicalClReq, 'login'));
+
+        foreach ([['bad.tok', null], [null, 'bad.hp']] as [$badOverrideTok, $badOverrideHp]) {
+            try {
+                $hpOnlyVerifier->verifyRequest(Request::create('/contact', 'POST'), 'contact', $badOverrideTok, $badOverrideHp);
+                self::fail('verifyRequest() must reject per-call field overrides containing PHP-mangled characters.');
+            } catch (\InvalidArgumentException) {
+                $this->addToAssertionCount(1);
+            }
+        }
+
+        $safeCollisionWidget = new CaptchaWidget(
+            new StaticCaptchaSettingsProvider($csvSettings),
+            new AltchaService('secret', new ArrayAdapter()),
+            tokenField: '_hp_website',
+            honeypotField: '_hp_website',
+        );
+        self::assertSame('_hp_website', $safeCollisionWidget->getTokenField());
+        self::assertSame('_hp_trap', $safeCollisionWidget->getHoneypotField());
     }
 
     /**

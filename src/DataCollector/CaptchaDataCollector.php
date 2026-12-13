@@ -23,16 +23,16 @@ final class CaptchaDataCollector extends DataCollector
     public function __construct(
         CaptchaSettingsProviderInterface $settingsProvider,
         CaptchaProfilerRecorder $recorder,
-        bool $inlineChallenge = true,
-        string $defaultMode = 'checkbox',
-        string $defaultSkin = 'default',
+        ?bool $inlineChallenge = true,
+        ?string $defaultMode = 'checkbox',
+        ?string $defaultSkin = 'default',
     ) {
         $this->settingsProvider = $settingsProvider;
         $this->recorder = $recorder;
-        $this->inlineChallenge = $inlineChallenge;
-        $cleanMode = strtolower(trim($defaultMode));
+        $this->inlineChallenge = $inlineChallenge ?? true;
+        $cleanMode = strtolower(trim((string) $defaultMode));
         $this->defaultMode = in_array($cleanMode, ['checkbox', 'compact', 'auto', 'invisible'], true) ? $cleanMode : 'checkbox';
-        $cleanSkin = strtolower(trim($defaultSkin));
+        $cleanSkin = strtolower(trim((string) $defaultSkin));
         $this->defaultSkin = in_array($cleanSkin, ['default', 'shadcn', 'bootstrap', 'minimal', 'unstyled'], true) ? $cleanSkin : 'default';
         $this->data = $this->emptyData();
     }

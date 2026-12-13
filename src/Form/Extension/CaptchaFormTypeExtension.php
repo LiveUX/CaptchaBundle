@@ -47,11 +47,16 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
         // Run at priority -256 so dynamic CaptchaType fields added by user PRE_SUBMIT listeners (priority 0) are also enforced on PATCH.
         $builder->addEventListener(FormEvents::PRE_SUBMIT, static function (FormEvent $event) use ($serverParams): void {
             $form = $event->getForm();
-            if ($form->isRoot() && $form->getConfig()->getMethod() === 'POST' && $serverParams->hasPostMaxSizeBeenExceeded()) {
+            $data = $event->getData();
+            if (
+                $data === null
+                && $form->isRoot()
+                && !in_array(strtoupper($form->getConfig()->getMethod()), ['GET', 'HEAD', 'TRACE'], true)
+                && $serverParams->hasPostMaxSizeBeenExceeded()
+            ) {
                 return;
             }
 
-            $data = $event->getData();
             if ($data !== null && !is_array($data)) {
                 return;
             }

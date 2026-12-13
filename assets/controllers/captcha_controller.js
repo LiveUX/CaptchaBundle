@@ -742,7 +742,7 @@ export default class extends Controller {
                 this.#setAltchaState('idle', this.labelIdleValue, this.statusIdleValue);
             }
             if ((mode === 'auto' || mode === 'invisible') && (!this.hasTokenInputTarget || this.tokenInputTarget.value === '')) {
-                if (this._form && !(document.activeElement && this._form.contains(document.activeElement))) {
+                if (this._form && (this.#isDisabled() || !(document.activeElement && this._form.contains(document.activeElement)))) {
                     this._form.addEventListener('focusin', this._onFormFocus);
                 } else {
                     void this.solveAltcha();
@@ -1256,16 +1256,33 @@ export default class extends Controller {
         if (configured !== 'auto') {
             return configured;
         }
+        const themedAncestor = this.element.closest?.('[data-bs-theme], [data-theme], .dark, .light');
+        if (themedAncestor) {
+            const explicitTheme = (themedAncestor.getAttribute?.('data-bs-theme') || themedAncestor.getAttribute?.('data-theme') || '').trim().toLowerCase();
+            if (explicitTheme === 'light' || themedAncestor.classList?.contains('light')) {
+                return 'light';
+            }
+            if (explicitTheme === 'dark' || themedAncestor.classList?.contains('dark')) {
+                return 'dark';
+            }
+        }
         if (this.element.closest?.('.dark, [data-bs-theme="dark"], [data-theme="dark"]')) {
             return 'dark';
         }
         const root = document.documentElement;
         if (
-            root.classList.contains('dark')
-            || root.dataset.bsTheme === 'dark'
-            || root.dataset.theme === 'dark'
+            root?.classList?.contains('dark')
+            || root?.dataset?.bsTheme === 'dark'
+            || root?.dataset?.theme === 'dark'
         ) {
             return 'dark';
+        }
+        if (
+            root?.classList?.contains('light')
+            || root?.dataset?.bsTheme === 'light'
+            || root?.dataset?.theme === 'light'
+        ) {
+            return 'light';
         }
         return 'auto';
     }

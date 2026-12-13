@@ -15,23 +15,31 @@ final readonly class TurnstileService
     private const int MAX_RESPONSE_BYTES = 16384;
     private const int MAX_ATTEMPTS = 2;
 
+    private float $timeout;
+    private bool $enforceAction;
+
     /**
      * @var list<string>
      */
     private array $allowedHostnames;
 
     /**
-     * @param list<string> $allowedHostnames optional list of hostnames accepted from Turnstile siteverify responses
+     * @param array<array-key, mixed> $allowedHostnames optional list of hostnames accepted from Turnstile siteverify responses
      */
     public function __construct(
         private ?HttpClientInterface $httpClient = null,
         private ?LoggerInterface $logger = null,
-        private float $timeout = 5.0,
+        ?float $timeout = 5.0,
         array $allowedHostnames = [],
-        private bool $enforceAction = false,
+        ?bool $enforceAction = false,
     ) {
+        $this->timeout = $timeout ?? 5.0;
+        $this->enforceAction = $enforceAction ?? false;
         $normalized = [];
         foreach ($allowedHostnames as $host) {
+            if (!is_string($host)) {
+                continue;
+            }
             foreach (explode(',', $host) as $part) {
                 $trimmedPart = trim($part);
                 if ($trimmedPart === '') {

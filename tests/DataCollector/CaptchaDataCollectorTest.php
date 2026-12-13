@@ -120,6 +120,10 @@ final class CaptchaDataCollectorTest extends TestCase
         $recorder = new CaptchaProfilerRecorder();
         $recorder->recordVerification('login', 'altcha', true, 'verified', 1.25);
 
+        $nanRecorder = new CaptchaProfilerRecorder();
+        $nanRecorder->recordVerification('contact', 'altcha', false, 'token_missing', \NAN);
+        self::assertSame(0.0, $nanRecorder->getVerifications()[0]['durationMs']);
+
         $brokenProvider = new class implements CaptchaSettingsProviderInterface {
             public function getSettings(): CaptchaSettings
             {

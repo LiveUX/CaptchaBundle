@@ -8,6 +8,7 @@ use LiveUX\CaptchaBundle\Enum\CaptchaProvider;
 use Symfony\Component\Config\Definition\Builder\ArrayNodeDefinition;
 use Symfony\Component\Config\Definition\Builder\TreeBuilder;
 use Symfony\Component\Config\Definition\ConfigurationInterface;
+use Symfony\Component\Config\Definition\Exception\UnsetKeyException;
 
 final class Configuration implements ConfigurationInterface
 {
@@ -55,48 +56,69 @@ final class Configuration implements ConfigurationInterface
 
         $children->scalarNode('token_field')
             ->defaultValue('_captcha_token')
-            ->cannotBeEmpty()
             ->validate()
-                ->ifTrue(static fn (mixed $v): bool => !is_string($v) || (!self::isEnvPlaceholder($v) && preg_match('/^[a-zA-Z0-9_-]{1,64}\z/', $v) !== 1))
-                ->thenInvalid('token_field must contain 1 to 64 alphanumeric, underscore, or hyphen characters.')
+                ->always(static function (mixed $v): string {
+                    if (is_string($v) && self::isEnvPlaceholder($v)) {
+                        return $v;
+                    }
+                    if ($v === null || $v === '') {
+                        throw new UnsetKeyException('Unset empty token_field.');
+                    }
+                    if (!is_string($v) || preg_match('/^[a-zA-Z0-9_-]{1,64}\z/', $v) !== 1) {
+                        throw new \InvalidArgumentException('token_field must contain 1 to 64 alphanumeric, underscore, or hyphen characters.');
+                    }
+
+                    return $v;
+                })
             ->end();
 
         $children->scalarNode('honeypot_field')
             ->defaultValue('_hp_website')
-            ->cannotBeEmpty()
             ->validate()
-                ->ifTrue(static fn (mixed $v): bool => !is_string($v) || (!self::isEnvPlaceholder($v) && preg_match('/^[a-zA-Z0-9_-]{1,64}\z/', $v) !== 1))
-                ->thenInvalid('honeypot_field must contain 1 to 64 alphanumeric, underscore, or hyphen characters.')
-            ->end()
-            ->validate()
-                ->ifTrue(static fn (mixed $v): bool => is_string($v) && strtolower(trim($v)) === 'cf-turnstile-response')
-                ->thenInvalid('honeypot_field cannot be "cf-turnstile-response" because Cloudflare Turnstile uses that field name for solved tokens.')
+                ->always(static function (mixed $v): string {
+                    if (is_string($v) && self::isEnvPlaceholder($v)) {
+                        return $v;
+                    }
+                    if ($v === null || $v === '') {
+                        throw new UnsetKeyException('Unset empty honeypot_field.');
+                    }
+                    if (!is_string($v) || preg_match('/^[a-zA-Z0-9_-]{1,64}\z/', $v) !== 1) {
+                        throw new \InvalidArgumentException('honeypot_field must contain 1 to 64 alphanumeric, underscore, or hyphen characters.');
+                    }
+                    if (strtolower(trim($v)) === 'cf-turnstile-response') {
+                        throw new \InvalidArgumentException('honeypot_field cannot be "cf-turnstile-response" because Cloudflare Turnstile uses that field name for solved tokens.');
+                    }
+
+                    return $v;
+                })
             ->end();
 
         $children->arrayNode('enabled_forms')
             ->defaultValue([])
             ->scalarPrototype()
                 ->validate()
-                    ->ifTrue(static function (mixed $v): bool {
-                        if (!is_string($v)) {
-                            return true;
+                    ->always(static function (mixed $v): string {
+                        if (is_string($v) && self::isEnvPlaceholder($v)) {
+                            return $v;
                         }
-                        if (self::isEnvPlaceholder($v)) {
-                            return false;
+                        if ($v === null || $v === '') {
+                            throw new UnsetKeyException('Unset empty enabled_forms entry.');
+                        }
+                        if (!is_string($v)) {
+                            throw new \InvalidArgumentException('enabled_forms entries must be "*" or 1 to 64 characters matching [a-zA-Z0-9_.:-].');
                         }
                         $parts = array_filter(array_map('trim', explode(',', $v)), static fn (string $p): bool => $p !== '');
                         if ($parts === []) {
-                            return true;
+                            throw new \InvalidArgumentException('enabled_forms entries must be "*" or 1 to 64 characters matching [a-zA-Z0-9_.:-].');
                         }
                         foreach ($parts as $part) {
                             if ($part !== '*' && preg_match('/^[a-zA-Z0-9_.:-]{1,64}\z/', $part) !== 1) {
-                                return true;
+                                throw new \InvalidArgumentException('enabled_forms entries must be "*" or 1 to 64 characters matching [a-zA-Z0-9_.:-].');
                             }
                         }
 
-                        return false;
+                        return $v;
                     })
-                    ->thenInvalid('enabled_forms entries must be "*" or 1 to 64 characters matching [a-zA-Z0-9_.:-].')
                 ->end()
             ->end();
 
@@ -108,8 +130,19 @@ final class Configuration implements ConfigurationInterface
             ->info('Map of form_login route names or check_path URLs to CAPTCHA form codes (e.g. app_login: login).')
             ->scalarPrototype()
                 ->validate()
-                    ->ifTrue(static fn (mixed $v): bool => !is_string($v) || (!self::isEnvPlaceholder($v) && preg_match('/^[a-zA-Z0-9_.:-]{1,64}\z/', trim($v)) !== 1))
-                    ->thenInvalid('login_routes form codes must be 1 to 64 characters matching [a-zA-Z0-9_.:-].')
+                    ->always(static function (mixed $v): string {
+                        if (is_string($v) && self::isEnvPlaceholder($v)) {
+                            return $v;
+                        }
+                        if ($v === null || $v === '') {
+                            throw new UnsetKeyException('Unset empty login_routes entry.');
+                        }
+                        if (!is_string($v) || preg_match('/^[a-zA-Z0-9_.:-]{1,64}\z/', trim($v)) !== 1) {
+                            throw new \InvalidArgumentException('login_routes form codes must be 1 to 64 characters matching [a-zA-Z0-9_.:-].');
+                        }
+
+                        return $v;
+                    })
                 ->end()
             ->end();
         $loginRoutesNode
@@ -142,10 +175,17 @@ final class Configuration implements ConfigurationInterface
             ->max(3600);
         $altchaChildren->scalarNode('hmac_namespace')
             ->defaultValue('liveux_captcha_altcha_hmac_v1')
-            ->cannotBeEmpty()
             ->validate()
-                ->ifTrue(static fn (mixed $v): bool => !is_string($v) || trim($v) === '')
-                ->thenInvalid('altcha.hmac_namespace cannot be blank.')
+                ->always(static function (mixed $v): string {
+                    if ($v === null || $v === '') {
+                        throw new UnsetKeyException('Unset empty altcha.hmac_namespace.');
+                    }
+                    if (!is_string($v) || trim($v) === '') {
+                        throw new \InvalidArgumentException('altcha.hmac_namespace cannot be blank.');
+                    }
+
+                    return $v;
+                })
             ->end();
         $altchaChildren->booleanNode('inline_challenge')
             ->defaultTrue()
@@ -162,26 +202,28 @@ final class Configuration implements ConfigurationInterface
             ->info('Optional list of hostnames accepted from Cloudflare Turnstile siteverify responses.')
             ->scalarPrototype()
                 ->validate()
-                    ->ifTrue(static function (mixed $v): bool {
-                        if (!is_string($v)) {
-                            return true;
+                    ->always(static function (mixed $v): string {
+                        if (is_string($v) && self::isEnvPlaceholder($v)) {
+                            return $v;
                         }
-                        if (self::isEnvPlaceholder($v)) {
-                            return false;
+                        if ($v === null || $v === '') {
+                            throw new UnsetKeyException('Unset empty allowed_hostnames entry.');
+                        }
+                        if (!is_string($v)) {
+                            throw new \InvalidArgumentException('turnstile.allowed_hostnames entries must be exact bare hostnames without leading dots, wildcards, scheme, port, or path (e.g. "example.com").');
                         }
                         $parts = array_filter(array_map('trim', explode(',', $v)), static fn (string $p): bool => $p !== '');
                         if ($parts === []) {
-                            return true;
+                            throw new \InvalidArgumentException('turnstile.allowed_hostnames entries must be exact bare hostnames without leading dots, wildcards, scheme, port, or path (e.g. "example.com").');
                         }
                         foreach ($parts as $part) {
                             if (str_starts_with($part, '.') || trim($part, '.') === '' || preg_match('#[/:?\s*\#@]#', $part) === 1) {
-                                return true;
+                                throw new \InvalidArgumentException('turnstile.allowed_hostnames entries must be exact bare hostnames without leading dots, wildcards, scheme, port, or path (e.g. "example.com").');
                             }
                         }
 
-                        return false;
+                        return $v;
                     })
-                    ->thenInvalid('turnstile.allowed_hostnames entries must be exact bare hostnames without leading dots, wildcards, scheme, port, or path (e.g. "example.com").')
                 ->end()
             ->end();
         $turnstileChildren->booleanNode('enforce_action')
@@ -210,9 +252,6 @@ final class Configuration implements ConfigurationInterface
             ->end();
     }
 
-    /**
-     * @phpstan-assert-if-true non-empty-string $value
-     */
     public static function isEnvPlaceholder(mixed $value): bool
     {
         return is_string($value) && preg_match('/^env_[a-f0-9]{16}_\w+_[a-f0-9]{32}\z/i', $value) === 1;

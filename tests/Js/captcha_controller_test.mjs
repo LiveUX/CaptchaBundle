@@ -86,6 +86,7 @@ test('Controller cleans up all event listeners, workers, and abort controllers o
 test('CSS exposes compact error message, Turnstile state borders, and reduced-motion rule', () => {
     assert.match(cssCode, /\.liveux-captcha__message\[hidden\]/);
     assert.match(cssCode, /\.liveux-captcha:where\(/);
+    assert.match(cssCode, /\[data-bs-theme="dark"\] \[data-bs-theme="light"\] \[data-liveux-theme="auto"\]/);
     assert.match(cssCode, /--_liveux-fb-bg:/);
     assert.match(cssCode, /font-family:\s*inherit;/);
     assert.match(cssCode, /text-align:\s*start;/);
@@ -1207,5 +1208,77 @@ test('Stimulus controller executes solveAltcha, #setToken, reset, and disconnect
         assert.equal(tsNormToken.value, '');
     } finally {
         tsNormCtrl.disconnect();
+    }
+
+    // 5. Nested light card ([data-bs-theme="light"]) inside a dark page resolves Turnstile auto theme to "light"
+    const nestedLightCard = {
+        getAttribute: (attr) => (attr === 'data-bs-theme' ? 'light' : null),
+    };
+    const nestedTsRoot = createElementMock();
+    nestedTsRoot.closest = (sel) => (sel.includes('[data-bs-theme]') ? nestedLightCard : null);
+    const nestedTsBox = createElementMock();
+    nestedTsBox.replaceChildren = () => {};
+    const nestedTsCtrl = new sandbox.CaptchaController(nestedTsRoot);
+    nestedTsCtrl.providerValue = 'turnstile';
+    nestedTsCtrl.themeValue = 'auto';
+    nestedTsCtrl.hasSiteKeyValue = true;
+    nestedTsCtrl.siteKeyValue = '1x00000000000000000000AA';
+    nestedTsCtrl.hasTurnstileBoxTarget = true;
+    nestedTsCtrl.turnstileBoxTarget = nestedTsBox;
+    sandbox.document.documentElement.classList.add('dark');
+    nestedTsCtrl.connect();
+    try {
+        await new Promise((r) => setTimeout(r, 0));
+        assert.equal(normalizedRenderOpts?.theme, 'light', 'Nearest light ancestor must win over dark documentElement');
+    } finally {
+        nestedTsCtrl.disconnect();
+        sandbox.document.documentElement.classList.remove('dark');
+    }
+
+    // 6. Auto-mode inside <fieldset disabled> when activeElement is already inside <form> still attaches focusin listener for later enablement
+    const activeDisabledListeners = new Set();
+    const activeFocusedEl = {};
+    sandbox.document.activeElement = activeFocusedEl;
+    const activeDisabledForm = {
+        addEventListener: (type, fn) => {
+            if (type === 'focusin') activeDisabledListeners.add(fn);
+        },
+        removeEventListener: (type, fn) => {
+            if (type === 'focusin') activeDisabledListeners.delete(fn);
+        },
+        contains: (el) => el === activeFocusedEl,
+    };
+    const adRoot = createElementMock();
+    const adToken = createElementMock();
+    adToken.form = activeDisabledForm;
+    const adBtn = createElementMock();
+    let adDisabled = true;
+    adBtn.matches = (sel) => sel === ':disabled' && adDisabled;
+    const adCtrl = new sandbox.CaptchaController(adRoot);
+    adCtrl.providerValue = 'altcha';
+    adCtrl.modeValue = 'auto';
+    adCtrl.hasChallengeUrlValue = false;
+    adCtrl.hasChallengeValue = true;
+    adCtrl.challengeValue = JSON.stringify({
+        algorithm: 'SHA-256',
+        challenge: crypto.createHash('sha256').update(reparentSalt + 11).digest('hex'),
+        maxnumber: 50,
+        salt: reparentSalt,
+        signature: signatureHex,
+    });
+    adCtrl.hasTokenInputTarget = true;
+    adCtrl.tokenInputTarget = adToken;
+    adCtrl.hasAltchaButtonTarget = true;
+    adCtrl.altchaButtonTarget = adBtn;
+    adCtrl.connect();
+    try {
+        assert.equal(activeDisabledListeners.size, 1, 'Disabled fieldset must still attach focusin even when activeElement is inside form');
+        adDisabled = false;
+        for (const fn of [...activeDisabledListeners]) fn();
+        await adCtrl._solvePromise;
+        assert.ok(adToken.value !== '', 'Enabling fieldset and focusing must auto-solve');
+    } finally {
+        adCtrl.disconnect();
+        sandbox.document.activeElement = null;
     }
 });

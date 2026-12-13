@@ -30,12 +30,13 @@ final class CaptchaProfilerRecorder
             return;
         }
 
+        $safeDuration = is_finite($durationMs) && $durationMs > 0.0 ? $durationMs : 0.0;
         $this->verifications[] = [
             'formCode' => $formCode,
             'provider' => $provider,
             'passed' => $passed,
             'reason' => $reason,
-            'durationMs' => round($durationMs, 3),
+            'durationMs' => round($safeDuration, 3),
         ];
     }
 

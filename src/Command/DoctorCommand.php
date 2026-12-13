@@ -25,29 +25,44 @@ use Symfony\Component\Routing\Generator\UrlGeneratorInterface;
 )]
 final class DoctorCommand extends Command
 {
+    private readonly bool $inlineChallenge;
     private readonly string $defaultMode;
     private readonly string $defaultSkin;
 
     /**
-     * @param list<string>          $allowedHostnames
-     * @param array<string, string> $loginRoutes
+     * @var array<string, string>
+     */
+    private readonly array $loginRoutes;
+
+    /**
+     * @param array<array-key, mixed> $allowedHostnames
+     * @param array<string, mixed>    $loginRoutes
      */
     public function __construct(
         private readonly CaptchaSettingsProviderInterface $settingsProvider,
         private readonly AltchaService $altchaService,
         private readonly ?UrlGeneratorInterface $urlGenerator = null,
-        private readonly bool $inlineChallenge = true,
-        string $defaultMode = 'checkbox',
-        string $defaultSkin = 'default',
+        ?bool $inlineChallenge = true,
+        ?string $defaultMode = 'checkbox',
+        ?string $defaultSkin = 'default',
         private readonly bool $hasRateLimiter = false,
         private readonly array $allowedHostnames = [],
         private readonly ?TurnstileService $turnstileService = null,
-        private readonly array $loginRoutes = [],
+        array $loginRoutes = [],
     ) {
-        $cleanMode = strtolower(trim($defaultMode));
+        $this->inlineChallenge = $inlineChallenge ?? true;
+        $cleanMode = strtolower(trim((string) $defaultMode));
         $this->defaultMode = in_array($cleanMode, ['checkbox', 'compact', 'auto', 'invisible'], true) ? $cleanMode : 'checkbox';
-        $cleanSkin = strtolower(trim($defaultSkin));
+        $cleanSkin = strtolower(trim((string) $defaultSkin));
         $this->defaultSkin = in_array($cleanSkin, ['default', 'shadcn', 'bootstrap', 'minimal', 'unstyled'], true) ? $cleanSkin : 'default';
+        $normalizedLoginRoutes = [];
+        foreach ($loginRoutes as $route => $formCode) {
+            $cleanRoute = trim($route);
+            if ($cleanRoute !== '') {
+                $normalizedLoginRoutes[$cleanRoute] = is_string($formCode) ? trim($formCode) : '';
+            }
+        }
+        $this->loginRoutes = $normalizedLoginRoutes;
         parent::__construct();
     }
 
@@ -89,6 +104,9 @@ final class DoctorCommand extends Command
         } else {
             $fallbackHosts = [];
             foreach ($this->allowedHostnames as $rawHost) {
+                if (!is_string($rawHost)) {
+                    continue;
+                }
                 foreach (explode(',', $rawHost) as $part) {
                     $cleanHost = rtrim(strtolower(trim($part)), '.');
                     if ($cleanHost !== '') {

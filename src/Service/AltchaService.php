@@ -30,22 +30,25 @@ final readonly class AltchaService
         'your_secret_here',
     ];
 
+    private int $ttl;
     private string $derivedHmacKey;
     private bool $hasValidSecret;
     private bool $weakSecret;
 
     public function __construct(
         #[\SensitiveParameter]
-        string $secret,
+        ?string $secret,
         private CacheItemPoolInterface $cachePool,
-        private int $ttl = 600,
-        string $hmacNamespace = 'liveux_captcha_altcha_hmac_v1',
+        ?int $ttl = 600,
+        ?string $hmacNamespace = 'liveux_captcha_altcha_hmac_v1',
         private ?ClockInterface $clock = null,
         private ?LockFactory $lockFactory = null,
         private ?LoggerInterface $logger = null,
     ) {
-        $cleanSecret = trim($secret);
-        $cleanNamespace = trim($hmacNamespace) !== '' ? trim($hmacNamespace) : 'liveux_captcha_altcha_hmac_v1';
+        $this->ttl = $ttl ?? 600;
+        $cleanSecret = trim((string) $secret);
+        $rawNamespace = trim((string) $hmacNamespace);
+        $cleanNamespace = $rawNamespace !== '' ? $rawNamespace : 'liveux_captcha_altcha_hmac_v1';
         $this->hasValidSecret = $cleanSecret !== '';
         $this->weakSecret = $this->hasValidSecret && (
             strlen($cleanSecret) < 16

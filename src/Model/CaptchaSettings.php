@@ -24,6 +24,8 @@ final readonly class CaptchaSettings
      */
     private array $enabledFormSet;
 
+    public bool $honeypotEnabled;
+
     /**
      * @param array<array-key, mixed> $enabledForms
      */
@@ -32,10 +34,11 @@ final readonly class CaptchaSettings
         public ?string $turnstileSiteKey = null,
         #[\SensitiveParameter]
         public ?string $turnstileSecretKey = null,
-        int $altchaDifficulty = 20000,
+        ?int $altchaDifficulty = 20000,
         array $enabledForms = [],
-        public bool $honeypotEnabled = true,
+        ?bool $honeypotEnabled = true,
     ) {
+        $this->honeypotEnabled = $honeypotEnabled ?? true;
         if ($provider instanceof CaptchaProvider) {
             $this->provider = $provider;
         } else {
@@ -48,7 +51,7 @@ final readonly class CaptchaSettings
             }
         }
 
-        $this->altchaDifficulty = max(5000, min(200_000, $altchaDifficulty));
+        $this->altchaDifficulty = max(5000, min(200_000, $altchaDifficulty ?? 20000));
 
         $normalizedForms = [];
         $formSet = [];

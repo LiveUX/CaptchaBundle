@@ -329,6 +329,27 @@ final class CaptchaTypeTest extends TestCase
         self::assertFalse($oversizedForm->get('captcha')->isSubmitted(), 'PostMaxSize-exceeded POST must not inject synthetic captcha data.');
         $workerStack->pop();
 
+        // 5b. PUT/PATCH upload exceeding post_max_size (submit(null, false)) skips synthetic injection, while non-null array submit with forged CONTENT_LENGTH STILL enforces CAPTCHA
+        $oversizedPatch = Request::create('/profile', 'PATCH', server: ['CONTENT_LENGTH' => '999999999999']);
+        $workerStack->push($oversizedPatch);
+        $oversizedPatchNullForm = $workerFactory->createNamedBuilder('profile', FormType::class)
+            ->setMethod('PATCH')
+            ->add('name', TextType::class)
+            ->add('captcha', CaptchaType::class, ['form_code' => 'profile'])
+            ->getForm();
+        $oversizedPatchNullForm->submit(null, false);
+        self::assertFalse($oversizedPatchNullForm->get('captcha')->isSubmitted(), 'PostMaxSize-exceeded PATCH with null data must not inject synthetic captcha error.');
+
+        $forgedHeaderJsonForm = $workerFactory->createNamedBuilder('profile', FormType::class)
+            ->setMethod('POST')
+            ->add('name', TextType::class)
+            ->add('captcha', CaptchaType::class, ['form_code' => 'profile'])
+            ->getForm();
+        $forgedHeaderJsonForm->submit(['name' => 'Attacker'], false);
+        self::assertFalse($forgedHeaderJsonForm->isValid(), 'Forged huge CONTENT_LENGTH header must not bypass CaptchaType when non-null array data is submitted.');
+        self::assertCount(1, $forgedHeaderJsonForm->get('captcha')->getErrors());
+        $workerStack->pop();
+
         // 6. Scalar payload submitted to compound form (e.g. POST "profile=bypass") without ValidatorExtension must NOT leave isValid() true
         $requestStack->push(Request::create('/profile', 'POST'));
         $scalarForm = $factory->createNamedBuilder('profile', FormType::class)
