@@ -474,11 +474,17 @@ export default class extends Controller {
 
     modeValueChanged(value) {
         if (this._disconnected === false) {
+            const resolvedMode = ['checkbox', 'compact', 'auto', 'invisible'].includes(value) ? value : 'checkbox';
+            if (this.element.classList?.contains('liveux-captcha')) {
+                for (const m of ['checkbox', 'compact', 'auto', 'invisible']) {
+                    this.element.classList.toggle(`liveux-captcha--mode-${m}`, m === resolvedMode);
+                }
+            }
             if (this.providerValue === 'turnstile') {
                 void this.#mountTurnstile();
             } else if (
                 this.providerValue === 'altcha'
-                && (value === 'auto' || value === 'invisible')
+                && (resolvedMode === 'auto' || resolvedMode === 'invisible')
                 && (!this.hasTokenInputTarget || this.tokenInputTarget.value === '')
             ) {
                 void this.solveAltcha();

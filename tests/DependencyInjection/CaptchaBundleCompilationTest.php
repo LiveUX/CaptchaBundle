@@ -354,6 +354,39 @@ final class CaptchaBundleCompilationTest extends TestCase
             self::assertStringContainsString('liveux_captcha.cache_pool', $e->getMessage());
         }
 
+        // Custom settings_provider with autoconfigure=false (and no WebProfilerBundle) still gets kernel.reset clearCache once
+        $workerContainer = $this->createBaseContainer();
+        $workerContainer->register('cache.app', ArrayAdapter::class);
+        $workerContainer->register('request_stack', RequestStack::class);
+        $workerContainer->setAlias(RequestStack::class, 'request_stack');
+        $customProviderClass = new class implements CaptchaSettingsProviderInterface {
+            public function getSettings(): CaptchaSettings
+            {
+                return new CaptchaSettings();
+            }
+
+            public function clearCache(): void
+            {
+            }
+        };
+        $workerContainer->register('app.manual_captcha_settings', $customProviderClass::class)
+            ->setPublic(true)
+            ->setAutoconfigured(false);
+        $workerBundle = new CaptchaBundle();
+        $workerBundle->build($workerContainer);
+        $workerExt = $workerBundle->getContainerExtension();
+        self::assertNotNull($workerExt);
+        $workerExt->load([[
+            'settings_provider' => 'app.manual_captcha_settings',
+        ]], $workerContainer);
+        $resetTags = $workerContainer->getDefinition('app.manual_captcha_settings')->getTag('kernel.reset');
+        // Before compiler pass runs, autoconfigure=false leaves kernel.reset empty
+        self::assertSame([], $resetTags);
+        (new LiveUXProfilerHubPass())->process($workerContainer);
+        (new LiveUXProfilerHubPass())->process($workerContainer);
+        $afterTags = $workerContainer->getDefinition('app.manual_captcha_settings')->getTag('kernel.reset');
+        self::assertSame([['method' => 'clearCache']], $afterTags);
+
         $this->expectException(\InvalidArgumentException::class);
         new CaptchaSettings(provider: 'recaptcha');
     }

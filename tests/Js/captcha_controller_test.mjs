@@ -713,8 +713,11 @@ test('Stimulus controller executes solveAltcha, #setToken, reset, and disconnect
             autoSolveTriggered = true;
             return true;
         };
+        errRoot.classList.add('liveux-captcha', 'liveux-captcha--mode-checkbox');
         errCtrl.modeValueChanged('auto');
         assert.equal(autoSolveTriggered, true, 'Switching ALTCHA mode dynamically to auto must trigger solveAltcha()');
+        assert.equal(errRoot.classList.contains('liveux-captcha--mode-auto'), true);
+        assert.equal(errRoot.classList.contains('liveux-captcha--mode-checkbox'), false);
         errCtrl.solveAltcha = origSolve;
 
         // Unsupported algorithm (e.g. SHA-512) or HTML login-redirect Content-Type on challenge endpoint must fail cleanly

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace LiveUX\CaptchaBundle\DependencyInjection\Compiler;
 
+use LiveUX\CaptchaBundle\Contract\CaptchaSettingsProviderInterface;
 use LiveUX\CaptchaBundle\DataCollector\LiveUXHubDataCollector;
 use Symfony\Component\DependencyInjection\Compiler\CompilerPassInterface;
 use Symfony\Component\DependencyInjection\ContainerBuilder;
@@ -24,6 +25,8 @@ final class LiveUXProfilerHubPass implements CompilerPassInterface
 
     public function process(ContainerBuilder $container): void
     {
+        $this->ensureSettingsProviderResetTag($container);
+
         if (!$container->hasDefinition('profiler')) {
             return;
         }
@@ -50,6 +53,27 @@ final class LiveUXProfilerHubPass implements CompilerPassInterface
         ]);
 
         $container->setDefinition(self::HUB_SERVICE_ID, $definition);
+    }
+
+    private function ensureSettingsProviderResetTag(ContainerBuilder $container): void
+    {
+        if (!$container->hasAlias(CaptchaSettingsProviderInterface::class) && !$container->hasDefinition(CaptchaSettingsProviderInterface::class)) {
+            return;
+        }
+
+        try {
+            $definition = $container->findDefinition(CaptchaSettingsProviderInterface::class);
+        } catch (\Throwable) {
+            return;
+        }
+
+        foreach ($definition->getTag('kernel.reset') as $attrs) {
+            if (($attrs['method'] ?? null) === 'clearCache') {
+                return;
+            }
+        }
+
+        $definition->addTag('kernel.reset', ['method' => 'clearCache']);
     }
 
     /**

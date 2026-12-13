@@ -1640,6 +1640,78 @@ final class CaptchaSecurityHardeningTest extends TestCase
         );
         self::assertTrue($nanTurnstile->verify('secret', 'tok-cf522'));
         self::assertSame(2, $cf522Attempts);
+
+        // 22. JSON requests with upstream-mutated $request->request still read JSON tokens and cannot mask JSON honeypots
+        $mergedValidToken = $this->solve($jsonAltcha->createChallenge(5000, 'login'));
+        self::assertNotNull($mergedValidToken);
+        $mutatedJsonReq = Request::create(
+            '/api/login',
+            'POST',
+            ['_locale' => 'tr', '_hp_website' => ''],
+            server: ['CONTENT_TYPE' => 'application/json'],
+            content: json_encode(['_captcha_token' => $mergedValidToken], \JSON_THROW_ON_ERROR),
+        );
+        self::assertNull($jsonVerifier->verifyRequest($mutatedJsonReq, 'login'));
+
+        $maskedHoneypotReq = Request::create(
+            '/api/login',
+            'POST',
+            ['_hp_website' => ''],
+            server: ['CONTENT_TYPE' => 'application/json'],
+            content: json_encode(['_captcha_token' => $mergedValidToken, '_hp_website' => 'https://bot.example'], \JSON_THROW_ON_ERROR),
+        );
+        self::assertNotNull($hpOnlyVerifier->verifyRequest($maskedHoneypotReq, 'contact'), 'Empty $request->request key must not mask a filled JSON honeypot.');
+
+        $formHoneypotWithEmptyJsonReq = Request::create(
+            '/api/login',
+            'POST',
+            ['_hp_website' => 'https://bot.example'],
+            server: ['CONTENT_TYPE' => 'application/json'],
+            content: '{"_hp_website":""}',
+        );
+        self::assertNotNull($hpOnlyVerifier->verifyRequest($formHoneypotWithEmptyJsonReq, 'contact'), 'Empty JSON honeypot must not mask a filled $request->request honeypot.');
+
+        // 23. TurnstileService strips CR/LF control characters from external action/hostname/error-codes before logging, and CaptchaWidget normalizes case/whitespace props
+        $loggedContexts = [];
+        $capturingLogger = new class($loggedContexts) extends \Psr\Log\AbstractLogger {
+            /**
+             * @param list<array<string, mixed>> $contexts
+             */
+            public function __construct(
+                private array &$contexts,
+            ) {
+            }
+
+            public function log($level, string|\Stringable $message, array $context = []): void
+            {
+                $this->contexts[] = $context;
+            }
+        };
+        $logSafeTurnstile = new TurnstileService(
+            httpClient: new MockHttpClient([
+                new MockResponse(json_encode(['success' => true, 'action' => "evil\r\nforged_line"], \JSON_THROW_ON_ERROR)),
+            ]),
+            logger: $capturingLogger,
+        );
+        self::assertFalse($logSafeTurnstile->verify('secret', 'tok-log', null, 'login'));
+        self::assertSame('evilforged_line', $loggedContexts[0]['actual'] ?? null);
+
+        $caseWidget = new CaptchaWidget(
+            new StaticCaptchaSettingsProvider($csvSettings),
+            new AltchaService('secret', new ArrayAdapter()),
+            tokenField: '  _custom_tok  ',
+            honeypotField: '  _custom_hp  ',
+            defaultMode: ' COMPACT ',
+            defaultSkin: ' SHADCN ',
+            defaultTheme: ' DARK ',
+            defaultTurnstileSize: ' FLEXIBLE ',
+        );
+        self::assertSame('_custom_tok', $caseWidget->getTokenField());
+        self::assertSame('_custom_hp', $caseWidget->getHoneypotField());
+        self::assertSame('compact', $caseWidget->getResolvedMode());
+        self::assertSame('shadcn', $caseWidget->getResolvedSkin());
+        self::assertSame('dark', $caseWidget->getResolvedTheme());
+        self::assertSame('flexible', $caseWidget->getResolvedTurnstileSize());
     }
 
     /**

@@ -31,12 +31,19 @@ final class CaptchaType extends AbstractType
     private const string CHECKED_ATTRIBUTE = '_liveux_captcha_checked';
     private const string FALLBACK_CONSUMED_ATTRIBUTE = '_liveux_captcha_fallback_consumed';
 
+    private readonly string $tokenField;
+    private readonly string $honeypotField;
+
     public function __construct(
         private readonly CaptchaVerifier $captchaVerifier,
         private readonly RequestStack $requestStack,
-        private readonly string $tokenField = '_captcha_token',
-        private readonly string $honeypotField = '_hp_website',
+        string $tokenField = '_captcha_token',
+        string $honeypotField = '_hp_website',
     ) {
+        $cleanToken = trim($tokenField);
+        $cleanHoneypot = trim($honeypotField);
+        $this->tokenField = $cleanToken !== '' ? $cleanToken : '_captcha_token';
+        $this->honeypotField = $cleanHoneypot !== '' ? $cleanHoneypot : '_hp_website';
     }
 
     public function buildForm(FormBuilderInterface $builder, array $options): void
@@ -81,7 +88,12 @@ final class CaptchaType extends AbstractType
                     honeypotValue: $honeypot,
                 );
             } elseif ($request !== null && $request->attributes->get(self::FALLBACK_CONSUMED_ATTRIBUTE) !== true) {
-                $request->attributes->set(self::FALLBACK_CONSUMED_ATTRIBUTE, true);
+                if ($this->captchaVerifier->isRequiredForForm($formCode)) {
+                    $mainRequest = $this->requestStack->getMainRequest();
+                    foreach ($mainRequest !== null && $mainRequest !== $request ? [$request, $mainRequest] : [$request] as $targetRequest) {
+                        $targetRequest->attributes->set(self::FALLBACK_CONSUMED_ATTRIBUTE, true);
+                    }
+                }
                 $error = $this->captchaVerifier->verifyRequest(
                     request: $request,
                     formCode: $formCode,

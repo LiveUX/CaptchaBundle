@@ -68,12 +68,15 @@ final class CaptchaWidget
 
     private ?string $instanceSuffix = null;
 
+    private readonly string $tokenField;
+    private readonly string $honeypotField;
+
     public function __construct(
         private readonly CaptchaSettingsProviderInterface $settingsProvider,
         private readonly AltchaService $altchaService,
         private readonly ?UrlGeneratorInterface $urlGenerator = null,
-        private readonly string $tokenField = '_captcha_token',
-        private readonly string $honeypotField = '_hp_website',
+        string $tokenField = '_captcha_token',
+        string $honeypotField = '_hp_website',
         private readonly string $defaultMode = 'checkbox',
         private readonly string $defaultSkin = 'default',
         private readonly string $defaultTheme = 'auto',
@@ -81,6 +84,10 @@ final class CaptchaWidget
         private readonly bool $defaultInlineChallenge = true,
         private readonly ?LoggerInterface $logger = null,
     ) {
+        $cleanToken = trim($tokenField);
+        $cleanHoneypot = trim($honeypotField);
+        $this->tokenField = $cleanToken !== '' ? $cleanToken : '_captcha_token';
+        $this->honeypotField = $cleanHoneypot !== '' ? $cleanHoneypot : '_hp_website';
     }
 
     public function getSettings(): CaptchaSettings
@@ -172,28 +179,28 @@ final class CaptchaWidget
 
     public function getResolvedMode(): string
     {
-        $candidate = $this->mode ?? $this->defaultMode;
+        $candidate = strtolower(trim($this->mode ?? $this->defaultMode));
 
         return in_array($candidate, ['checkbox', 'compact', 'auto', 'invisible'], true) ? $candidate : 'checkbox';
     }
 
     public function getResolvedSkin(): string
     {
-        $candidate = $this->skin ?? $this->defaultSkin;
+        $candidate = strtolower(trim($this->skin ?? $this->defaultSkin));
 
         return in_array($candidate, ['default', 'shadcn', 'bootstrap', 'minimal', 'unstyled'], true) ? $candidate : 'default';
     }
 
     public function getResolvedTheme(): string
     {
-        $candidate = $this->theme ?? $this->defaultTheme;
+        $candidate = strtolower(trim($this->theme ?? $this->defaultTheme));
 
         return in_array($candidate, ['auto', 'light', 'dark'], true) ? $candidate : 'auto';
     }
 
     public function getResolvedTurnstileSize(): string
     {
-        $candidate = $this->turnstileSize ?? $this->defaultTurnstileSize;
+        $candidate = strtolower(trim($this->turnstileSize ?? $this->defaultTurnstileSize));
 
         return in_array($candidate, ['normal', 'compact', 'flexible'], true) ? $candidate : 'normal';
     }

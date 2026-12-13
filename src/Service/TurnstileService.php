@@ -136,9 +136,14 @@ final readonly class TurnstileService
 
             $data = json_decode($result['content'], true, 16, \JSON_THROW_ON_ERROR);
             if (!is_array($data) || ($data['success'] ?? false) !== true) {
-                $errorCodes = is_array($data) && is_array($data['error-codes'] ?? null)
-                    ? array_values(array_filter($data['error-codes'], static fn (mixed $v): bool => is_string($v)))
-                    : [];
+                $errorCodes = [];
+                if (is_array($data) && is_array($data['error-codes'] ?? null)) {
+                    foreach ($data['error-codes'] as $code) {
+                        if (is_string($code)) {
+                            $errorCodes[] = self::sanitizeForLog($code);
+                        }
+                    }
+                }
                 $this->logger?->debug('Cloudflare Turnstile verification rejected token.', [
                     'error_codes' => $errorCodes,
                 ]);
@@ -150,7 +155,7 @@ final readonly class TurnstileService
                 $hostname = is_string($data['hostname'] ?? null) ? self::normalizeHostname($data['hostname']) : '';
                 if ($hostname === '' || !in_array($hostname, $this->allowedHostnames, true)) {
                     $this->logger?->warning('Cloudflare Turnstile hostname mismatch.', [
-                        'hostname' => $hostname,
+                        'hostname' => self::sanitizeForLog($hostname),
                     ]);
 
                     return false;
@@ -163,7 +168,7 @@ final readonly class TurnstileService
                 if ($returnedAction !== '' && !hash_equals($normalizedExpectedAction, $returnedAction)) {
                     $this->logger?->warning('Cloudflare Turnstile action mismatch.', [
                         'expected' => $normalizedExpectedAction,
-                        'actual' => $returnedAction,
+                        'actual' => self::sanitizeForLog($returnedAction),
                     ]);
 
                     return false;
@@ -261,6 +266,13 @@ final readonly class TurnstileService
         }
 
         return $clean;
+    }
+
+    private static function sanitizeForLog(string $value): string
+    {
+        $stripped = preg_replace('/[\x00-\x1f\x7f]/', '', $value) ?? '';
+
+        return substr($stripped, 0, 128);
     }
 
     private static function uuidV4(): string

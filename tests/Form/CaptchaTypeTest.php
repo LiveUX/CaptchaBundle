@@ -387,6 +387,18 @@ final class CaptchaTypeTest extends TestCase
         self::assertSame(1, $tsCalls, 'Second CaptchaType field must not send a duplicate outbound Turnstile request for an already-consumed fallback token.');
         $tsStack->pop();
 
+        // 8b. An unenabled CaptchaType field (skipped) must NOT consume the top-level fallback token needed by an enabled sibling CaptchaType field
+        $tsCalls = 0;
+        $tsStack->push(Request::create('/checkout', 'POST', ['cf-turnstile-response' => 'valid-sibling-fallback']));
+        $mixedEnabledForm = $tsFactory->createNamedBuilder('checkout', FormType::class)
+            ->add('optional_step_captcha', CaptchaType::class, ['form_code' => 'disabled_step'])
+            ->add('payment_captcha', CaptchaType::class, ['form_code' => 'checkout'])
+            ->getForm();
+        $mixedEnabledForm->submit(['optional_step_captcha' => '', 'payment_captcha' => '']);
+        self::assertTrue($mixedEnabledForm->isValid(), 'Unenabled CaptchaType field must not block top-level fallback token for enabled sibling.');
+        self::assertSame(1, $tsCalls);
+        $tsStack->pop();
+
         // 9. Dynamic CaptchaType added in a user PRE_SUBMIT listener (priority 0) must also be enforced on PATCH / clearMissing=false
         $requestStack->push(Request::create('/profile', 'PATCH'));
         $dynamicPatchForm = $factory->createNamedBuilder('profile', FormType::class)

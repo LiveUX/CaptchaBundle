@@ -144,7 +144,7 @@ final readonly class CaptchaVerifier
     private function payloadOf(Request $request): array
     {
         $form = $request->request->all();
-        if ($form !== [] || !$this->isJsonRequest($request)) {
+        if (!$this->isJsonRequest($request)) {
             return $form;
         }
 
@@ -166,11 +166,14 @@ final readonly class CaptchaVerifier
         // Stream at most MAX_JSON_BYTES + 1 bytes so chunked requests without Content-Length cannot exhaust memory.
         $stream = $request->getContent(true);
         if (!is_resource($stream)) {
-            return [];
+            return $form;
         }
         $content = stream_get_contents($stream, self::MAX_JSON_BYTES + 1);
-        if (!is_string($content) || $content === '' || strlen($content) > self::MAX_JSON_BYTES) {
+        if (!is_string($content) || strlen($content) > self::MAX_JSON_BYTES) {
             return [];
+        }
+        if ($content === '') {
+            return $form;
         }
 
         try {
@@ -179,7 +182,23 @@ final readonly class CaptchaVerifier
             return [];
         }
 
-        return is_array($data) ? $data : [];
+        if (!is_array($data)) {
+            return [];
+        }
+
+        if ($form === []) {
+            return $data;
+        }
+
+        // Merge when an upstream listener populated $request->request on a JSON request, without letting empty form keys mask a JSON honeypot.
+        $merged = array_replace($form, $data);
+        foreach ($form as $key => $value) {
+            if (($merged[$key] ?? '') === '' && $value !== null && $value !== '') {
+                $merged[$key] = $value;
+            }
+        }
+
+        return $merged;
     }
 
     private function isJsonRequest(Request $request): bool
