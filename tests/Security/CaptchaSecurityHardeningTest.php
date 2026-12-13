@@ -1359,6 +1359,23 @@ final class CaptchaSecurityHardeningTest extends TestCase
             translator: $falsyTranslator,
         );
         self::assertSame(429, $throwing429Controller($v4Mapped)->getStatusCode());
+
+        // 12. Strict honeypot detection rejects whitespace, NUL bytes, JSON false, JSON 0, and empty JSON arrays []
+        $hpOnlyVerifier = new CaptchaVerifier(
+            new StaticCaptchaSettingsProvider(new CaptchaSettings(
+                provider: CaptchaProvider::DISABLED,
+                honeypotEnabled: true,
+            )),
+            new AltchaService('strong-secret', new ArrayAdapter(), 600),
+            new TurnstileService(new MockHttpClient()),
+        );
+        self::assertNull($hpOnlyVerifier->verify('', 'contact', null, ''));
+        self::assertNotNull($hpOnlyVerifier->verify('', 'contact', null, '   '), 'Whitespace honeypot input must be rejected.');
+        self::assertNotNull($hpOnlyVerifier->verify('', 'contact', null, "\x00"), 'NUL-byte honeypot input must be rejected.');
+        foreach (['{"_hp_website":false}', '{"_hp_website":0}', '{"_hp_website":[]}', '{"_hp_website":" "}'] as $botJson) {
+            $botReq = Request::create('/api/contact', 'POST', server: ['CONTENT_TYPE' => 'application/json'], content: $botJson);
+            self::assertNotNull($hpOnlyVerifier->verifyRequest($botReq, 'contact'), 'Synthetic JSON honeypot value must be rejected: ' . $botJson);
+        }
     }
 
     /**

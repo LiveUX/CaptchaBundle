@@ -95,12 +95,16 @@ final readonly class CaptchaVerifier
         $honeypotKey = $honeypotField ?? $this->honeypotField;
         $rawHoneypot = $payload[$honeypotKey] ?? null;
 
-        if (is_scalar($rawHoneypot)) {
-            return (string) $rawHoneypot;
+        if ($rawHoneypot === null || $rawHoneypot === '') {
+            return '';
         }
 
-        // Treat non-empty array injection on the honeypot field as a bot signal instead of crashing.
-        return is_array($rawHoneypot) && $rawHoneypot !== [] ? '__non_scalar_honeypot__' : '';
+        if (is_string($rawHoneypot)) {
+            return $rawHoneypot;
+        }
+
+        // Any boolean, number, or array (including false, 0, or []) on a text honeypot input is a synthetic bot signal.
+        return '__non_string_honeypot__';
     }
 
     private function extractString(mixed $value): string
@@ -196,7 +200,7 @@ final readonly class CaptchaVerifier
         }
         $effectiveProvider = $settings->effectiveProvider();
 
-        if ($settings->honeypotEnabled && $honeypotValue !== null && trim($honeypotValue) !== '') {
+        if ($settings->honeypotEnabled && $honeypotValue !== null && $honeypotValue !== '') {
             $this->record($cleanFormCode, $effectiveProvider->value, false, 'honeypot_triggered', $startedAtNs);
 
             return $this->translate(

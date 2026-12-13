@@ -1583,7 +1583,7 @@
 
       async function handleVerifySubmit(overrideScope = 'login', overrideToken = null) {
         const started = performance.now();
-        const hpValue = $('liveux_hp_login').value.trim();
+        const hpValue = $('liveux_hp_login').value;
 
         if (state.honeypotEnabled && hpValue !== '') {
           const dt = performance.now() - started;

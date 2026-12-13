@@ -1211,6 +1211,13 @@ export default class extends Controller {
             if (this.modeValue === 'invisible') {
                 renderOptions.appearance = 'interaction-only';
             }
+            if (
+                (this.hasTokenInputTarget && Boolean(this.tokenInputTarget.dataset?.model))
+                || Boolean(this._form?.dataset && 'model' in this._form.dataset)
+            ) {
+                // LiveComponent <form data-model="*"> does not ignore inputs inside [data-live-ignore]; omit Turnstile's extra cf-turnstile-response input.
+                renderOptions['response-field'] = false;
+            }
             const widgetId = turnstile.render(this.turnstileBoxTarget, renderOptions);
             if (widgetId === undefined || widgetId === null || widgetId === '') {
                 throw new Error('Turnstile widget failed to mount.');

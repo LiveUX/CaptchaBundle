@@ -499,8 +499,15 @@ test('Stimulus controller executes solveAltcha, #setToken, reset, and disconnect
     assert.equal(capturedRenderOptions?.language, 'en-us');
     assert.equal(capturedRenderOptions?.size, 'flexible');
     assert.equal(capturedRenderOptions?.appearance, 'interaction-only');
+    assert.equal(capturedRenderOptions?.['response-field'], undefined, 'Classic non-live forms keep Turnstile response-field enabled');
     assert.equal(tsToken.value, '', 'Remounting Turnstile must clear any stale token from the destroyed widget');
     assert.equal(tsRoot.classList.contains('liveux-captcha--verified'), false);
+
+    // LiveComponent Turnstile widget must set response-field=false so cf-turnstile-response cannot crash <form data-model="*">
+    tsToken.dataset = { model: 'norender|contact[captcha]' };
+    tsCtrl.modeValueChanged('checkbox');
+    await new Promise((r) => setTimeout(r, 0));
+    assert.equal(capturedRenderOptions?.['response-field'], false);
 
     // siteKeyValueChanged while Turnstile mount is in-flight must pick up the latest siteKey instead of dropping the update
     tsCtrl._mountingTurnstile = true;

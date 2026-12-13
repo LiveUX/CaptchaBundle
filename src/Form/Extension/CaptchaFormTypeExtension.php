@@ -22,11 +22,13 @@ use Symfony\Component\HttpFoundation\RequestStack;
 final class CaptchaFormTypeExtension extends AbstractTypeExtension
 {
     private readonly ServerParams $serverParams;
+    private readonly ?RequestStack $requestStack;
 
     public function __construct(
         ?ServerParams $serverParams = null,
         ?RequestStack $requestStack = null,
     ) {
+        $this->requestStack = $requestStack;
         $this->serverParams = $serverParams ?? new ServerParams($requestStack);
     }
 
@@ -76,9 +78,13 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
 
         // Without symfony/validator (or with validation_groups=false), submitting a scalar string to a compound form
         // triggers TransformationFailedException before child fields run POST_SUBMIT, leaving isValid() true with 0 errors.
-        $builder->addEventListener(FormEvents::POST_SUBMIT, static function (FormEvent $event): void {
+        $builder->addEventListener(FormEvents::POST_SUBMIT, function (FormEvent $event): void {
             $form = $event->getForm();
             if (!$form->isSubmitted() || $form->isDisabled() || $form->isSynchronized()) {
+                return;
+            }
+
+            if ($this->requestStack?->getCurrentRequest()?->attributes->get('_component_default_action') === true) {
                 return;
             }
 
