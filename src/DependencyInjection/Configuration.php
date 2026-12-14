@@ -94,21 +94,9 @@ final class Configuration implements ConfigurationInterface
                 })
             ->end();
 
-        $children->arrayNode('enabled_forms')
+        $enabledFormsNode = $children->arrayNode('enabled_forms');
+        $enabledFormsNode
             ->defaultValue([])
-            ->beforeNormalization()
-                ->always(static function (mixed $v): mixed {
-                    if (is_array($v)) {
-                        foreach ($v as $item) {
-                            if ($item === null || (is_string($item) && trim($item) === '')) {
-                                throw new InvalidConfigurationException('enabled_forms entries must be "*" or 1 to 64 characters matching [a-zA-Z0-9_.:-].');
-                            }
-                        }
-                    }
-
-                    return $v;
-                })
-            ->end()
             ->scalarPrototype()
                 ->validate()
                     ->always(static function (mixed $v): string {
@@ -135,6 +123,20 @@ final class Configuration implements ConfigurationInterface
                     })
                 ->end()
             ->end();
+        $enabledFormsNode
+            ->beforeNormalization()
+                ->always(static function (mixed $v): mixed {
+                    if (is_array($v)) {
+                        foreach ($v as $item) {
+                            if ($item === null || (is_string($item) && trim($item) === '')) {
+                                throw new InvalidConfigurationException('enabled_forms entries must be "*" or 1 to 64 characters matching [a-zA-Z0-9_.:-].');
+                            }
+                        }
+                    }
+
+                    return $v;
+                })
+            ->end();
 
         $loginRoutesNode = $children->arrayNode('login_routes');
         $loginRoutesNode
@@ -142,19 +144,6 @@ final class Configuration implements ConfigurationInterface
             ->normalizeKeys(false)
             ->defaultValue([])
             ->info('Map of form_login route names or check_path URLs to CAPTCHA form codes (e.g. app_login: login).')
-            ->beforeNormalization()
-                ->always(static function (mixed $v): mixed {
-                    if (is_array($v)) {
-                        foreach ($v as $item) {
-                            if ($item === null || (is_string($item) && trim($item) === '')) {
-                                throw new InvalidConfigurationException('login_routes form codes must be 1 to 64 characters matching [a-zA-Z0-9_.:-].');
-                            }
-                        }
-                    }
-
-                    return $v;
-                })
-            ->end()
             ->scalarPrototype()
                 ->validate()
                     ->always(static function (mixed $v): string {
@@ -171,6 +160,20 @@ final class Configuration implements ConfigurationInterface
                         return $v;
                     })
                 ->end()
+            ->end();
+        $loginRoutesNode
+            ->beforeNormalization()
+                ->always(static function (mixed $v): mixed {
+                    if (is_array($v)) {
+                        foreach ($v as $item) {
+                            if ($item === null || (is_string($item) && trim($item) === '')) {
+                                throw new InvalidConfigurationException('login_routes form codes must be 1 to 64 characters matching [a-zA-Z0-9_.:-].');
+                            }
+                        }
+                    }
+
+                    return $v;
+                })
             ->end();
         $loginRoutesNode
             ->validate()
@@ -224,22 +227,10 @@ final class Configuration implements ConfigurationInterface
         $turnstileChildren->scalarNode('site_key')->defaultNull();
         $turnstileChildren->scalarNode('secret_key')->defaultNull();
         $turnstileChildren->floatNode('timeout')->defaultValue(5.0)->min(1.0)->max(30.0);
-        $turnstileChildren->arrayNode('allowed_hostnames')
+        $allowedHostnamesNode = $turnstileChildren->arrayNode('allowed_hostnames');
+        $allowedHostnamesNode
             ->defaultValue([])
             ->info('Optional list of hostnames accepted from Cloudflare Turnstile siteverify responses.')
-            ->beforeNormalization()
-                ->always(static function (mixed $v): mixed {
-                    if (is_array($v)) {
-                        foreach ($v as $item) {
-                            if ($item === null || (is_string($item) && trim($item) === '')) {
-                                throw new InvalidConfigurationException('turnstile.allowed_hostnames entries must be exact bare hostnames without leading dots, wildcards, scheme, port, or path (e.g. "example.com").');
-                            }
-                        }
-                    }
-
-                    return $v;
-                })
-            ->end()
             ->scalarPrototype()
                 ->validate()
                     ->always(static function (mixed $v): string {
@@ -265,6 +256,20 @@ final class Configuration implements ConfigurationInterface
                         return $v;
                     })
                 ->end()
+            ->end();
+        $allowedHostnamesNode
+            ->beforeNormalization()
+                ->always(static function (mixed $v): mixed {
+                    if (is_array($v)) {
+                        foreach ($v as $item) {
+                            if ($item === null || (is_string($item) && trim($item) === '')) {
+                                throw new InvalidConfigurationException('turnstile.allowed_hostnames entries must be exact bare hostnames without leading dots, wildcards, scheme, port, or path (e.g. "example.com").');
+                            }
+                        }
+                    }
+
+                    return $v;
+                })
             ->end();
         $turnstileChildren->booleanNode('enforce_action')
             ->defaultFalse()
