@@ -96,6 +96,8 @@ final class DoctorCommand extends Command
             } catch (ExceptionInterface) {
                 $challengeRoute = 'mounted (parameterized route prefix)';
                 $routeMounted = true;
+            } catch (\Throwable $e) {
+                $challengeRoute = sprintf('error (%s)', $e->getMessage());
             }
         }
 
@@ -141,6 +143,19 @@ final class DoctorCommand extends Command
 
         if ($effective !== CaptchaProvider::DISABLED && $settings->enabledForms === []) {
             $io->warning('CAPTCHA provider is active, but enabled_forms is empty. No forms are currently protected.');
+        }
+
+        if ($settings->enabledForms !== []) {
+            $invalidEnabledForms = [];
+            foreach ($settings->enabledForms as $entry) {
+                if ($entry !== '*' && preg_match('/^[a-zA-Z0-9_.:-]{1,64}\z/', $entry) !== 1) {
+                    $invalidEnabledForms[] = $entry;
+                }
+            }
+            if ($invalidEnabledForms !== []) {
+                $io->error('The following enabled_forms entries contain invalid characters or exceed 64 characters and can never match forms: ' . implode(', ', $invalidEnabledForms));
+                $hasError = true;
+            }
         }
 
         if ($effective !== CaptchaProvider::DISABLED && $this->loginRoutes !== []) {
@@ -196,6 +211,11 @@ final class DoctorCommand extends Command
 
         if (!$input->getOption('skip-self-test')) {
             $io->section('ALTCHA Proof-of-Work & Replay Self-Test');
+            if ($settings->provider !== CaptchaProvider::ALTCHA && !$this->altchaService->hasValidSecret()) {
+                $io->note('Skipped ALTCHA self-test because kernel.secret (APP_SECRET) is empty and provider is not "altcha".');
+
+                return $hasError ? Command::FAILURE : Command::SUCCESS;
+            }
             $startedAtNs = hrtime(true);
             try {
                 $challenge = $this->altchaService->createChallenge(5000, 'doctor_self_test');

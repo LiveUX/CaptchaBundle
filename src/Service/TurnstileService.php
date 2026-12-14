@@ -45,8 +45,8 @@ final readonly class TurnstileService
                 if ($trimmedPart === '') {
                     continue;
                 }
-                if (str_starts_with($trimmedPart, '.') || trim($trimmedPart, '.') === '') {
-                    throw new \InvalidArgumentException(sprintf('Invalid Turnstile allowed hostname "%s". Use exact bare hostnames without leading dots, wildcards, scheme, port, or path.', $part));
+                if (str_starts_with($trimmedPart, '.') || str_contains($trimmedPart, '..') || trim($trimmedPart, '.') === '') {
+                    throw new \InvalidArgumentException(sprintf('Invalid Turnstile allowed hostname "%s". Use exact bare hostnames without leading or consecutive dots, wildcards, scheme, port, or path.', $part));
                 }
                 $clean = self::normalizeHostname($trimmedPart);
                 if ($clean === '' || preg_match('#[/:?\s*\#@]#', $clean) === 1) {

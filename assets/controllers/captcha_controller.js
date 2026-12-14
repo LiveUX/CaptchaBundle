@@ -436,6 +436,43 @@ export default class extends Controller {
         'message',
     ];
 
+    providerValueChanged() {
+        if (this._disconnected === false) {
+            this._mountGen = (this._mountGen || 0) + 1;
+            this._mountingTurnstile = false;
+            this._remountTurnstileQueued = false;
+            this.#abortInFlight();
+            this._solvePromise = null;
+            this._turnstileFailed = false;
+            const turnstile = getTurnstileApi();
+            if (this._widgetId !== null && turnstile && typeof turnstile.remove === 'function') {
+                try {
+                    turnstile.remove(this._widgetId);
+                } catch {
+                    // ignore cleanup errors
+                }
+                this._widgetId = null;
+            }
+            this.#setToken('');
+            this.#showMessage('');
+            this.element.classList.remove(
+                'liveux-captcha--loading',
+                'liveux-captcha--verified',
+                'liveux-captcha--error'
+            );
+            const provider = this.#resolvedProvider();
+            if (provider === 'turnstile') {
+                void this.#mountTurnstile();
+            } else if (provider === 'altcha') {
+                this.#setAltchaState('idle', this.labelIdleValue, this.statusIdleValue);
+                const mode = this.#resolvedMode();
+                if (mode === 'auto' || mode === 'invisible') {
+                    void this.solveAltcha();
+                }
+            }
+        }
+    }
+
     challengeValueChanged() {
         this._lastInlineChallenge = this.hasChallengeValue ? this.challengeValue : '';
         this._inlineChallengeUsed = false;
@@ -528,6 +565,7 @@ export default class extends Controller {
     }
 
     connect() {
+        this._mountGen = (this._mountGen || 0) + 1;
         this._disconnected = false;
         this._cachedForTurbo = false;
         this._pendingAutoSubmit = false;
@@ -726,7 +764,8 @@ export default class extends Controller {
                 const existingSalt = this.element.classList.contains('liveux-captcha--verified')
                     ? this.#extractSaltFromPayload(this.tokenInputTarget.value)
                     : null;
-                if (existingSalt && this.#isChallengeFresh(existingSalt)) {
+                const hasEndpoint = this.hasChallengeUrlValue && Boolean(this.challengeUrlValue);
+                if (existingSalt && this.#isChallengeFresh(existingSalt, hasEndpoint ? 5 : 0)) {
                     if (this._lastInlineChallenge) {
                         this._inlineChallengeUsed = true;
                     }
@@ -757,6 +796,7 @@ export default class extends Controller {
     }
 
     disconnect() {
+        this._mountGen = (this._mountGen || 0) + 1;
         this._disconnected = true;
         this._pendingAutoSubmit = false;
         this._remountTurnstileQueued = false;
@@ -1210,7 +1250,7 @@ export default class extends Controller {
         return Number(raw);
     }
 
-    #isChallengeFresh(salt) {
+    #isChallengeFresh(salt, leadSeconds = 5) {
         if (typeof salt !== 'string' || !salt.includes('?expires=')) {
             return true;
         }
@@ -1219,7 +1259,7 @@ export default class extends Controller {
             return false;
         }
 
-        return expiresAt > Math.floor(Date.now() / 1000) + 5;
+        return expiresAt > Math.floor(Date.now() / 1000) + leadSeconds;
     }
 
     #extractSaltFromPayload(payloadBase64) {
@@ -1340,11 +1380,12 @@ export default class extends Controller {
             return;
         }
 
+        const gen = this._mountGen;
         this._mountingTurnstile = true;
         this._remountTurnstileQueued = false;
         try {
             const turnstile = await loadTurnstileScript();
-            if (this._disconnected || this._cachedForTurbo || !turnstile || !this.hasTurnstileBoxTarget) {
+            if (this._disconnected || this._cachedForTurbo || this._mountGen !== gen || !turnstile || !this.hasTurnstileBoxTarget) {
                 return;
             }
 
@@ -1378,7 +1419,7 @@ export default class extends Controller {
                 size: this.#resolvedTurnstileSize(),
                 language: this.#resolveTurnstileLanguage(),
                 callback: (token) => {
-                    if (this._disconnected) {
+                    if (this._disconnected || this._mountGen !== gen) {
                         return;
                     }
                     if (token) {
@@ -1388,21 +1429,21 @@ export default class extends Controller {
                     this.#setToken(token || '');
                 },
                 'expired-callback': () => {
-                    if (this._disconnected) {
+                    if (this._disconnected || this._mountGen !== gen) {
                         return;
                     }
                     this.element.classList.remove('liveux-captcha--verified');
                     this.#setToken('');
                 },
                 'timeout-callback': () => {
-                    if (this._disconnected) {
+                    if (this._disconnected || this._mountGen !== gen) {
                         return;
                     }
                     this.element.classList.remove('liveux-captcha--verified');
                     this.#setToken('');
                 },
                 'error-callback': () => {
-                    if (this._disconnected) {
+                    if (this._disconnected || this._mountGen !== gen) {
                         return;
                     }
                     this._turnstileFailed = true;
@@ -1431,14 +1472,16 @@ export default class extends Controller {
             }
             this._widgetId = widgetId;
         } catch {
-            if (!this._disconnected && this.hasTurnstileBoxTarget) {
+            if (!this._disconnected && this._mountGen === gen && this.hasTurnstileBoxTarget) {
                 this.#renderTurnstileLoadError();
             }
         } finally {
-            this._mountingTurnstile = false;
-            if (this._remountTurnstileQueued && !this._disconnected) {
-                this._remountTurnstileQueued = false;
-                void this.#mountTurnstile();
+            if (this._mountGen === gen) {
+                this._mountingTurnstile = false;
+                if (this._remountTurnstileQueued && !this._disconnected) {
+                    this._remountTurnstileQueued = false;
+                    void this.#mountTurnstile();
+                }
             }
         }
     }

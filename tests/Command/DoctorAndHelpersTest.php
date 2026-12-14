@@ -115,6 +115,24 @@ final class DoctorAndHelpersTest extends TestCase
         $skipExitCode = $tester->execute(['--skip-self-test' => true]);
         self::assertSame(Command::FAILURE, $skipExitCode);
         self::assertStringContainsString('APP_SECRET', (string) preg_replace('/\s+/', ' ', $tester->getDisplay()));
+
+        // When provider is TURNSTILE (or DISABLED) and APP_SECRET is empty, full doctor run skips ALTCHA self-test without failing
+        $disabledNoSecretCmd = new DoctorCommand(
+            new StaticCaptchaSettingsProvider(new CaptchaSettings(provider: CaptchaProvider::DISABLED)),
+            new AltchaService('', new ArrayAdapter(), 600),
+        );
+        $disabledNoSecretTester = new CommandTester($disabledNoSecretCmd);
+        self::assertSame(Command::SUCCESS, $disabledNoSecretTester->execute([]));
+        self::assertStringContainsString('Skipped ALTCHA self-test', (string) preg_replace('/\s+/', ' ', $disabledNoSecretTester->getDisplay()));
+
+        // Invalid runtime/DB enabled_forms entry fails doctor with a clear error
+        $badFormsCmd = new DoctorCommand(
+            new StaticCaptchaSettingsProvider(new CaptchaSettings(provider: CaptchaProvider::ALTCHA, enabledForms: ['login', 'bad|code'])),
+            new AltchaService('doctor-secret-16bytes!', new ArrayAdapter(), 600),
+        );
+        $badFormsTester = new CommandTester($badFormsCmd);
+        self::assertSame(Command::FAILURE, $badFormsTester->execute(['--skip-self-test' => true]));
+        self::assertStringContainsString('bad|code', (string) preg_replace('/\s+/', ' ', $badFormsTester->getDisplay()));
     }
 
     public function testDoctorCommandFailsWhenInlineDisabledAndRouteMissing(): void

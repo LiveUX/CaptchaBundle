@@ -96,6 +96,7 @@ test('CSS exposes compact error message, Turnstile state borders, and reduced-mo
     assert.match(cssCode, /\.liveux-captcha--mode-compact\.liveux-captcha--error \.liveux-captcha__status/);
     assert.match(cssCode, /\.liveux-captcha--error \.liveux-captcha__turnstile/);
     assert.match(cssCode, /\.liveux-captcha--verified \.liveux-captcha__turnstile/);
+    assert.match(cssCode, /\.liveux-captcha--mode-invisible \.liveux-captcha__turnstile-loading\s*\{\s*display:\s*none;/);
     assert.match(cssCode, /\.liveux-captcha--mode-invisible:not\(\.liveux-captcha--error\) \.liveux-captcha__turnstile/);
     assert.match(cssCode, /@supports \(background: color-mix\(/);
     assert.match(cssCode, /@media \(prefers-reduced-motion: reduce\)/);
@@ -1305,5 +1306,77 @@ test('Stimulus controller executes solveAltcha, #setToken, reset, and disconnect
     } finally {
         adCtrl.disconnect();
         sandbox.document.activeElement = null;
+    }
+
+    // 8. Reparenting (disconnect -> connect) while loadTurnstileScript() is in flight must mount Turnstile once, and providerValueChanged() cleans up Turnstile and switches to ALTCHA
+    let delayedResolveApi = null;
+    sandbox.window.turnstile = undefined;
+    sandbox.window.__liveuxCaptchaTurnstilePromise = new Promise((resolve) => {
+        delayedResolveApi = resolve;
+    });
+    const tsRaceMounts = [];
+    const tsRaceRemoved = [];
+    const tsRaceCallbacks = [];
+    const fakeTurnstileApi = {
+        render: (_box, opts) => {
+            const id = `ts-race-${tsRaceMounts.length + 1}`;
+            tsRaceMounts.push(id);
+            tsRaceCallbacks.push(opts.callback);
+            return id;
+        },
+        remove: (id) => {
+            tsRaceRemoved.push(id);
+        },
+    };
+    const raceRoot = createElementMock();
+    const raceToken = createElementMock();
+    const raceBox = createElementMock();
+    raceBox.replaceChildren = () => {};
+    const raceCtrl = new sandbox.CaptchaController(raceRoot);
+    raceCtrl.providerValue = 'turnstile';
+    raceCtrl.modeValue = 'auto';
+    raceCtrl.hasSiteKeyValue = true;
+    raceCtrl.siteKeyValue = '1x00000000000000000000AA';
+    raceCtrl.hasTurnstileBoxTarget = true;
+    raceCtrl.turnstileBoxTarget = raceBox;
+    raceCtrl.hasTokenInputTarget = true;
+    raceCtrl.tokenInputTarget = raceToken;
+    raceCtrl.hasChallengeUrlValue = false;
+    raceCtrl.hasChallengeValue = true;
+    raceCtrl.challengeValue = JSON.stringify({
+        algorithm: 'SHA-256',
+        challenge: crypto.createHash('sha256').update(reparentSalt + 11).digest('hex'),
+        maxnumber: 50,
+        salt: reparentSalt,
+        signature: signatureHex,
+    });
+
+    // Initial connect starts async #mountTurnstile #1; reparenting disconnects and reconnects before script resolves
+    raceCtrl.connect();
+    raceCtrl.disconnect();
+    raceCtrl.connect();
+    sandbox.window.turnstile = fakeTurnstileApi;
+    delayedResolveApi(fakeTurnstileApi);
+    await new Promise((r) => setTimeout(r, 0));
+    try {
+        assert.deepEqual(tsRaceMounts, ['ts-race-1'], 'Stale pre-reparent #mountTurnstile must be discarded so Turnstile mounts only once');
+        tsRaceCallbacks[0]('ts-live-token');
+        assert.equal(raceToken.value, 'ts-live-token');
+
+        // Switching provider dynamically from turnstile to altcha (mode=auto) removes Turnstile widget and auto-solves ALTCHA
+        raceCtrl.providerValue = 'altcha';
+        raceCtrl.providerValueChanged();
+        assert.deepEqual(tsRaceRemoved, ['ts-race-1']);
+        assert.equal(raceCtrl._widgetId, null);
+        await raceCtrl._solvePromise;
+        assert.notEqual(raceToken.value, 'ts-live-token');
+        assert.ok(raceToken.value.length > 20, 'providerValueChanged to altcha in mode=auto must solve ALTCHA');
+
+        // Stale Turnstile callback from before providerValueChanged must be ignored due to _mountGen increment
+        tsRaceCallbacks[0]('stale-turnstile-token');
+        assert.notEqual(raceToken.value, 'stale-turnstile-token');
+    } finally {
+        raceCtrl.disconnect();
+        sandbox.window.__liveuxCaptchaTurnstilePromise = null;
     }
 });

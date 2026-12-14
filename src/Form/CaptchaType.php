@@ -134,10 +134,13 @@ final class CaptchaType extends AbstractType
     {
         $formCode = is_string($options['form_code'] ?? null) ? trim($options['form_code']) : 'default';
         $view->vars['captcha_form_code'] = $formCode;
+        $isDisabled = $form->isDisabled();
         $isEnabled = false;
-        try {
-            $isEnabled = $this->captchaVerifier->getSettings()->isFormEnabled($formCode);
-        } catch (\Throwable) {
+        if (!$isDisabled) {
+            try {
+                $isEnabled = $this->captchaVerifier->getSettings()->isFormEnabled($formCode);
+            } catch (\Throwable) {
+            }
         }
         $view->vars['captcha_enabled'] = $isEnabled;
         $view->vars['captcha_mode'] = $options['mode'];
@@ -149,9 +152,14 @@ final class CaptchaType extends AbstractType
         $view->vars['captcha_widget_class'] = $options['widget_class'];
 
         $key = self::checkedKey($form, $view->vars['captcha_form_code']);
-        $currentChecked = $this->requestStack->getCurrentRequest()?->attributes->get(self::CHECKED_ATTRIBUTE);
+        $currentRequest = $this->requestStack->getCurrentRequest();
+        $currentChecked = $currentRequest?->attributes->get(self::CHECKED_ATTRIBUTE);
         $mainChecked = $this->requestStack->getMainRequest()?->attributes->get(self::CHECKED_ATTRIBUTE);
-        $view->vars['captcha_token_used'] = (is_array($currentChecked) && isset($currentChecked[$key]))
+        $submittedDirectly = $form->isSubmitted()
+            && !$isDisabled
+            && $currentRequest?->attributes->get('_component_default_action') !== true;
+        $view->vars['captcha_token_used'] = $submittedDirectly
+            || (is_array($currentChecked) && isset($currentChecked[$key]))
             || (is_array($mainChecked) && isset($mainChecked[$key]));
         if ($view->vars['captcha_token_used']) {
             // Clear consumed single-use tokens so LiveComponent extractFormValues() does not keep them in props.

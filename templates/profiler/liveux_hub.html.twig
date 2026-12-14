@@ -39,9 +39,13 @@
             <div class="sf-toolbar-info-group">
                 <div class="sf-toolbar-info-piece">
                     <b>
-                        <a href="{{ url('_profiler', { token: token, panel: 'liveux', liveux_tab: item.panel.id }) }}">
+                        {% if profiler_url is defined and profiler_url %}
+                            <a href="{{ url('_profiler', { token: token, panel: 'liveux', liveux_tab: item.panel.id }) }}">
+                                {{ item.summary.label }}{% if item.summary.version %} <small>v{{ item.summary.version }}</small>{% endif %}
+                            </a>
+                        {% else %}
                             {{ item.summary.label }}{% if item.summary.version %} <small>v{{ item.summary.version }}</small>{% endif %}
-                        </a>
+                        {% endif %}
                     </b>
                     <span>
                         {% if item.summary.badge is not null %}
@@ -61,7 +65,7 @@
         {% endfor %}
     {% endset %}
 
-    {{ include('@WebProfiler/Profiler/toolbar_item.html.twig', { link: true, status: status_color }) }}
+    {{ include('@WebProfiler/Profiler/toolbar_item.html.twig', { link: profiler_url|default(false), status: status_color }) }}
 {% endblock %}
 
 {% block menu %}

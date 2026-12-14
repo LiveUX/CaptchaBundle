@@ -29,9 +29,11 @@ final class Configuration implements ConfigurationInterface
     {
         $children = $rootNode->children();
 
-        $children->enumNode('provider')
-            ->values(CaptchaProvider::values())
-            ->defaultValue(CaptchaProvider::DISABLED->value);
+        $children->scalarNode('provider')
+            ->defaultValue(CaptchaProvider::DISABLED->value)
+            ->validate()
+                ->always(self::enumOrEnvValidator(CaptchaProvider::values(), 'provider'))
+            ->end();
 
         $children->scalarNode('settings_provider')
             ->attribute('resolves_at_compile_time', true)
@@ -248,8 +250,8 @@ final class Configuration implements ConfigurationInterface
                             throw new \InvalidArgumentException('turnstile.allowed_hostnames entries must be exact bare hostnames without leading dots, wildcards, scheme, port, or path (e.g. "example.com").');
                         }
                         foreach ($parts as $part) {
-                            if (str_starts_with($part, '.') || trim($part, '.') === '' || preg_match('#[/:?\s*\#@]#', $part) === 1) {
-                                throw new \InvalidArgumentException('turnstile.allowed_hostnames entries must be exact bare hostnames without leading dots, wildcards, scheme, port, or path (e.g. "example.com").');
+                            if (str_starts_with($part, '.') || str_contains($part, '..') || trim($part, '.') === '' || preg_match('#[/:?\s*\#@]#', $part) === 1) {
+                                throw new \InvalidArgumentException('turnstile.allowed_hostnames entries must be exact bare hostnames without leading or consecutive dots, wildcards, scheme, port, or path (e.g. "example.com").');
                             }
                         }
 
@@ -278,22 +280,49 @@ final class Configuration implements ConfigurationInterface
         $widgetChildren = $children->arrayNode('widget')
             ->addDefaultsIfNotSet()
             ->children();
-        $widgetChildren->enumNode('mode')
-            ->values(['checkbox', 'compact', 'auto', 'invisible'])
-            ->defaultValue('checkbox');
-        $widgetChildren->enumNode('skin')
-            ->values(['default', 'shadcn', 'bootstrap', 'minimal', 'unstyled'])
-            ->defaultValue('default');
-        $widgetChildren->enumNode('theme')
-            ->values(['auto', 'light', 'dark'])
-            ->defaultValue('auto');
-        $widgetChildren->enumNode('turnstile_size')
-            ->values(['normal', 'compact', 'flexible'])
-            ->defaultValue('normal');
+        $widgetChildren->scalarNode('mode')
+            ->defaultValue('checkbox')
+            ->validate()
+                ->always(self::enumOrEnvValidator(['checkbox', 'compact', 'auto', 'invisible'], 'widget.mode'))
+            ->end();
+        $widgetChildren->scalarNode('skin')
+            ->defaultValue('default')
+            ->validate()
+                ->always(self::enumOrEnvValidator(['default', 'shadcn', 'bootstrap', 'minimal', 'unstyled'], 'widget.skin'))
+            ->end();
+        $widgetChildren->scalarNode('theme')
+            ->defaultValue('auto')
+            ->validate()
+                ->always(self::enumOrEnvValidator(['auto', 'light', 'dark'], 'widget.theme'))
+            ->end();
+        $widgetChildren->scalarNode('turnstile_size')
+            ->defaultValue('normal')
+            ->validate()
+                ->always(self::enumOrEnvValidator(['normal', 'compact', 'flexible'], 'widget.turnstile_size'))
+            ->end();
 
         $rootNode->validate()
-            ->ifTrue(static fn (array $v): bool => !array_key_exists('token_field', $v) || !array_key_exists('honeypot_field', $v) || !is_array($v['altcha'] ?? null) || !array_key_exists('hmac_namespace', $v['altcha']))
-            ->thenInvalid('token_field, honeypot_field, and altcha.hmac_namespace cannot be empty.')
+            ->ifTrue(static function (array $v): bool {
+                if (
+                    !array_key_exists('provider', $v)
+                    || !array_key_exists('token_field', $v)
+                    || !array_key_exists('honeypot_field', $v)
+                    || !is_array($v['altcha'] ?? null)
+                    || !array_key_exists('hmac_namespace', $v['altcha'])
+                    || !is_array($v['widget'] ?? null)
+                ) {
+                    return true;
+                }
+
+                foreach (['mode', 'skin', 'theme', 'turnstile_size'] as $widgetKey) {
+                    if (!array_key_exists($widgetKey, $v['widget'])) {
+                        return true;
+                    }
+                }
+
+                return false;
+            })
+            ->thenInvalid('provider, token_field, honeypot_field, altcha.hmac_namespace, and widget options cannot be empty.')
             ->end();
 
         $rootNode->validate()
@@ -305,5 +334,25 @@ final class Configuration implements ConfigurationInterface
     public static function isEnvPlaceholder(mixed $value): bool
     {
         return is_string($value) && preg_match('/^env_[a-f0-9]{16}_\w+_[a-f0-9]{32}\z/i', $value) === 1;
+    }
+
+    /**
+     * @param list<string> $allowed
+     */
+    private static function enumOrEnvValidator(array $allowed, string $optionPath): \Closure
+    {
+        return static function (mixed $v) use ($allowed, $optionPath): string {
+            if (is_string($v) && self::isEnvPlaceholder($v)) {
+                return $v;
+            }
+            if ($v === null || $v === '') {
+                throw new UnsetKeyException(sprintf('Unset empty %s.', $optionPath));
+            }
+            if (!is_string($v) || !in_array($v, $allowed, true)) {
+                throw new \InvalidArgumentException(sprintf('The value %s is not allowed for "%s". Permissible values: %s.', is_scalar($v) ? json_encode($v, \JSON_UNESCAPED_SLASHES) : get_debug_type($v), $optionPath, implode(', ', array_map(static fn (string $a): string => '"' . $a . '"', $allowed))));
+            }
+
+            return $v;
+        };
     }
 }

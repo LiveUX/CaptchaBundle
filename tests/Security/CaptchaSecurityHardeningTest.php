@@ -1849,6 +1849,13 @@ final class CaptchaSecurityHardeningTest extends TestCase
             ['login_routes' => ['app_login' => '']],
             ['enabled_forms' => ['']],
             ['turnstile' => ['allowed_hostnames' => ['']]],
+            ['turnstile' => ['allowed_hostnames' => ['example..com']]],
+            ['provider' => ''],
+            ['provider' => 'recaptcha'],
+            ['widget' => ['mode' => '']],
+            ['widget' => ['skin' => '']],
+            ['widget' => ['theme' => '']],
+            ['widget' => ['turnstile_size' => '']],
         ] as $emptyYamlCfg) {
             try {
                 $processor->processConfiguration($configuration, [$emptyYamlCfg]);
@@ -1941,6 +1948,57 @@ final class CaptchaSecurityHardeningTest extends TestCase
         $inlineOffWidget->form = 'login';
         self::assertNull($inlineOffWidget->getChallengeUrl());
         self::assertCount(1, $widgetErrors, 'Missing mandatory route when inline_challenge=false must log a diagnostic error.');
+
+        // 23. CaptchaSettings trims file-secret newlines on Turnstile keys, verifyRequest blocks non-string primary token fallback, TurnstileService rejects consecutive dots, and router/profiler guards never crash
+        $trimmedKeysSettings = new CaptchaSettings(
+            provider: CaptchaProvider::TURNSTILE,
+            turnstileSiteKey: "  0x4AAAAAA_SITE_KEY\n",
+            turnstileSecretKey: "\t0x4AAAAAA_SECRET_KEY\r\n",
+        );
+        self::assertSame('0x4AAAAAA_SITE_KEY', $trimmedKeysSettings->turnstileSiteKey);
+        self::assertSame('0x4AAAAAA_SECRET_KEY', $trimmedKeysSettings->turnstileSecretKey);
+        $blankKeysSettings = new CaptchaSettings(
+            provider: CaptchaProvider::TURNSTILE,
+            turnstileSiteKey: "  \n ",
+            turnstileSecretKey: '   ',
+        );
+        self::assertNull($blankKeysSettings->turnstileSiteKey);
+        self::assertNull($blankKeysSettings->turnstileSecretKey);
+
+        try {
+            new TurnstileService(allowedHostnames: ['example..com']);
+            self::fail('Consecutive dots in Turnstile allowedHostnames must throw InvalidArgumentException.');
+        } catch (\InvalidArgumentException) {
+            $this->addToAssertionCount(1);
+        }
+
+        $arrayPrimaryFallbackReq = Request::create('/login', 'POST', [
+            '_captcha_token' => ['injected_array'],
+            'cf-turnstile-response' => $formatOnlyValidToken,
+        ]);
+        self::assertNotNull(
+            $jsonVerifier->verifyRequest($arrayPrimaryFallbackReq, 'login'),
+            'Non-string array injection on primary token_field must not fall back to cf-turnstile-response.',
+        );
+
+        $throwingRouter = $this->createStub(UrlGeneratorInterface::class);
+        $throwingRouter->method('generate')->willThrowException(new \RuntimeException('Broken custom router context'));
+        $routerSafeWidget = new CaptchaWidget(
+            new StaticCaptchaSettingsProvider(new CaptchaSettings(provider: CaptchaProvider::ALTCHA, enabledForms: ['login'])),
+            $inheritedAltcha,
+            urlGenerator: $throwingRouter,
+            defaultInlineChallenge: false,
+            logger: $widgetLogger,
+        );
+        $routerSafeWidget->form = 'login';
+        self::assertNull($routerSafeWidget->getChallengeUrl());
+        self::assertCount(2, $widgetErrors);
+
+        $hubTwig = (string) file_get_contents(\dirname(__DIR__, 2) . '/templates/profiler/liveux_hub.html.twig');
+        $captchaProfilerTwig = (string) file_get_contents(\dirname(__DIR__, 2) . '/templates/profiler/captcha.html.twig');
+        self::assertStringContainsString('if profiler_url is defined and profiler_url', $hubTwig);
+        self::assertStringContainsString('link: profiler_url|default(false)', $hubTwig);
+        self::assertStringContainsString('collector is defined and collector', $captchaProfilerTwig);
     }
 
     /**

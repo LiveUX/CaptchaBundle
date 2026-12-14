@@ -9,7 +9,6 @@ use LiveUX\CaptchaBundle\Enum\CaptchaProvider;
 use LiveUX\CaptchaBundle\Model\CaptchaSettings;
 use LiveUX\CaptchaBundle\Service\AltchaService;
 use Psr\Log\LoggerInterface;
-use Symfony\Component\Routing\Exception\ExceptionInterface;
 use Symfony\Component\Routing\Generator\UrlGeneratorInterface;
 use Symfony\UX\TwigComponent\Attribute\AsTwigComponent;
 
@@ -104,10 +103,14 @@ final class CaptchaWidget
         } else {
             $this->honeypotField = $cleanHoneypot;
         }
-        $this->defaultMode = $defaultMode ?? 'checkbox';
-        $this->defaultSkin = $defaultSkin ?? 'default';
-        $this->defaultTheme = $defaultTheme ?? 'auto';
-        $this->defaultTurnstileSize = $defaultTurnstileSize ?? 'normal';
+        $cleanMode = strtolower(trim((string) $defaultMode));
+        $this->defaultMode = in_array($cleanMode, ['checkbox', 'compact', 'auto', 'invisible'], true) ? $cleanMode : 'checkbox';
+        $cleanSkin = strtolower(trim((string) $defaultSkin));
+        $this->defaultSkin = in_array($cleanSkin, ['default', 'shadcn', 'bootstrap', 'minimal', 'unstyled'], true) ? $cleanSkin : 'default';
+        $cleanTheme = strtolower(trim((string) $defaultTheme));
+        $this->defaultTheme = in_array($cleanTheme, ['auto', 'light', 'dark'], true) ? $cleanTheme : 'auto';
+        $cleanSize = strtolower(trim((string) $defaultTurnstileSize));
+        $this->defaultTurnstileSize = in_array($cleanSize, ['normal', 'compact', 'flexible'], true) ? $cleanSize : 'normal';
         $this->defaultInlineChallenge = $defaultInlineChallenge ?? true;
     }
 
@@ -300,9 +303,9 @@ final class CaptchaWidget
             $params = $cleanForm !== '' ? ['form' => $cleanForm] : [];
 
             return $this->urlGenerator->generate('liveux_captcha_altcha_challenge', $params);
-        } catch (ExceptionInterface $e) {
+        } catch (\Throwable $e) {
             if ($requiresEndpoint) {
-                $this->logger?->error('ALTCHA inline_challenge is disabled, but the "liveux_captcha_altcha_challenge" route is not mounted. Mount @CaptchaBundle/config/routes.php.', [
+                $this->logger?->error('ALTCHA inline_challenge is disabled, but the "liveux_captcha_altcha_challenge" route could not be generated. Mount @CaptchaBundle/config/routes.php.', [
                     'form' => $cleanForm,
                     'error' => $e->getMessage(),
                 ]);

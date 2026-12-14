@@ -26,19 +26,27 @@ final readonly class CaptchaSettings
 
     public bool $honeypotEnabled;
 
+    public ?string $turnstileSiteKey;
+
+    public ?string $turnstileSecretKey;
+
     /**
      * @param array<array-key, mixed> $enabledForms
      */
     public function __construct(
         CaptchaProvider|string|null $provider = CaptchaProvider::DISABLED,
-        public ?string $turnstileSiteKey = null,
+        ?string $turnstileSiteKey = null,
         #[\SensitiveParameter]
-        public ?string $turnstileSecretKey = null,
+        ?string $turnstileSecretKey = null,
         ?int $altchaDifficulty = 20000,
         array $enabledForms = [],
         ?bool $honeypotEnabled = true,
     ) {
         $this->honeypotEnabled = $honeypotEnabled ?? true;
+        $cleanSiteKey = $turnstileSiteKey !== null ? trim($turnstileSiteKey) : '';
+        $this->turnstileSiteKey = $cleanSiteKey !== '' ? $cleanSiteKey : null;
+        $cleanSecretKey = $turnstileSecretKey !== null ? trim($turnstileSecretKey) : '';
+        $this->turnstileSecretKey = $cleanSecretKey !== '' ? $cleanSecretKey : null;
         if ($provider instanceof CaptchaProvider) {
             $this->provider = $provider;
         } else {

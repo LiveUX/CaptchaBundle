@@ -234,6 +234,28 @@ final class CaptchaTypeTest extends TestCase
         $checkoutView = $checkoutForm->createView();
         self::assertTrue($checkoutView['billing']['captcha']->vars['captcha_token_used']);
         self::assertFalse($checkoutView['shipping']['captcha']->vars['captcha_token_used']);
+        $requestStack->pop();
+
+        // Submitting CaptchaType without an active Request in RequestStack still marks captcha_token_used and clears consumed value
+        $noReqPayload = $this->solveChallenge($altcha->createChallenge(5000, 'contact'));
+        self::assertNotNull($noReqPayload);
+        $noReqForm = $factory->createNamedBuilder('contact', FormType::class)
+            ->add('captcha', CaptchaType::class, ['form_code' => 'contact'])
+            ->getForm();
+        $noReqForm->submit(['captcha' => $noReqPayload]);
+        self::assertTrue($noReqForm->isValid());
+        $noReqView = $noReqForm->createView()['captcha'];
+        self::assertTrue($noReqView->vars['captcha_token_used']);
+        self::assertSame('', $noReqView->vars['value']);
+
+        // Disabled CaptchaType (field or parent form) marks captcha_enabled=false on GET so no active widget blocks submission
+        $disabledFieldView = $factory->createNamedBuilder('contact', FormType::class)
+            ->add('captcha', CaptchaType::class, ['form_code' => 'contact', 'disabled' => true])
+            ->getForm()
+            ->createView()['captcha'];
+        self::assertFalse($disabledFieldView->vars['captcha_enabled']);
+        self::assertStringContainsString('if not disabled', $formTheme);
+        self::assertStringContainsString('merged_widget_class', $formTheme);
     }
 
     public function testPatchAndClearMissingFalseCannotBypassCaptchaTypeByOmittingField(): void

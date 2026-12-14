@@ -6,30 +6,34 @@
     {%- endif -%}
 {%- endblock %}
 
-{% block liveux_captcha_widget %}
-    {% set root_form = form %}
-    {% set is_live_form = form.vars.attr['data-model'] is defined and form.vars.attr['data-model'] is not same as(false) and form.vars.attr['data-model'] != '' %}
-    {% for _ in 0..16 %}
-        {% if root_form.parent is not null %}
-            {% set root_form = root_form.parent %}
-            {% if not is_live_form and root_form.vars.attr['data-model'] is defined and root_form.vars.attr['data-model'] is not same as(false) and root_form.vars.attr['data-model'] != '' %}
-                {% set is_live_form = true %}
-            {% endif %}
-        {% endif %}
-    {% endfor %}
-    <twig:LiveUX:CaptchaWidget
-        :form="captcha_form_code"
-        :tokenName="full_name"
-        :liveModel="is_live_form and full_name != '' ? full_name : null"
-        :renderHoneypot="not is_live_form"
-        :resetToken="captcha_token_used"
-        :serverError="is_live_form and captcha_token_used and errors|length > 0 ? (errors|first).message : null"
-        :mode="captcha_mode"
-        :skin="captcha_skin"
-        :theme="captcha_theme"
-        :turnstileSize="captcha_turnstile_size"
-        :inlineChallenge="captcha_inline_challenge"
-        :locale="captcha_locale"
-        :class="captcha_widget_class"
-    />
-{% endblock %}
+{% block liveux_captcha_widget -%}
+    {%- if not disabled -%}
+        {%- set root_form = form -%}
+        {%- set is_live_form = form.vars.attr['data-model'] is defined and form.vars.attr['data-model'] is not same as(false) and form.vars.attr['data-model'] != '' -%}
+        {%- for _ in 0..16 -%}
+            {%- if root_form.parent is not null -%}
+                {%- set root_form = root_form.parent -%}
+                {%- if not is_live_form and root_form.vars.attr['data-model'] is defined and root_form.vars.attr['data-model'] is not same as(false) and root_form.vars.attr['data-model'] != '' -%}
+                    {%- set is_live_form = true -%}
+                {%- endif -%}
+            {%- endif -%}
+        {%- endfor -%}
+        {%- set attr_class = (attr.class is defined and attr.class is not same as(false) and attr.class is not same as(true)) ? attr.class : '' -%}
+        {%- set merged_widget_class = ((captcha_widget_class|default('')) ~ ' ' ~ attr_class)|trim -%}
+        <twig:LiveUX:CaptchaWidget
+            :form="captcha_form_code"
+            :tokenName="full_name"
+            :liveModel="is_live_form and full_name != '' ? full_name : null"
+            :renderHoneypot="not is_live_form"
+            :resetToken="captcha_token_used"
+            :serverError="is_live_form and captcha_token_used and errors|length > 0 ? (errors|first).message : null"
+            :mode="captcha_mode"
+            :skin="captcha_skin"
+            :theme="captcha_theme"
+            :turnstileSize="captcha_turnstile_size"
+            :inlineChallenge="captcha_inline_challenge"
+            :locale="captcha_locale"
+            :class="merged_widget_class"
+        />
+    {%- endif -%}
+{%- endblock %}

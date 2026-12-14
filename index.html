@@ -1467,7 +1467,10 @@
         return root;
       }
 
+      let mountSeq = 0;
+
       async function mountWidget() {
+        const seq = ++mountSeq;
         const mount = $('widgetMount');
         $('captchaTokenInput').value = '';
         $('liveux_hp_login').value = '';
@@ -1511,7 +1514,7 @@
 
           try {
             const ts = await loadTurnstile();
-            if (state.provider !== 'turnstile') return;
+            if (seq !== mountSeq || state.provider !== 'turnstile' || !box.isConnected) return;
             box.replaceChildren();
             const tsOptions = {
               sitekey: state.tsKey,
@@ -1577,7 +1580,10 @@
         } else if (state.codeTab === 'form') {
           code = `$builder->add('captcha', CaptchaType::class, [\n    'form_code' => 'login',\n    'mode' => '${state.mode}',\n    'skin' => '${state.skin}',\n    'theme' => '${state.theme}',${state.provider === 'turnstile' ? `\n    'turnstile_size' => '${state.tsSize}',` : ''}\n]);`;
         } else {
-          code = `liveux_captcha:\n    provider: ${state.provider}\n    honeypot_enabled: ${state.honeypotEnabled ? 'true' : 'false'}\n    enabled_forms: [login, register, contact]\n    login_routes:\n        app_login: login\n    altcha:\n        difficulty: ${state.difficulty}\n        inline_challenge: true\n    turnstile:\n        site_key: '%env(TURNSTILE_SITE_KEY)%'\n        secret_key: '%env(TURNSTILE_SECRET_KEY)%'\n        allowed_hostnames: ['example.com']\n        enforce_action: ${state.scopeEnabled ? 'true' : 'false'}\n    widget:\n        mode: ${state.mode}\n        skin: ${state.skin}\n        theme: ${state.theme}\n        turnstile_size: ${state.tsSize}`;
+          const isDummyTsKey = state.provider === 'turnstile' && /^[123]x0{20,}/.test(state.tsKey);
+          const hostnamesYaml = isDummyTsKey ? '[] # Set e.g. [\'example.com\'] with real keys' : '[\'example.com\']';
+          const enforceActionYaml = !isDummyTsKey && state.scopeEnabled ? 'true' : 'false';
+          code = `liveux_captcha:\n    provider: ${state.provider}\n    honeypot_enabled: ${state.honeypotEnabled ? 'true' : 'false'}\n    enabled_forms: [login, register, contact]\n    login_routes:\n        app_login: login\n    altcha:\n        difficulty: ${state.difficulty}\n        inline_challenge: true\n    turnstile:\n        site_key: '%env(TURNSTILE_SITE_KEY)%'\n        secret_key: '%env(TURNSTILE_SECRET_KEY)%'\n        allowed_hostnames: ${hostnamesYaml}\n        enforce_action: ${enforceActionYaml}\n    widget:\n        mode: ${state.mode}\n        skin: ${state.skin}\n        theme: ${state.theme}\n        turnstile_size: ${state.tsSize}`;
         }
         $('codeOutput').textContent = code;
       }

@@ -300,6 +300,10 @@
     display: flex;
 }
 
+.liveux-captcha--mode-invisible .liveux-captcha__turnstile-loading {
+    display: none;
+}
+
 .liveux-captcha--mode-invisible:not(.liveux-captcha--error) .liveux-captcha__turnstile {
     min-height: 0;
     padding: 0;

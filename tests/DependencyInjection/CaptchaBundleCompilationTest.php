@@ -397,6 +397,7 @@ final class CaptchaBundleCompilationTest extends TestCase
         self::assertNotNull($nullEnvExt);
         $nullEnvContainer->registerExtension($nullEnvExt);
         $nullEnvContainer->loadFromExtension('liveux_captcha', [
+            'provider' => '%env(default::LIVEUX_UNSET_PROVIDER)%',
             'token_field' => '%env(default::LIVEUX_UNSET_TOK_FIELD)%',
             'honeypot_field' => '%env(default::LIVEUX_UNSET_HP_FIELD)%',
             'enabled_forms' => ['%env(default::LIVEUX_UNSET_ENABLED_FORMS)%'],
@@ -408,6 +409,12 @@ final class CaptchaBundleCompilationTest extends TestCase
             ],
             'turnstile' => [
                 'allowed_hostnames' => ['%env(default::LIVEUX_UNSET_HOSTS)%'],
+            ],
+            'widget' => [
+                'mode' => '%env(default::LIVEUX_UNSET_W_MODE)%',
+                'skin' => '%env(default::LIVEUX_UNSET_W_SKIN)%',
+                'theme' => '%env(default::LIVEUX_UNSET_W_THEME)%',
+                'turnstile_size' => '%env(default::LIVEUX_UNSET_W_SIZE)%',
             ],
         ]);
         $nullEnvContainer->addCompilerPass(new class implements CompilerPassInterface {
@@ -426,9 +433,52 @@ final class CaptchaBundleCompilationTest extends TestCase
         $nullEnvTurnstile = $nullEnvContainer->get(TurnstileService::class);
         self::assertInstanceOf(TurnstileService::class, $nullEnvTurnstile);
         self::assertSame([], $nullEnvTurnstile->getAllowedHostnames());
-        self::assertInstanceOf(CaptchaWidget::class, $nullEnvContainer->get(CaptchaWidget::class));
+        $nullEnvWidget = $nullEnvContainer->get(CaptchaWidget::class);
+        self::assertInstanceOf(CaptchaWidget::class, $nullEnvWidget);
+        self::assertSame('checkbox', $nullEnvWidget->getResolvedMode());
+        self::assertSame('default', $nullEnvWidget->getResolvedSkin());
+        self::assertSame('auto', $nullEnvWidget->getResolvedTheme());
+        self::assertSame('normal', $nullEnvWidget->getResolvedTurnstileSize());
         self::assertInstanceOf(LoginCaptchaSubscriber::class, $nullEnvContainer->get(LoginCaptchaSubscriber::class));
         self::assertInstanceOf(DoctorCommand::class, $nullEnvContainer->get(DoctorCommand::class));
+
+        // Plain %env(CAPTCHA_PROVIDER)% without compile-time env() default parameter in services.yaml must also pass ValidateEnvPlaceholdersPass
+        $_ENV['LIVEUX_PLAIN_ENV_PROVIDER'] = 'altcha';
+        $_ENV['LIVEUX_PLAIN_ENV_MODE'] = ' COMPACT ';
+        try {
+            $plainEnvContainer = $this->createBaseContainer();
+            $plainEnvContainer->register('cache.app', ArrayAdapter::class);
+            $plainEnvContainer->register('request_stack', RequestStack::class);
+            $plainEnvContainer->setAlias(RequestStack::class, 'request_stack');
+            $plainExt = (new CaptchaBundle())->getContainerExtension();
+            self::assertNotNull($plainExt);
+            $plainEnvContainer->registerExtension($plainExt);
+            $plainEnvContainer->loadFromExtension('liveux_captcha', [
+                'provider' => '%env(LIVEUX_PLAIN_ENV_PROVIDER)%',
+                'widget' => [
+                    'mode' => '%env(LIVEUX_PLAIN_ENV_MODE)%',
+                ],
+            ]);
+            $plainEnvContainer->addCompilerPass(new class implements CompilerPassInterface {
+                public function process(ContainerBuilder $container): void
+                {
+                    foreach ([CaptchaVerifier::class, CaptchaWidget::class] as $id) {
+                        if ($container->hasDefinition($id)) {
+                            $container->getDefinition($id)->setPublic(true);
+                        }
+                    }
+                }
+            });
+            $plainEnvContainer->compile(true);
+            $plainVerifier = $plainEnvContainer->get(CaptchaVerifier::class);
+            self::assertInstanceOf(CaptchaVerifier::class, $plainVerifier);
+            self::assertSame(CaptchaProvider::ALTCHA, $plainVerifier->getSettings()->provider);
+            $plainWidget = $plainEnvContainer->get(CaptchaWidget::class);
+            self::assertInstanceOf(CaptchaWidget::class, $plainWidget);
+            self::assertSame('compact', $plainWidget->getResolvedMode());
+        } finally {
+            unset($_ENV['LIVEUX_PLAIN_ENV_PROVIDER'], $_ENV['LIVEUX_PLAIN_ENV_MODE']);
+        }
 
         $this->expectException(\InvalidArgumentException::class);
         new CaptchaSettings(provider: 'recaptcha');

@@ -95,10 +95,15 @@ final readonly class CaptchaVerifier
         }
         $primaryKey = $customTokenField !== '' ? $customTokenField : $this->tokenField;
 
-        $primaryToken = $this->extractString($payload[$primaryKey] ?? null);
-        $token = $primaryToken !== ''
-            ? $primaryToken
-            : $this->extractString($payload['cf-turnstile-response'] ?? null);
+        $rawPrimary = $payload[$primaryKey] ?? null;
+        if ($rawPrimary !== null && !is_string($rawPrimary)) {
+            $token = '';
+        } else {
+            $primaryToken = $this->extractString($rawPrimary);
+            $token = $primaryToken !== ''
+                ? $primaryToken
+                : $this->extractString($payload['cf-turnstile-response'] ?? null);
+        }
 
         $honeypot = $this->extractHoneypotFromPayload($payload, $honeypotField, $primaryKey);
 
