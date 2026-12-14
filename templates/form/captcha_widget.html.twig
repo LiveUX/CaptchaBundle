@@ -1,3 +1,11 @@
+{% block liveux_captcha_row -%}
+    {%- if not captcha_enabled and errors|length == 0 and not help and label is same as(false) -%}
+        {{- form_widget(form) -}}
+    {%- else -%}
+        {{- form_row(form) -}}
+    {%- endif -%}
+{%- endblock %}
+
 {% block liveux_captcha_widget %}
     {% set root_form = form %}
     {% set is_live_form = form.vars.attr['data-model'] is defined and form.vars.attr['data-model'] is not same as(false) and form.vars.attr['data-model'] != '' %}

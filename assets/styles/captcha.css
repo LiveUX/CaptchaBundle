@@ -162,7 +162,7 @@
     line-height: 1.3;
 }
 
-.liveux-captcha__altcha:hover:not(:disabled) {
+.liveux-captcha:where(:not(.liveux-captcha--verified, .liveux-captcha--error)) .liveux-captcha__altcha:hover:not(:disabled) {
     background: var(--liveux-captcha-bg-hover);
 }
 
@@ -310,6 +310,10 @@
 /* States */
 .liveux-captcha--loading .liveux-captcha__altcha {
     cursor: wait;
+}
+
+.liveux-captcha--verified .liveux-captcha__altcha {
+    cursor: default;
 }
 
 .liveux-captcha--verified .liveux-captcha__altcha,

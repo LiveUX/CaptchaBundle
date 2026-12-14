@@ -31,19 +31,19 @@ final class CaptchaType extends AbstractType
     private const string CHECKED_ATTRIBUTE = '_liveux_captcha_checked';
     private const string FALLBACK_CONSUMED_ATTRIBUTE = '_liveux_captcha_fallback_consumed';
 
-    private readonly string $tokenField;
-    private readonly string $honeypotField;
+    private readonly ?string $tokenField;
+    private readonly ?string $honeypotField;
 
     public function __construct(
         private readonly CaptchaVerifier $captchaVerifier,
         private readonly RequestStack $requestStack,
-        ?string $tokenField = '_captcha_token',
-        ?string $honeypotField = '_hp_website',
+        ?string $tokenField = null,
+        ?string $honeypotField = null,
     ) {
         $cleanToken = trim((string) $tokenField);
         $cleanHoneypot = trim((string) $honeypotField);
-        $this->tokenField = $cleanToken !== '' ? $cleanToken : '_captcha_token';
-        $this->honeypotField = $cleanHoneypot !== '' ? $cleanHoneypot : '_hp_website';
+        $this->tokenField = $cleanToken !== '' ? $cleanToken : null;
+        $this->honeypotField = $cleanHoneypot !== '' ? $cleanHoneypot : null;
     }
 
     public function buildForm(FormBuilderInterface $builder, array $options): void
@@ -132,7 +132,14 @@ final class CaptchaType extends AbstractType
 
     public function buildView(FormView $view, FormInterface $form, array $options): void
     {
-        $view->vars['captcha_form_code'] = is_string($options['form_code'] ?? null) ? trim($options['form_code']) : 'default';
+        $formCode = is_string($options['form_code'] ?? null) ? trim($options['form_code']) : 'default';
+        $view->vars['captcha_form_code'] = $formCode;
+        $isEnabled = false;
+        try {
+            $isEnabled = $this->captchaVerifier->getSettings()->isFormEnabled($formCode);
+        } catch (\Throwable) {
+        }
+        $view->vars['captcha_enabled'] = $isEnabled;
         $view->vars['captcha_mode'] = $options['mode'];
         $view->vars['captcha_skin'] = $options['skin'];
         $view->vars['captcha_theme'] = $options['theme'];
@@ -193,10 +200,17 @@ final class CaptchaType extends AbstractType
             static fn (string $v): bool => preg_match('/^[a-zA-Z0-9_.:-]{1,64}\z/', trim($v)) === 1,
         );
         $resolver->setNormalizer('form_code', static fn (Options $options, string $v): string => trim($v));
-        $resolver->setAllowedValues('mode', [null, 'checkbox', 'compact', 'auto', 'invisible']);
-        $resolver->setAllowedValues('skin', [null, 'default', 'shadcn', 'bootstrap', 'minimal', 'unstyled']);
-        $resolver->setAllowedValues('theme', [null, 'auto', 'light', 'dark']);
-        $resolver->setAllowedValues('turnstile_size', [null, 'normal', 'compact', 'flexible']);
+        $allowEnum = static fn (array $allowed): \Closure => static fn (?string $v): bool => $v === null || in_array(strtolower(trim($v)), $allowed, true);
+        $normalizeEnum = static fn (Options $options, ?string $v): ?string => $v === null ? null : strtolower(trim($v));
+
+        $resolver->setAllowedValues('mode', $allowEnum(['checkbox', 'compact', 'auto', 'invisible']));
+        $resolver->setNormalizer('mode', $normalizeEnum);
+        $resolver->setAllowedValues('skin', $allowEnum(['default', 'shadcn', 'bootstrap', 'minimal', 'unstyled']));
+        $resolver->setNormalizer('skin', $normalizeEnum);
+        $resolver->setAllowedValues('theme', $allowEnum(['auto', 'light', 'dark']));
+        $resolver->setNormalizer('theme', $normalizeEnum);
+        $resolver->setAllowedValues('turnstile_size', $allowEnum(['normal', 'compact', 'flexible']));
+        $resolver->setNormalizer('turnstile_size', $normalizeEnum);
         $resolver->setAllowedValues('compound', [false]);
     }
 

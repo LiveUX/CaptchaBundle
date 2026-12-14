@@ -71,6 +71,11 @@ final readonly class TurnstileService
         return $this->httpClient !== null;
     }
 
+    public function isActionEnforced(): bool
+    {
+        return $this->enforceAction;
+    }
+
     public static function normalizeAction(?string $action): ?string
     {
         if ($action === null) {

@@ -144,11 +144,18 @@ final class DoctorCommand extends Command
         }
 
         if ($effective !== CaptchaProvider::DISABLED && $this->loginRoutes !== []) {
+            $invalidLoginForms = [];
             $inactiveLoginForms = [];
             foreach ($this->loginRoutes as $route => $formCode) {
-                if (!$settings->isFormEnabled($formCode)) {
+                if ($formCode === '' || preg_match('/^[a-zA-Z0-9_.:-]{1,64}\z/', $formCode) !== 1) {
+                    $invalidLoginForms[] = sprintf('%s (%s)', $route, $formCode !== '' ? $formCode : 'empty');
+                } elseif (!$settings->isFormEnabled($formCode)) {
                     $inactiveLoginForms[] = sprintf('%s (%s)', $route, $formCode);
                 }
+            }
+            if ($invalidLoginForms !== []) {
+                $io->error('The following login_routes map to an empty or invalid form code and will block logins while CAPTCHA is active: ' . implode(', ', $invalidLoginForms));
+                $hasError = true;
             }
             if ($inactiveLoginForms !== []) {
                 $io->warning('The following login_routes map to form codes missing from enabled_forms and will not enforce CAPTCHA: ' . implode(', ', $inactiveLoginForms));
@@ -169,6 +176,9 @@ final class DoctorCommand extends Command
 
         if ($effective === CaptchaProvider::TURNSTILE && ($this->isTurnstileTestKey($settings->turnstileSiteKey) || $this->isTurnstileTestKey($settings->turnstileSecretKey))) {
             $io->warning('Cloudflare Turnstile dummy test keys are configured. They always pass or always fail and give no protection. Use real keys in production.');
+            if ($resolvedHostnames !== [] || ($this->turnstileService !== null && $this->turnstileService->isActionEnforced())) {
+                $io->warning('Cloudflare Turnstile dummy test keys omit "hostname" and "action" in siteverify responses, so allowed_hostnames or enforce_action will reject every test submission.');
+            }
         }
 
         if ($routeMounted && !$this->hasRateLimiter) {
@@ -176,8 +186,12 @@ final class DoctorCommand extends Command
         }
 
         if (!$this->inlineChallenge && !$routeMounted) {
-            $io->error('altcha.inline_challenge is disabled, but the "liveux_captcha_altcha_challenge" route is not mounted. Mount @CaptchaBundle/config/routes.php.');
-            $hasError = true;
+            if ($settings->provider === CaptchaProvider::ALTCHA) {
+                $io->error('altcha.inline_challenge is disabled, but the "liveux_captcha_altcha_challenge" route is not mounted. Mount @CaptchaBundle/config/routes.php.');
+                $hasError = true;
+            } else {
+                $io->note('altcha.inline_challenge is disabled and the "liveux_captcha_altcha_challenge" route is not mounted (only required when provider is "altcha").');
+            }
         }
 
         if (!$input->getOption('skip-self-test')) {

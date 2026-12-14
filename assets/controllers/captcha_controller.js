@@ -901,7 +901,8 @@ export default class extends Controller {
             return;
         }
         this._tokenExpiresAt = expiresAt;
-        const delayMs = remainingMs > 5000 ? remainingMs - 5000 : remainingMs;
+        const hasEndpoint = this.hasChallengeUrlValue && Boolean(this.challengeUrlValue);
+        const delayMs = hasEndpoint && remainingMs > 5000 ? remainingMs - 5000 : remainingMs;
         // Cap timeout to max signed 32-bit int to prevent immediate-fire overflow in browsers.
         const safeDelay = Math.min(delayMs, 2147483647);
         this._expiryTimer = setTimeout(() => {
@@ -913,9 +914,10 @@ export default class extends Controller {
     }
 
     #isSolvedTokenExpired() {
+        const leadSeconds = this.hasChallengeUrlValue && Boolean(this.challengeUrlValue) ? 5 : 0;
         return (
             this._tokenExpiresAt !== null
-            && Math.floor(Date.now() / 1000) >= this._tokenExpiresAt - 5
+            && Math.floor(Date.now() / 1000) >= this._tokenExpiresAt - leadSeconds
             && this.hasTokenInputTarget
             && this.tokenInputTarget.value !== ''
         );

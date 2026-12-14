@@ -1840,6 +1840,107 @@ final class CaptchaSecurityHardeningTest extends TestCase
         );
         self::assertSame('_hp_website', $safeCollisionWidget->getTokenField());
         self::assertSame('_hp_trap', $safeCollisionWidget->getHoneypotField());
+
+        // 26. Literal empty YAML values fail fast (no silent login_routes unsetting), invalid form codes fail closed on POST while skipping dead GET widgets, and custom Verifier fields propagate
+        foreach ([
+            ['token_field' => ''],
+            ['honeypot_field' => ''],
+            ['altcha' => ['hmac_namespace' => '']],
+            ['login_routes' => ['app_login' => '']],
+            ['enabled_forms' => ['']],
+            ['turnstile' => ['allowed_hostnames' => ['']]],
+        ] as $emptyYamlCfg) {
+            try {
+                $processor->processConfiguration($configuration, [$emptyYamlCfg]);
+                self::fail('Literal empty YAML configuration value must fail fast instead of silently unsetting.');
+            } catch (InvalidConfigurationException) {
+                $this->addToAssertionCount(1);
+            }
+        }
+
+        $wildcardSettingsModel = new CaptchaSettings(provider: CaptchaProvider::ALTCHA, enabledForms: ['*']);
+        self::assertFalse($wildcardSettingsModel->isFormEnabled('*'), 'Wildcard symbol "*" is not a valid concrete form code for GET widgets.');
+        self::assertFalse($wildcardSettingsModel->isFormEnabled('bad|code'));
+        self::assertTrue($wildcardVerifier->isRequiredForForm('*'));
+        self::assertTrue($wildcardVerifier->isRequiredForForm('bad|code'));
+        self::assertNotNull($wildcardVerifier->verify($formatOnlyValidToken, '*'), 'Invalid "*" formCode on verify() must fail closed when CAPTCHA is active.');
+        self::assertNotNull($wildcardVerifier->verify($formatOnlyValidToken, 'bad|code'), 'Invalid "bad|code" formCode on verify() must fail closed when CAPTCHA is active.');
+
+        // Custom CaptchaVerifier tokenField/honeypotField must be inherited when LoginCaptchaSubscriber and CaptchaType omit overrides
+        $inheritedAltcha = new AltchaService('strong-secret', new ArrayAdapter(), 600);
+        $inheritedToken = $this->solve($inheritedAltcha->createChallenge(5000, 'login'));
+        self::assertNotNull($inheritedToken);
+        $customFieldVerifier = new CaptchaVerifier(
+            new StaticCaptchaSettingsProvider(new CaptchaSettings(provider: CaptchaProvider::ALTCHA, enabledForms: ['login'])),
+            $inheritedAltcha,
+            new TurnstileService(new MockHttpClient()),
+            tokenField: '_custom_tok',
+            honeypotField: '_custom_hp',
+        );
+        $inheritStack = new RequestStack();
+        $inheritReq = Request::create('/login', 'POST', ['_custom_tok' => $inheritedToken, '_custom_hp' => '']);
+        $inheritReq->attributes->set('_route', 'app_login');
+        $inheritStack->push($inheritReq);
+        $inheritedSub = new LoginCaptchaSubscriber($customFieldVerifier, $inheritStack, ['app_login' => 'login']);
+        $inheritedSub->onCheckPassport(new CheckPassportEvent($auth, $passport));
+        $inheritStack->pop();
+
+        $inheritTypeFactory = Forms::createFormFactoryBuilder()
+            ->addExtension(new PreloadedExtension([new CaptchaType($customFieldVerifier, $inheritStack)], []))
+            ->getFormFactory();
+        $normalizedOptForm = $inheritTypeFactory->createBuilder(FormType::class)
+            ->add('captcha', CaptchaType::class, [
+                'form_code' => 'login',
+                'mode' => ' COMPACT ',
+                'skin' => ' SHADCN ',
+                'theme' => ' DARK ',
+                'turnstile_size' => ' FLEXIBLE ',
+            ])
+            ->getForm();
+        $optView = $normalizedOptForm->createView()['captcha'];
+        self::assertTrue($optView->vars['captcha_enabled']);
+        self::assertSame('compact', $optView->vars['captcha_mode']);
+        self::assertSame('shadcn', $optView->vars['captcha_skin']);
+        self::assertSame('dark', $optView->vars['captcha_theme']);
+        self::assertSame('flexible', $optView->vars['captcha_turnstile_size']);
+
+        // Missing route when inline_challenge=false logs an explicit error, while inline_challenge=true remains silent
+        $widgetErrors = [];
+        $widgetLogger = new class($widgetErrors) extends \Psr\Log\AbstractLogger {
+            /**
+             * @param list<string> $messages
+             */
+            public function __construct(
+                private array &$messages,
+            ) {
+            }
+
+            public function log($level, string|\Stringable $message, array $context = []): void
+            {
+                $this->messages[] = (string) $message;
+            }
+        };
+        $inlineOkWidget = new CaptchaWidget(
+            new StaticCaptchaSettingsProvider(new CaptchaSettings(provider: CaptchaProvider::ALTCHA, enabledForms: ['login'])),
+            $inheritedAltcha,
+            urlGenerator: null,
+            defaultInlineChallenge: true,
+            logger: $widgetLogger,
+        );
+        $inlineOkWidget->form = 'login';
+        self::assertNull($inlineOkWidget->getChallengeUrl());
+        self::assertSame([], $widgetErrors, 'Optional route when inline_challenge=true must not log errors.');
+
+        $inlineOffWidget = new CaptchaWidget(
+            new StaticCaptchaSettingsProvider(new CaptchaSettings(provider: CaptchaProvider::ALTCHA, enabledForms: ['login'])),
+            $inheritedAltcha,
+            urlGenerator: null,
+            defaultInlineChallenge: false,
+            logger: $widgetLogger,
+        );
+        $inlineOffWidget->form = 'login';
+        self::assertNull($inlineOffWidget->getChallengeUrl());
+        self::assertCount(1, $widgetErrors, 'Missing mandatory route when inline_challenge=false must log a diagnostic error.');
     }
 
     /**

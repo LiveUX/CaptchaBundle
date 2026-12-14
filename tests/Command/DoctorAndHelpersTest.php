@@ -133,6 +133,24 @@ final class DoctorAndHelpersTest extends TestCase
         self::assertSame(Command::FAILURE, $exitCode);
         $normalized = (string) preg_replace('/\s+/', ' ', $tester->getDisplay());
         self::assertStringContainsString('route is not mounted', $normalized);
+
+        // When provider is TURNSTILE or DISABLED, unmounted ALTCHA route with inlineChallenge=false must NOT fail doctor
+        $turnstileNoRouteCmd = new DoctorCommand(
+            new StaticCaptchaSettingsProvider(new CaptchaSettings(
+                provider: CaptchaProvider::TURNSTILE,
+                turnstileSiteKey: '1x00000000000000000000AA',
+                turnstileSecretKey: '1x0000000000000000000000000000000AA',
+                enabledForms: ['login'],
+            )),
+            new AltchaService('doctor-secret-16bytes!', new ArrayAdapter(), 600),
+            urlGenerator: null,
+            inlineChallenge: false,
+            turnstileService: new TurnstileService(httpClient: new \Symfony\Component\HttpClient\MockHttpClient(), enforceAction: true),
+        );
+        $tsNoRouteTester = new CommandTester($turnstileNoRouteCmd);
+        self::assertSame(Command::SUCCESS, $tsNoRouteTester->execute(['--skip-self-test' => true]));
+        $tsNoRouteDisplay = (string) preg_replace('/\s+/', ' ', $tsNoRouteTester->getDisplay());
+        self::assertStringContainsString('omit "hostname" and "action"', $tsNoRouteDisplay);
     }
 
     public function testDoctorCommandWarnsWhenEnabledFormsEmpty(): void
@@ -169,6 +187,19 @@ final class DoctorAndHelpersTest extends TestCase
         $mismatchTester->execute(['--skip-self-test' => true]);
         $mismatchDisplay = (string) preg_replace('/\s+/', ' ', $mismatchTester->getDisplay());
         self::assertStringContainsString('app_login (user_login)', $mismatchDisplay);
+
+        // Blank or invalid login_routes form code must fail doctor because CaptchaVerifier fails closed on active providers
+        $brokenLoginCodeCmd = new DoctorCommand(
+            new StaticCaptchaSettingsProvider(new CaptchaSettings(
+                provider: CaptchaProvider::ALTCHA,
+                enabledForms: ['*'],
+            )),
+            new AltchaService('doctor-secret-16bytes!', new ArrayAdapter(), 600),
+            loginRoutes: ['app_login' => ''],
+        );
+        $brokenLoginTester = new CommandTester($brokenLoginCodeCmd);
+        self::assertSame(Command::FAILURE, $brokenLoginTester->execute(['--skip-self-test' => true]));
+        self::assertStringContainsString('app_login (empty)', (string) preg_replace('/\s+/', ' ', $brokenLoginTester->getDisplay()));
 
         // Localized route prefix (e.g. /{_locale}/_captcha) throwing MissingMandatoryParametersException in CLI must not crash doctor
         $localizedUrlGen = $this->createStub(UrlGeneratorInterface::class);

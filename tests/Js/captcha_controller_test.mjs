@@ -91,6 +91,8 @@ test('CSS exposes compact error message, Turnstile state borders, and reduced-mo
     assert.match(cssCode, /font-family:\s*inherit;/);
     assert.match(cssCode, /text-align:\s*start;/);
     assert.match(cssCode, /\.liveux-captcha--loading \.liveux-captcha__altcha/);
+    assert.match(cssCode, /\.liveux-captcha--verified \.liveux-captcha__altcha\s*\{\s*cursor:\s*default;/);
+    assert.match(cssCode, /:not\(\.liveux-captcha--verified, \.liveux-captcha--error\)\)\s*\.liveux-captcha__altcha:hover:not\(:disabled\)/);
     assert.match(cssCode, /\.liveux-captcha--mode-compact\.liveux-captcha--error \.liveux-captcha__status/);
     assert.match(cssCode, /\.liveux-captcha--error \.liveux-captcha__turnstile/);
     assert.match(cssCode, /\.liveux-captcha--verified \.liveux-captcha__turnstile/);
@@ -1277,6 +1279,29 @@ test('Stimulus controller executes solveAltcha, #setToken, reset, and disconnect
         for (const fn of [...activeDisabledListeners]) fn();
         await adCtrl._solvePromise;
         assert.ok(adToken.value !== '', 'Enabling fieldset and focusing must auto-solve');
+
+        // 7. Inline-only token (no challengeUrl) must NOT expire 3 seconds early, whereas endpoint-backed token proactively refreshes within 5s lead window
+        adCtrl._tokenExpiresAt = Math.floor(Date.now() / 1000) + 3;
+        const visFn = documentListeners.get('visibilitychange');
+        visFn();
+        assert.ok(adToken.value !== '', 'Inline-only widget without challengeUrl must not discard a still-valid token 3s before expiry');
+
+        adCtrl.hasChallengeUrlValue = true;
+        adCtrl.challengeUrlValue = '/_captcha/altcha-challenge?form=login';
+        sandbox.fetch = async () => ({
+            ok: true,
+            headers: { get: (h) => (h.toLowerCase() === 'content-type' ? 'application/json' : null) },
+            json: async () => ({
+                algorithm: 'SHA-256',
+                challenge: crypto.createHash('sha256').update(reparentSalt + 11).digest('hex'),
+                maxnumber: 50,
+                salt: reparentSalt,
+                signature: signatureHex,
+            }),
+        });
+        visFn();
+        await adCtrl._solvePromise;
+        assert.ok(adCtrl._tokenExpiresAt > Math.floor(Date.now() / 1000) + 100, 'Endpoint-backed widget must proactively refresh within 5s lead window');
     } finally {
         adCtrl.disconnect();
         sandbox.document.activeElement = null;

@@ -277,7 +277,17 @@ final class CaptchaWidget
 
     public function getChallengeUrl(): ?string
     {
+        $requiresEndpoint = $this->isCaptchaEnabled()
+            && $this->getProvider() === CaptchaProvider::ALTCHA
+            && !$this->isInlineChallengeEnabled();
+
         if ($this->urlGenerator === null) {
+            if ($requiresEndpoint) {
+                $this->logger?->error('ALTCHA inline_challenge is disabled, but no Symfony Router is available to generate "liveux_captcha_altcha_challenge".', [
+                    'form' => $this->form,
+                ]);
+            }
+
             return null;
         }
 
@@ -290,7 +300,14 @@ final class CaptchaWidget
             $params = $cleanForm !== '' ? ['form' => $cleanForm] : [];
 
             return $this->urlGenerator->generate('liveux_captcha_altcha_challenge', $params);
-        } catch (ExceptionInterface) {
+        } catch (ExceptionInterface $e) {
+            if ($requiresEndpoint) {
+                $this->logger?->error('ALTCHA inline_challenge is disabled, but the "liveux_captcha_altcha_challenge" route is not mounted. Mount @CaptchaBundle/config/routes.php.', [
+                    'form' => $cleanForm,
+                    'error' => $e->getMessage(),
+                ]);
+            }
+
             return null;
         }
     }

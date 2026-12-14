@@ -17,6 +17,7 @@ final readonly class CaptchaVerifier
     public const string TRANSLATION_DOMAIN = 'LiveUXCaptchaBundle';
     private const int MAX_JSON_BYTES = 65536;
     private const string FIELD_PATTERN = '/^[a-zA-Z0-9_-]{1,64}\z/';
+    private const string FORM_CODE_PATTERN = '/^[a-zA-Z0-9_.:-]{1,64}\z/';
 
     private string $tokenField;
     private string $honeypotField;
@@ -58,11 +59,12 @@ final readonly class CaptchaVerifier
     {
         try {
             $settings = $this->settingsProvider->getSettings();
-            if (trim($formCode) === '') {
+            $cleanCode = trim($formCode);
+            if ($cleanCode === '' || preg_match(self::FORM_CODE_PATTERN, $cleanCode) !== 1) {
                 return $settings->effectiveProvider() !== CaptchaProvider::DISABLED;
             }
 
-            return $settings->isFormEnabled($formCode);
+            return $settings->isFormEnabled($cleanCode);
         } catch (\Throwable $e) {
             // Fail closed so callers guarding verifyRequest() behind isRequiredForForm() never bypass verification on DB errors.
             $this->logger?->error('Failed to load CAPTCHA settings in isRequiredForForm(); failing closed.', [
@@ -282,8 +284,8 @@ final readonly class CaptchaVerifier
             );
         }
 
-        if ($cleanFormCode === '' && $effectiveProvider !== CaptchaProvider::DISABLED) {
-            $this->record('', $effectiveProvider->value, false, 'invalid_form_code', $startedAtNs);
+        if (($cleanFormCode === '' || preg_match(self::FORM_CODE_PATTERN, $cleanFormCode) !== 1) && $effectiveProvider !== CaptchaProvider::DISABLED) {
+            $this->record($cleanFormCode, $effectiveProvider->value, false, 'invalid_form_code', $startedAtNs);
 
             return $this->translate(
                 'error.token_invalid',

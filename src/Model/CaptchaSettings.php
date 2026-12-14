@@ -106,7 +106,7 @@ final readonly class CaptchaSettings
         }
 
         $cleanCode = trim($formCode);
-        if ($cleanCode === '') {
+        if ($cleanCode === '' || preg_match('/^[a-zA-Z0-9_.:-]{1,64}\z/', $cleanCode) !== 1) {
             return false;
         }
 

@@ -8,6 +8,7 @@ use LiveUX\CaptchaBundle\Enum\CaptchaProvider;
 use Symfony\Component\Config\Definition\Builder\ArrayNodeDefinition;
 use Symfony\Component\Config\Definition\Builder\TreeBuilder;
 use Symfony\Component\Config\Definition\ConfigurationInterface;
+use Symfony\Component\Config\Definition\Exception\InvalidConfigurationException;
 use Symfony\Component\Config\Definition\Exception\UnsetKeyException;
 
 final class Configuration implements ConfigurationInterface
@@ -95,6 +96,19 @@ final class Configuration implements ConfigurationInterface
 
         $children->arrayNode('enabled_forms')
             ->defaultValue([])
+            ->beforeNormalization()
+                ->always(static function (mixed $v): mixed {
+                    if (is_array($v)) {
+                        foreach ($v as $item) {
+                            if ($item === null || (is_string($item) && trim($item) === '')) {
+                                throw new InvalidConfigurationException('enabled_forms entries must be "*" or 1 to 64 characters matching [a-zA-Z0-9_.:-].');
+                            }
+                        }
+                    }
+
+                    return $v;
+                })
+            ->end()
             ->scalarPrototype()
                 ->validate()
                     ->always(static function (mixed $v): string {
@@ -128,6 +142,19 @@ final class Configuration implements ConfigurationInterface
             ->normalizeKeys(false)
             ->defaultValue([])
             ->info('Map of form_login route names or check_path URLs to CAPTCHA form codes (e.g. app_login: login).')
+            ->beforeNormalization()
+                ->always(static function (mixed $v): mixed {
+                    if (is_array($v)) {
+                        foreach ($v as $item) {
+                            if ($item === null || (is_string($item) && trim($item) === '')) {
+                                throw new InvalidConfigurationException('login_routes form codes must be 1 to 64 characters matching [a-zA-Z0-9_.:-].');
+                            }
+                        }
+                    }
+
+                    return $v;
+                })
+            ->end()
             ->scalarPrototype()
                 ->validate()
                     ->always(static function (mixed $v): string {
@@ -200,6 +227,19 @@ final class Configuration implements ConfigurationInterface
         $turnstileChildren->arrayNode('allowed_hostnames')
             ->defaultValue([])
             ->info('Optional list of hostnames accepted from Cloudflare Turnstile siteverify responses.')
+            ->beforeNormalization()
+                ->always(static function (mixed $v): mixed {
+                    if (is_array($v)) {
+                        foreach ($v as $item) {
+                            if ($item === null || (is_string($item) && trim($item) === '')) {
+                                throw new InvalidConfigurationException('turnstile.allowed_hostnames entries must be exact bare hostnames without leading dots, wildcards, scheme, port, or path (e.g. "example.com").');
+                            }
+                        }
+                    }
+
+                    return $v;
+                })
+            ->end()
             ->scalarPrototype()
                 ->validate()
                     ->always(static function (mixed $v): string {
@@ -245,6 +285,11 @@ final class Configuration implements ConfigurationInterface
         $widgetChildren->enumNode('turnstile_size')
             ->values(['normal', 'compact', 'flexible'])
             ->defaultValue('normal');
+
+        $rootNode->validate()
+            ->ifTrue(static fn (array $v): bool => !array_key_exists('token_field', $v) || !array_key_exists('honeypot_field', $v) || !is_array($v['altcha'] ?? null) || !array_key_exists('hmac_namespace', $v['altcha']))
+            ->thenInvalid('token_field, honeypot_field, and altcha.hmac_namespace cannot be empty.')
+            ->end();
 
         $rootNode->validate()
             ->ifTrue(static fn (array $v): bool => is_string($v['token_field'] ?? null) && trim($v['token_field']) !== '' && $v['token_field'] === ($v['honeypot_field'] ?? ''))
