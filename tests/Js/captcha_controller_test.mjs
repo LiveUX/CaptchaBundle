@@ -1437,4 +1437,34 @@ test('Stimulus controller executes solveAltcha, #setToken, reset, and disconnect
         slowCtrl.disconnect();
         sandbox.window.__liveuxCaptchaTurnstilePromise = null;
     }
+
+    // 10. DOM reparenting (disconnect -> connect) of an already-verified inline-only ALTCHA widget preserves the solved token even when client clock is ahead of server expiry
+    const skewRepRoot = createElementMock();
+    const skewRepToken = createElementMock();
+    const skewRepSalt = `0123456789abcdef01234567?expires=${Math.floor(Date.now() / 1000) - 3600}&s=1&`;
+    const skewRepCtrl = new sandbox.CaptchaController(skewRepRoot);
+    skewRepCtrl.providerValue = 'altcha';
+    skewRepCtrl.modeValue = 'checkbox';
+    skewRepCtrl.hasChallengeUrlValue = false;
+    skewRepCtrl.hasChallengeValue = true;
+    skewRepCtrl.challengeValue = JSON.stringify({
+        algorithm: 'SHA-256',
+        challenge: crypto.createHash('sha256').update(skewRepSalt + 9).digest('hex'),
+        maxnumber: 50,
+        salt: skewRepSalt,
+        signature: signatureHex,
+    });
+    skewRepCtrl.hasTokenInputTarget = true;
+    skewRepCtrl.tokenInputTarget = skewRepToken;
+    skewRepCtrl.connect();
+    try {
+        assert.equal(await skewRepCtrl.solveAltcha(), true);
+        const solvedSkewToken = skewRepToken.value;
+        assert.ok(solvedSkewToken !== '');
+        skewRepCtrl.disconnect();
+        skewRepCtrl.connect();
+        assert.equal(skewRepToken.value, solvedSkewToken, 'Reparenting an inline-only verified ALTCHA widget must not drop its token when client clock is skewed ahead');
+    } finally {
+        skewRepCtrl.disconnect();
+    }
 });

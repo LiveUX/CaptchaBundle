@@ -50,7 +50,7 @@
 /* Automatic dark mode (:where keeps specificity at 0,1,0 so skin overrides below continue to win while inheriting dark fallbacks) */
 @media (prefers-color-scheme: dark) {
     .liveux-captcha:where([data-liveux-theme="auto"]):not(
-        :where([data-bs-theme="light"] *, [data-theme="light"] *, .light *)
+        :where([data-bs-theme="light"] *, [data-theme="light"] *, .light *, [data-bs-theme="light"], [data-theme="light"], .light)
     ) {
         --_liveux-fb-bg: #1e293b;
         --_liveux-fb-bg-hover: #273449;

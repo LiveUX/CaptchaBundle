@@ -227,6 +227,9 @@ final class Configuration implements ConfigurationInterface
             ->defaultValue('liveux_captcha_altcha_hmac_v1')
             ->validate()
                 ->always(static function (mixed $v): string {
+                    if (is_string($v) && self::isEnvPlaceholder($v)) {
+                        return $v;
+                    }
                     if ($v === null || $v === '') {
                         throw new UnsetKeyException('Unset empty altcha.hmac_namespace.');
                     }

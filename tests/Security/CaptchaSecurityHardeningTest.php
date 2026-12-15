@@ -2018,6 +2018,29 @@ final class CaptchaSecurityHardeningTest extends TestCase
         self::assertSame(3, preg_match_all('/<svg\b[^>]*\bwidth="\d+"[^>]*\bheight="\d+"/', $componentTwig), 'Every inline SVG in captcha_widget.html.twig must define intrinsic width/height to prevent lazy-CSS layout shifts.');
         self::assertMatchesRegularExpression('/<span\s+hidden\s+data-liveux--captcha-target="altchaIconSpin"/', $componentTwig);
         self::assertMatchesRegularExpression('/<span\s+hidden\s+data-liveux--captcha-target="altchaIconOk"/', $componentTwig);
+
+        // 25. GET form/login_check submissions read query tokens and honeypot, while POST requests ignore URL query honeypot noise
+        $getValidToken = $this->solve($jsonAltcha->createChallenge(5000, 'login'));
+        self::assertNotNull($getValidToken);
+        $validGetLoginReq = Request::create('/auth/login_check', 'GET', [
+            '_username' => 'admin',
+            '_password' => 'secret',
+            '_captcha_token' => $getValidToken,
+            '_hp_website' => '',
+        ]);
+        $stack->push($validGetLoginReq);
+        try {
+            $subscriber->onCheckPassport(new CheckPassportEvent($formLoginAuth, $passport));
+            $this->addToAssertionCount(1);
+        } finally {
+            $stack->pop();
+        }
+
+        $getHoneypotReq = Request::create('/contact', 'GET', ['_hp_website' => 'https://get-bot.example']);
+        self::assertNotNull($hpOnlyVerifier->verifyRequest($getHoneypotReq, 'contact'), 'GET forms must catch filled honeypot parameters in query string.');
+
+        $postWithQueryHpReq = Request::create('/contact?_hp_website=query-noise', 'POST', ['_hp_website' => '']);
+        self::assertNull($hpOnlyVerifier->verifyRequest($postWithQueryHpReq, 'contact'), 'POST forms must ignore unrelated query-string parameters matching honeypot_field.');
     }
 
     /**

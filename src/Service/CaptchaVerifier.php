@@ -163,10 +163,15 @@ final readonly class CaptchaVerifier
      */
     private function payloadOf(Request $request): array
     {
-        $form = $request->request->all();
         if (!$this->isJsonRequest($request)) {
-            return $form;
+            if (\in_array($request->getMethod(), ['GET', 'HEAD', 'TRACE'], true)) {
+                return $request->query->all();
+            }
+
+            return $request->request->all();
         }
+
+        $form = $request->request->all();
 
         // Reject malformed, differing, or oversized Content-Length headers (RFC 9110 Section 8.6: 1*DIGIT) before reading php://input.
         $seenLength = null;

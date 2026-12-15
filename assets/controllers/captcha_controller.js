@@ -765,7 +765,7 @@ export default class extends Controller {
                     ? this.#extractSaltFromPayload(this.tokenInputTarget.value)
                     : null;
                 const hasEndpoint = this.hasChallengeUrlValue && Boolean(this.challengeUrlValue);
-                if (existingSalt && this.#isChallengeFresh(existingSalt, hasEndpoint ? 5 : 0)) {
+                if (existingSalt && (!hasEndpoint || this.#isChallengeFresh(existingSalt, 5))) {
                     if (this._lastInlineChallenge) {
                         this._inlineChallengeUsed = true;
                     }
