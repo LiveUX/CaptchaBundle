@@ -408,6 +408,8 @@ final class CaptchaBundleCompilationTest extends TestCase
                 'hmac_namespace' => '%env(default::LIVEUX_UNSET_NS)%',
             ],
             'turnstile' => [
+                'site_key' => '%env(default::LIVEUX_UNSET_TS_SITE)%',
+                'secret_key' => '%env(default::LIVEUX_UNSET_TS_SECRET)%',
                 'allowed_hostnames' => ['%env(default::LIVEUX_UNSET_HOSTS)%'],
             ],
             'widget' => [

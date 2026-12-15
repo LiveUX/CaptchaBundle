@@ -2018,6 +2018,7 @@ final class CaptchaSecurityHardeningTest extends TestCase
             $compositeExt = (new \LiveUX\CaptchaBundle\CaptchaBundle())->getContainerExtension();
             self::assertNotNull($compositeExt);
             $compositeContainer = new \Symfony\Component\DependencyInjection\ContainerBuilder();
+            $compositeContainer->setParameter('kernel.environment', 'test');
             $compositeExt->load([[
                 'cache_pool' => 'cache.env_1234567890abcdef_POOL_1234567890abcdef1234567890abcdef',
             ]], $compositeContainer);
