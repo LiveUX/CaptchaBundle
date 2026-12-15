@@ -410,8 +410,10 @@ final class CaptchaSecurityHardeningTest extends TestCase
         self::assertTrue($turnstile->verify('secret', 'tok-1', "127.0.0.1\r\nInjected: yes"));
         self::assertTrue($turnstile->verify('secret', 'tok-2', '203.0.113.10'));
 
-        self::assertStringNotContainsString('remoteip', (string) $capturedBodies[0]);
-        self::assertStringContainsString('remoteip=203.0.113.10', (string) $capturedBodies[1]);
+        self::assertIsString($capturedBodies[0]);
+        self::assertIsString($capturedBodies[1]);
+        self::assertStringNotContainsString('remoteip', $capturedBodies[0]);
+        self::assertStringContainsString('remoteip=203.0.113.10', $capturedBodies[1]);
 
         $recorder = new CaptchaProfilerRecorder();
         for ($i = 0; $i < 150; ++$i) {
@@ -1675,7 +1677,7 @@ final class CaptchaSecurityHardeningTest extends TestCase
         $loggedContexts = [];
         $capturingLogger = new class($loggedContexts) extends \Psr\Log\AbstractLogger {
             /**
-             * @param list<array<string, mixed>> $contexts
+             * @param list<array<mixed>> $contexts
              */
             public function __construct(
                 private array &$contexts,

@@ -26,6 +26,7 @@ All notable changes to `liveux/captcha-bundle` will be documented in this file.
 - Add intrinsic `width` and `height` attributes on inline SVGs and `hidden` attributes on ALTCHA icons to prevent layout shifts during lazy CSS loading.
 - Clear browser-restored or stale Turnstile tokens synchronously before `api.js` loads, pre-allocate PoW solver buffers, and retry Turnstile `5xx` and `52x` responses.
 - Memoize CSP worker script blocks and track host Twig override directories.
+- Skip non-array service tag attributes in `LiveUXProfilerHubPass`, and raise static analysis to PHPStan level 10.
 
 ### Documentation
 - Document all `CaptchaWidget` props (`tokenName`, `renderHoneypot`, `resetToken`, `serverError`) and extra `CaptchaType` options (`locale`, `widget_class`, `disabled`) in English and Turkish READMEs.

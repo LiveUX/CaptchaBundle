@@ -68,7 +68,7 @@ final class LiveUXProfilerHubPass implements CompilerPassInterface
         }
 
         foreach ($definition->getTag('kernel.reset') as $attrs) {
-            if (($attrs['method'] ?? null) === 'clearCache') {
+            if (\is_array($attrs) && ($attrs['method'] ?? null) === 'clearCache') {
                 return;
             }
         }
@@ -84,6 +84,10 @@ final class LiveUXProfilerHubPass implements CompilerPassInterface
         $byId = [];
         foreach ($container->findTaggedServiceIds(self::PANEL_TAG, true) as $serviceId => $tags) {
             foreach ($tags as $attrs) {
+                if (!\is_array($attrs)) {
+                    continue;
+                }
+
                 $id = is_string($attrs['id'] ?? null) ? trim($attrs['id']) : '';
                 $template = is_string($attrs['template'] ?? null) ? trim($attrs['template']) : '';
                 if ($id === '' || $template === '') {

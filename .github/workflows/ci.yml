@@ -60,7 +60,7 @@ jobs:
       - name: Check coding standard
         run: composer cs:check
 
-      - name: Run PHPStan (Level 9)
+      - name: Run PHPStan (Level 10)
         run: composer stan
 
       - name: Run PHPUnit

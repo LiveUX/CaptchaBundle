@@ -6,7 +6,7 @@ Contributions are welcome. Before opening a pull request, please run the QA suit
 composer qa
 ```
 
-This checks `composer.json` validity, PHP-CS-Fixer formatting, PHPStan level 9 static analysis, PHPUnit tests, and Node.js Stimulus controller tests.
+This checks `composer.json` validity, PHP-CS-Fixer formatting, PHPStan level 10 static analysis, PHPUnit tests, and Node.js Stimulus controller tests.
 
 ## Guidelines
 
