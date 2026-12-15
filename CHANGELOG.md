@@ -2,6 +2,34 @@
 
 All notable changes to `liveux/captcha-bundle` will be documented in this file.
 
+## [Unreleased]
+
+### Bug Fixes
+- Preserve runtime `%env(...)%` placeholders and unset environment variables across enum, string, array, and nullable settings, and reject literal empty YAML values at configuration load time.
+- Read query parameters in `CaptchaVerifier` for `GET`, `HEAD`, and `TRACE` non-JSON forms, and inherit custom `CaptchaVerifier` field names in `LoginCaptchaSubscriber` and `CaptchaType`.
+- Preserve already-solved inline-only ALTCHA tokens across DOM reparenting when client clocks run ahead, and remove premature five-second expiry trimming.
+- Guard Turnstile widget mounts with a generation counter during `api.js` loading, clean up active widgets on provider changes, and recover from widget reset failures or undefined widget IDs.
+- Resolve Turnstile and localized login routes for multi-part ICU locales (such as `zh_Hans_CN` and `sr_Latn_RS`) and preserve hyphenated `login_routes` keys.
+- Omit empty wrapper markup in `liveux_captcha_row` and disabled `CaptchaType` fields when verification is inactive, and respect disabled `asset_mapper` configuration.
+- Support nested `data-liveux-captcha-theme` ancestors, `dark` and `forced-colors` CSS skins, RTL and font inheritance, and `<fieldset disabled>` `focusin` attachment.
+- Guard missing `_profiler` routes and null collectors in profiler toolbar templates, merge multi-bundle LiveUX profiler hub panels, and improve `liveux:captcha:doctor` diagnostics for invalid form codes, missing ALTCHA routes, and weak `APP_SECRET` values.
+
+### Security
+- Terminate ALTCHA salt values before the expiry delimiter to prevent expiry forgery, enforce scope bounds and replay key length limits, and harden atomic replay locking.
+- Reject invalid, blank, or wildcard `formCode` values, non-string primary tokens, scalar or array field bypasses, non-POST `json_login` bypasses, and partial `PATCH` or exceeded `post_max_size` form bypasses.
+- Enforce RFC 9110 `Content-Length` checks and bounded HTTP/JSON stream body reads across verification, challenge fetches, and Turnstile responses.
+- Validate compile-time service ID types and Turnstile keys (trimming file secret whitespace), reject leading-dot or consecutive-dot `allowed_hostnames`, and guard challenge URL schemes and localized login path traversal.
+- Normalize IPv6 `/64`, NAT64, SIIT, and Teredo client addresses for rate-limit buckets, fail closed on settings provider errors, and redact sensitive values in error backtraces.
+- Harden DOM clobbering protection, external HTML5 `requestSubmit` submitter checks, inline CSP nonce/worker handling, Turbo cache spent-challenge stripping, and byte-exact honeypot checks.
+
+### Performance & Reliability
+- Add intrinsic `width` and `height` attributes on inline SVGs and `hidden` attributes on ALTCHA icons to prevent layout shifts during lazy CSS loading.
+- Clear browser-restored or stale Turnstile tokens synchronously before `api.js` loads, pre-allocate PoW solver buffers, and retry Turnstile `5xx` and `52x` responses.
+- Memoize CSP worker script blocks and track host Twig override directories.
+
+### Documentation
+- Document all `CaptchaWidget` props (`tokenName`, `renderHoneypot`, `resetToken`, `serverError`) and extra `CaptchaType` options (`locale`, `widget_class`, `disabled`) in English and Turkish READMEs.
+
 ## [0.1.1] - 2026-12-11
 
 ### Bug Fixes
