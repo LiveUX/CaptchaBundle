@@ -1334,8 +1334,18 @@ export default class extends Controller {
         if (raw === '' || raw === 'auto') {
             return 'auto';
         }
+        if (raw === 'zh-hans' || raw.startsWith('zh-hans-')) {
+            return 'zh-cn';
+        }
+        if (raw === 'zh-hant' || raw.startsWith('zh-hant-')) {
+            return 'zh-tw';
+        }
+        if (/^[a-z]{2,3}(?:-[a-z]{2})?$/.test(raw)) {
+            return raw;
+        }
+        const primary = raw.split('-')[0];
 
-        return /^[a-z]{2,3}(?:-[a-z]{2})?$/.test(raw) ? raw : 'auto';
+        return /^[a-z]{2,3}$/.test(primary) ? primary : 'auto';
     }
 
     #isDisabled() {
@@ -1374,6 +1384,10 @@ export default class extends Controller {
             this._remountTurnstileQueued = true;
             return;
         }
+        // Clear any browser-restored or pre-reparent token immediately so forms cannot submit a stale token while api.js loads.
+        this.element.classList.remove('liveux-captcha--verified');
+        this.#setToken('');
+
         const initialSiteKey = this.hasSiteKeyValue ? this.siteKeyValue.trim() : '';
         if (!initialSiteKey) {
             this.#renderTurnstileLoadError();
@@ -1511,13 +1525,19 @@ export default class extends Controller {
             this.altchaStatusTarget.textContent = statusText;
         }
         if (this.hasAltchaIconIdleTarget) {
-            this.altchaIconIdleTarget.classList.toggle('liveux-captcha__hidden', state !== 'idle' && state !== 'error');
+            const hideIdle = state !== 'idle' && state !== 'error';
+            this.altchaIconIdleTarget.hidden = hideIdle;
+            this.altchaIconIdleTarget.classList.toggle('liveux-captcha__hidden', hideIdle);
         }
         if (this.hasAltchaIconSpinTarget) {
-            this.altchaIconSpinTarget.classList.toggle('liveux-captcha__hidden', state !== 'loading');
+            const hideSpin = state !== 'loading';
+            this.altchaIconSpinTarget.hidden = hideSpin;
+            this.altchaIconSpinTarget.classList.toggle('liveux-captcha__hidden', hideSpin);
         }
         if (this.hasAltchaIconOkTarget) {
-            this.altchaIconOkTarget.classList.toggle('liveux-captcha__hidden', state !== 'verified');
+            const hideOk = state !== 'verified';
+            this.altchaIconOkTarget.hidden = hideOk;
+            this.altchaIconOkTarget.classList.toggle('liveux-captcha__hidden', hideOk);
         }
 
         if (this.hasAltchaButtonTarget) {

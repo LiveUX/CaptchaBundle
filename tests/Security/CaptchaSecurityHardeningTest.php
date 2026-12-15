@@ -1856,6 +1856,15 @@ final class CaptchaSecurityHardeningTest extends TestCase
             ['widget' => ['skin' => '']],
             ['widget' => ['theme' => '']],
             ['widget' => ['turnstile_size' => '']],
+            ['cache_pool' => ''],
+            ['cache_pool' => false],
+            ['settings_provider' => true],
+            ['settings_provider' => '   '],
+            ['lock_factory' => true],
+            ['lock_factory' => ''],
+            ['rate_limiter' => 123],
+            ['turnstile' => ['site_key' => true]],
+            ['turnstile' => ['secret_key' => 12345]],
         ] as $emptyYamlCfg) {
             try {
                 $processor->processConfiguration($configuration, [$emptyYamlCfg]);
@@ -1999,6 +2008,28 @@ final class CaptchaSecurityHardeningTest extends TestCase
         self::assertStringContainsString('if profiler_url is defined and profiler_url', $hubTwig);
         self::assertStringContainsString('link: profiler_url|default(false)', $hubTwig);
         self::assertStringContainsString('collector is defined and collector', $captchaProfilerTwig);
+
+        // 24. lock_factory: false normalizes to null, composite runtime env placeholder on service ID fails fast, and component SVGs carry intrinsic width/height + hidden attributes against lazy-CSS CLS
+        $disabledLockCfg = $processor->processConfiguration($configuration, [['lock_factory' => false, 'rate_limiter' => false]]);
+        self::assertNull($disabledLockCfg['lock_factory']);
+        self::assertNull($disabledLockCfg['rate_limiter']);
+
+        try {
+            $compositeExt = (new \LiveUX\CaptchaBundle\CaptchaBundle())->getContainerExtension();
+            self::assertNotNull($compositeExt);
+            $compositeContainer = new \Symfony\Component\DependencyInjection\ContainerBuilder();
+            $compositeExt->load([[
+                'cache_pool' => 'cache.env_1234567890abcdef_POOL_1234567890abcdef1234567890abcdef',
+            ]], $compositeContainer);
+            self::fail('Composite runtime env placeholder on compile-time service ID must fail fast.');
+        } catch (\InvalidArgumentException $e) {
+            self::assertStringContainsString('liveux_captcha.cache_pool', $e->getMessage());
+        }
+
+        $componentTwig = (string) file_get_contents(\dirname(__DIR__, 2) . '/templates/components/captcha_widget.html.twig');
+        self::assertSame(3, preg_match_all('/<svg\b[^>]*\bwidth="\d+"[^>]*\bheight="\d+"/', $componentTwig), 'Every inline SVG in captcha_widget.html.twig must define intrinsic width/height to prevent lazy-CSS layout shifts.');
+        self::assertMatchesRegularExpression('/<span\s+hidden\s+data-liveux--captcha-target="altchaIconSpin"/', $componentTwig);
+        self::assertMatchesRegularExpression('/<span\s+hidden\s+data-liveux--captcha-target="altchaIconOk"/', $componentTwig);
     }
 
     /**

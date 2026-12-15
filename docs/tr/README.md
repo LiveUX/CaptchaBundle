@@ -319,8 +319,12 @@ Herhangi bir `<form>` etiketinin içine `<twig:LiveUX:CaptchaWidget />` eklemeni
 | `inlineChallenge` | `bool\|null` | `altcha.inline_challenge` (`true`) | ALTCHA bulmacasını HTML'e gömer (HTTP önbellekli sayfalarda `false` yapın). |
 | `locale` | `string\|null` | Mevcut istek dili | Turnstile'a gönderilecek dil kodu (ör. `tr`, `en`). |
 | `class` | `string` | `''` | En dıştaki kapsayıcı `<div>` elemanına eklenecek ek CSS sınıfları. |
+| `tokenName` | `string\|null` | `null` | Gizli token `<input name="...">` adını geçersiz kılar (`CaptchaType` tarafından kullanılır). |
+| `renderHoneypot` | `bool` | `true` | `honeypot_enabled` aktifken gizli honeypot alanını basar. |
 | `liveModel` | `string\|null` | `null` | LiveComponent içindeki token `LiveProp` adı. |
 | `honeypotLiveModel` | `string\|null` | `null` | LiveComponent içindeki honeypot `LiveProp` adı. |
+| `resetToken` | `bool` | `false` | Harcanmış token sonrası Stimulus kontrolcüsünü sıfırlamak için taze `resetNonce` üretir. |
+| `serverError` | `string\|null` | `null` | LiveComponent yeniden render'larında bileşen içinde görünür tutulacak sunucu hata metni. |
 
 ---
 
@@ -428,6 +432,9 @@ final class IletisimType extends AbstractType
                 // 'theme' => 'auto',
                 // 'turnstile_size' => 'normal',
                 // 'inline_challenge' => true,
+                // 'locale' => 'tr',
+                // 'widget_class' => 'mt-3',
+                // 'disabled' => false,
             ]);
     }
 }

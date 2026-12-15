@@ -504,7 +504,7 @@ final class CaptchaBundle extends AbstractBundle
         }
 
         $clean = trim($value);
-        if (Configuration::isEnvPlaceholder($clean)) {
+        if (Configuration::containsEnvPlaceholder($clean)) {
             throw new \InvalidArgumentException(sprintf('Option "liveux_captcha.%s" expects a compile-time service ID, not a runtime %%env(...)%% placeholder.', $optionName));
         }
 

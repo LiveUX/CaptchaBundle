@@ -38,21 +38,39 @@ final class Configuration implements ConfigurationInterface
         $children->scalarNode('settings_provider')
             ->attribute('resolves_at_compile_time', true)
             ->defaultNull()
-            ->info('Optional service ID implementing LiveUX\CaptchaBundle\Contract\CaptchaSettingsProviderInterface (e.g. database-backed settings).');
+            ->info('Optional service ID implementing LiveUX\CaptchaBundle\Contract\CaptchaSettingsProviderInterface (e.g. database-backed settings).')
+            ->validate()
+                ->always(self::nullableServiceIdValidator('settings_provider'))
+            ->end();
 
         $children->scalarNode('cache_pool')
             ->attribute('resolves_at_compile_time', true)
-            ->defaultValue('cache.app');
+            ->defaultValue('cache.app')
+            ->validate()
+                ->always(static function (mixed $v): string {
+                    if (!is_string($v) || trim($v) === '') {
+                        throw new \InvalidArgumentException('cache_pool must be a non-empty PSR-6 cache pool service ID.');
+                    }
+
+                    return trim($v);
+                })
+            ->end();
 
         $children->scalarNode('lock_factory')
             ->attribute('resolves_at_compile_time', true)
             ->defaultValue('lock.default.factory')
-            ->info('Optional Symfony LockFactory service ID used to prevent concurrent ALTCHA replay race conditions.');
+            ->info('Optional Symfony LockFactory service ID used to prevent concurrent ALTCHA replay race conditions.')
+            ->validate()
+                ->always(self::nullableServiceIdValidator('lock_factory'))
+            ->end();
 
         $children->scalarNode('rate_limiter')
             ->attribute('resolves_at_compile_time', true)
             ->defaultNull()
-            ->info('Optional Symfony RateLimiterFactory service ID (e.g. limiter.captcha_challenge) for the ALTCHA challenge endpoint.');
+            ->info('Optional Symfony RateLimiterFactory service ID (e.g. limiter.captcha_challenge) for the ALTCHA challenge endpoint.')
+            ->validate()
+                ->always(self::nullableServiceIdValidator('rate_limiter'))
+            ->end();
 
         $children->booleanNode('honeypot_enabled')
             ->defaultTrue();
@@ -226,8 +244,28 @@ final class Configuration implements ConfigurationInterface
         $turnstileChildren = $children->arrayNode('turnstile')
             ->addDefaultsIfNotSet()
             ->children();
-        $turnstileChildren->scalarNode('site_key')->defaultNull();
-        $turnstileChildren->scalarNode('secret_key')->defaultNull();
+        $turnstileChildren->scalarNode('site_key')
+            ->defaultNull()
+            ->validate()
+                ->always(static function (mixed $v): ?string {
+                    if ($v !== null && !is_string($v)) {
+                        throw new \InvalidArgumentException('turnstile.site_key must be a string or null.');
+                    }
+
+                    return $v;
+                })
+            ->end();
+        $turnstileChildren->scalarNode('secret_key')
+            ->defaultNull()
+            ->validate()
+                ->always(static function (mixed $v): ?string {
+                    if ($v !== null && !is_string($v)) {
+                        throw new \InvalidArgumentException('turnstile.secret_key must be a string or null.');
+                    }
+
+                    return $v;
+                })
+            ->end();
         $turnstileChildren->floatNode('timeout')->defaultValue(5.0)->min(1.0)->max(30.0);
         $allowedHostnamesNode = $turnstileChildren->arrayNode('allowed_hostnames');
         $allowedHostnamesNode
@@ -334,6 +372,25 @@ final class Configuration implements ConfigurationInterface
     public static function isEnvPlaceholder(mixed $value): bool
     {
         return is_string($value) && preg_match('/^env_[a-f0-9]{16}_\w+_[a-f0-9]{32}\z/i', $value) === 1;
+    }
+
+    public static function containsEnvPlaceholder(mixed $value): bool
+    {
+        return is_string($value) && preg_match('/env_[a-f0-9]{16}_\w+_[a-f0-9]{32}/i', $value) === 1;
+    }
+
+    private static function nullableServiceIdValidator(string $optionPath): \Closure
+    {
+        return static function (mixed $v) use ($optionPath): ?string {
+            if ($v === null || $v === false) {
+                return null;
+            }
+            if (!is_string($v) || trim($v) === '') {
+                throw new \InvalidArgumentException(sprintf('%s must be a non-empty service ID, null, or false.', $optionPath));
+            }
+
+            return trim($v);
+        };
     }
 
     /**

@@ -85,6 +85,7 @@ test('Controller cleans up all event listeners, workers, and abort controllers o
 
 test('CSS exposes compact error message, Turnstile state borders, and reduced-motion rule', () => {
     assert.match(cssCode, /\.liveux-captcha__message\[hidden\]/);
+    assert.match(cssCode, /\.liveux-captcha__icon\[hidden\]/);
     assert.match(cssCode, /\.liveux-captcha:where\(/);
     assert.match(cssCode, /\[data-bs-theme="dark"\] \[data-bs-theme="light"\] \[data-liveux-theme="auto"\]/);
     assert.match(cssCode, /--_liveux-fb-bg:/);
@@ -294,6 +295,9 @@ test('Stimulus controller executes solveAltcha, #setToken, reset, and disconnect
     assert.ok(tokenInput.value.length > 0, 'token input must receive solved base64 payload');
     assert.equal(altchaButton.getAttribute('aria-pressed'), 'true');
     assert.equal(altchaButton.getAttribute('aria-busy'), 'false');
+    assert.equal(altchaIconIdle.hidden, true);
+    assert.equal(altchaIconSpin.hidden, true);
+    assert.equal(altchaIconOk.hidden, false);
     assert.equal(rootEl.classList.contains('liveux-captcha--verified'), true);
     assert.deepEqual(tokenInput._dispatched, ['input', 'change']);
 
@@ -1377,6 +1381,60 @@ test('Stimulus controller executes solveAltcha, #setToken, reset, and disconnect
         assert.notEqual(raceToken.value, 'stale-turnstile-token');
     } finally {
         raceCtrl.disconnect();
+        sandbox.window.__liveuxCaptchaTurnstilePromise = null;
+    }
+
+    // 9. #mountTurnstile() purges browser-restored stale tokens BEFORE loadTurnstileScript() resolves, and #resolveTurnstileLanguage() supports 3-part BCP-47/ICU locales
+    let resolveSlowTurnstile = null;
+    let lastRenderedTurnstileOpts = null;
+    sandbox.window.turnstile = undefined;
+    sandbox.window.__liveuxCaptchaTurnstilePromise = new Promise((resolve) => {
+        resolveSlowTurnstile = resolve;
+    });
+    const slowTsApi = {
+        render: (_box, opts) => {
+            lastRenderedTurnstileOpts = opts;
+            return 'ts-slow-1';
+        },
+        remove: () => {},
+    };
+    const slowRoot = createElementMock();
+    slowRoot.classList.add('liveux-captcha--verified');
+    const slowToken = createElementMock();
+    slowToken.value = 'restored-stale-bfcache-token';
+    const slowBox = createElementMock();
+    slowBox.replaceChildren = () => {};
+    const slowCtrl = new sandbox.CaptchaController(slowRoot);
+    slowCtrl.providerValue = 'turnstile';
+    slowCtrl.localeValue = 'zh_Hans_CN';
+    slowCtrl.hasSiteKeyValue = true;
+    slowCtrl.siteKeyValue = '1x00000000000000000000AA';
+    slowCtrl.hasTurnstileBoxTarget = true;
+    slowCtrl.turnstileBoxTarget = slowBox;
+    slowCtrl.hasTokenInputTarget = true;
+    slowCtrl.tokenInputTarget = slowToken;
+
+    slowCtrl.connect();
+    try {
+        assert.equal(slowToken.value, '', 'Stale token must be cleared synchronously before loadTurnstileScript() finishes');
+        assert.equal(slowRoot.classList.contains('liveux-captcha--verified'), false);
+        sandbox.window.turnstile = slowTsApi;
+        resolveSlowTurnstile(slowTsApi);
+        await new Promise((r) => setTimeout(r, 0));
+        assert.equal(lastRenderedTurnstileOpts?.language, 'zh-cn');
+
+        for (const [inputLocale, expectedLang] of [
+            ['zh_Hant_TW', 'zh-tw'],
+            ['sr_Latn_RS', 'sr'],
+            ['es_419', 'es'],
+        ]) {
+            slowCtrl.localeValue = inputLocale;
+            slowCtrl.localeValueChanged();
+            await new Promise((r) => setTimeout(r, 0));
+            assert.equal(lastRenderedTurnstileOpts?.language, expectedLang);
+        }
+    } finally {
+        slowCtrl.disconnect();
         sandbox.window.__liveuxCaptchaTurnstilePromise = null;
     }
 });

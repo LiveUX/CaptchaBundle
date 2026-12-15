@@ -2,7 +2,8 @@
 
 /* The honeypot wrapper and empty error message use the HTML hidden attribute; this rule guards against CSS resets that override [hidden]. */
 .liveux-captcha__honeypot[hidden],
-.liveux-captcha__message[hidden] {
+.liveux-captcha__message[hidden],
+.liveux-captcha__icon[hidden] {
     display: none !important;
 }
 

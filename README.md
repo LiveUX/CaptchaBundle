@@ -319,8 +319,12 @@ Place `<twig:LiveUX:CaptchaWidget />` inside any `<form>` tag:
 | `inlineChallenge` | `bool\|null` | `altcha.inline_challenge` (`true`) | Embed signed ALTCHA challenge in HTML (`false` for HTTP-cached pages). |
 | `locale` | `string\|null` | Current request locale | Language code passed to Turnstile (e.g. `en`, `tr`). |
 | `class` | `string` | `''` | Extra CSS classes added to the outer wrapper element. |
+| `tokenName` | `string\|null` | `null` | Overrides the hidden token `<input name="...">` (used by `CaptchaType`). |
+| `renderHoneypot` | `bool` | `true` | Renders the hidden honeypot input when `honeypot_enabled` is `true`. |
 | `liveModel` | `string\|null` | `null` | Symfony UX LiveComponent property name for the CAPTCHA token. |
 | `honeypotLiveModel` | `string\|null` | `null` | Symfony UX LiveComponent property name for the honeypot value. |
+| `resetToken` | `bool` | `false` | Emits a fresh `resetNonce` so the Stimulus controller resets a spent token. |
+| `serverError` | `string\|null` | `null` | Server-side error message kept visible inside the widget across LiveComponent re-renders. |
 
 ---
 
@@ -428,6 +432,9 @@ final class ContactType extends AbstractType
                 // 'theme' => 'auto',
                 // 'turnstile_size' => 'normal',
                 // 'inline_challenge' => true,
+                // 'locale' => 'en',
+                // 'widget_class' => 'mt-3',
+                // 'disabled' => false,
             ]);
     }
 }
