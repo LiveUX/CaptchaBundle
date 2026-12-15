@@ -1516,7 +1516,8 @@ final class CaptchaSecurityHardeningTest extends TestCase
                 $subscriber->onCheckPassport(new CheckPassportEvent(new TraceableAuthenticator($passwordlessAuth), $passport));
                 $this->addToAssertionCount(2);
             }
-            $oidcClass = implode('\\', ['Symfony', 'Component', 'Security', 'Http', 'Authenticator', 'OidcLoginAuthenticator']);
+            /** @var string $oidcClass */
+            $oidcClass = 'Symfony\Component\Security\Http\Authenticator\OidcLoginAuthenticator';
             if (class_exists($oidcClass)) {
                 /** @var AuthenticatorInterface $oidcAuth */
                 $oidcAuth = (new \ReflectionClass($oidcClass))->newInstanceWithoutConstructor();
