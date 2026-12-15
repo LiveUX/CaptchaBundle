@@ -328,7 +328,7 @@ self.onmessage = async (e) => {
             b.set(saltBytes);
             return b;
         });
-        for (let start = 0; start <= max; start += batch) {
+        for (let start = 0, round = 1; start <= max; start += batch, round++) {
             const end = Math.min(max, start + batch - 1);
             const promises = [];
             for (let n = start, slot = 0; n <= end; n++, slot++) {
@@ -343,6 +343,7 @@ self.onmessage = async (e) => {
                     return;
                 }
             }
+            if (round % 64 === 0) self.postMessage({ progress: true });
         }
         self.postMessage({ found: -1 });
     } catch {
@@ -1122,12 +1123,13 @@ export default class extends Controller {
                     worker = new Worker(/* webpackIgnore: true */ blobUrl);
                     this._activeWorker = worker;
 
-                    // Fast 1.5s startup watchdog detects silent CSP worker blocks; extends to 15s once worker acknowledges.
+                    // Fast 1.5s startup watchdog detects silent CSP worker blocks. After the worker acknowledges, the 15s watchdog
+                    // restarts on each progress message, so a long solve on a slow device is not killed and restarted on the main thread.
                     watchdog = setTimeout(() => finish(null), 1500);
 
                     worker.onmessage = (e) => {
                         const msg = e.data || {};
-                        if (msg.ready) {
+                        if (msg.ready || msg.progress) {
                             workerAcked = true;
                             if (watchdog !== null) {
                                 clearTimeout(watchdog);

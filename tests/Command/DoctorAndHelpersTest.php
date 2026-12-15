@@ -246,20 +246,19 @@ final class DoctorAndHelpersTest extends TestCase
         $emptyHostCommand = new DoctorCommand(
             new StaticCaptchaSettingsProvider(new CaptchaSettings(provider: CaptchaProvider::ALTCHA, enabledForms: ['login'])),
             $strongAltcha,
-            allowedHostnames: ['   '],
             turnstileService: new TurnstileService(allowedHostnames: ['   ']),
         );
         $emptyHostTester = new CommandTester($emptyHostCommand);
         self::assertSame(Command::SUCCESS, $emptyHostTester->execute(['--skip-self-test' => true]));
         self::assertStringContainsString('Turnstile Hostnames unrestricted', (string) preg_replace('/\s+/', ' ', $emptyHostTester->getDisplay()));
 
-        // Uppercase/whitespace mode & skin and comma-separated fallback allowedHostnames normalize cleanly
+        // Uppercase/whitespace mode & skin and comma-separated TurnstileService allowedHostnames normalize cleanly
         $csvHostCommand = new DoctorCommand(
             new StaticCaptchaSettingsProvider(new CaptchaSettings(provider: CaptchaProvider::ALTCHA, enabledForms: ['login'])),
             $strongAltcha,
             defaultMode: ' COMPACT ',
             defaultSkin: ' SHADCN ',
-            allowedHostnames: ['EXAMPLE.COM., www.example.com'],
+            turnstileService: new TurnstileService(allowedHostnames: ['EXAMPLE.COM., www.example.com']),
         );
         $csvHostTester = new CommandTester($csvHostCommand);
         self::assertSame(Command::SUCCESS, $csvHostTester->execute(['--skip-self-test' => true]));

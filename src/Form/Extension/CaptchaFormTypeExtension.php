@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace LiveUX\CaptchaBundle\Form\Extension;
 
+use LiveUX\CaptchaBundle\EventSubscriber\LiveComponentRenderSubscriber;
 use LiveUX\CaptchaBundle\Form\CaptchaType;
 use Symfony\Component\Form\AbstractTypeExtension;
 use Symfony\Component\Form\Extension\Core\Type\FormType;
@@ -95,7 +96,7 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
                 return;
             }
 
-            if ($requestStack?->getCurrentRequest()?->attributes->get('_component_default_action') === true) {
+            if (LiveComponentRenderSubscriber::isRenderOnlySubmit($requestStack?->getCurrentRequest())) {
                 return;
             }
 

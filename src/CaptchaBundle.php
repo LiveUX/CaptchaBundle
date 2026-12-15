@@ -11,6 +11,7 @@ use LiveUX\CaptchaBundle\DataCollector\CaptchaDataCollector;
 use LiveUX\CaptchaBundle\DependencyInjection\Compiler\LiveUXProfilerHubPass;
 use LiveUX\CaptchaBundle\DependencyInjection\Configuration;
 use LiveUX\CaptchaBundle\Enum\CaptchaProvider;
+use LiveUX\CaptchaBundle\EventSubscriber\LiveComponentRenderSubscriber;
 use LiveUX\CaptchaBundle\EventSubscriber\LoginCaptchaSubscriber;
 use LiveUX\CaptchaBundle\Form\CaptchaType;
 use LiveUX\CaptchaBundle\Form\Extension\CaptchaFormTypeExtension;
@@ -249,6 +250,9 @@ final class CaptchaBundle extends AbstractBundle
                 ->autowire()
                 ->autoconfigure()
                 ->arg('$serverParams', service('form.server_params')->nullOnInvalid());
+
+            $services->set(LiveComponentRenderSubscriber::class)
+                ->autoconfigure();
         }
 
         if (class_exists(Command::class)) {
@@ -261,7 +265,6 @@ final class CaptchaBundle extends AbstractBundle
                     '$defaultMode' => $defaultMode,
                     '$defaultSkin' => $defaultSkin,
                     '$hasRateLimiter' => $rateLimiterRef !== null,
-                    '$allowedHostnames' => $turnstileAllowedHostnames,
                     '$loginRoutes' => $loginRoutes,
                 ]);
         }

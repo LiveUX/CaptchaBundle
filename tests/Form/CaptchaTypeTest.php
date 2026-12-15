@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace LiveUX\CaptchaBundle\Tests\Form;
 
 use LiveUX\CaptchaBundle\Enum\CaptchaProvider;
+use LiveUX\CaptchaBundle\EventSubscriber\LiveComponentRenderSubscriber;
 use LiveUX\CaptchaBundle\Form\CaptchaType;
 use LiveUX\CaptchaBundle\Form\Extension\CaptchaFormTypeExtension;
 use LiveUX\CaptchaBundle\Model\CaptchaSettings;
@@ -21,6 +22,8 @@ use Symfony\Component\Form\PreloadedExtension;
 use Symfony\Component\HttpClient\MockHttpClient;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\RequestStack;
+use Symfony\Component\HttpKernel\Event\ViewEvent;
+use Symfony\Component\HttpKernel\HttpKernelInterface;
 use Symfony\Component\OptionsResolver\Exception\InvalidOptionsException;
 
 final class CaptchaTypeTest extends TestCase
@@ -171,6 +174,74 @@ final class CaptchaTypeTest extends TestCase
         self::assertTrue($mainRenderedView->vars['captcha_token_used'], 'Token checked in a _batch sub-request must reset widget when rendered on main request');
         self::assertSame('', $mainRenderedView->vars['value']);
         $requestStack->pop();
+    }
+
+    public function testLiveComponentRenderAfterCustomActionDoesNotConsumeToken(): void
+    {
+        $altcha = new AltchaService('form-test-secret', new ArrayAdapter(), 600);
+        $verifier = new CaptchaVerifier(
+            new StaticCaptchaSettingsProvider(new CaptchaSettings(
+                provider: CaptchaProvider::ALTCHA,
+                altchaDifficulty: 5000,
+                enabledForms: ['contact'],
+            )),
+            $altcha,
+            new TurnstileService(new MockHttpClient()),
+        );
+        $requestStack = new RequestStack();
+        $factory = Forms::createFormFactoryBuilder()
+            ->addExtension(new PreloadedExtension([new CaptchaType($verifier, $requestStack)], []))
+            ->addTypeExtension(new CaptchaFormTypeExtension(requestStack: $requestStack))
+            ->getFormFactory();
+        $createForm = static fn () => $factory->createBuilder(FormType::class)
+            ->add('name', TextType::class)
+            ->add('captcha', CaptchaType::class, ['form_code' => 'contact'])
+            ->getForm();
+        $subscriber = new LiveComponentRenderSubscriber();
+        $kernel = self::createStub(HttpKernelInterface::class);
+
+        $payload = $this->solveChallenge($altcha->createChallenge(5000, 'contact'));
+        self::assertNotNull($payload);
+
+        // A custom LiveAction (e.g. addCollectionItem) that does not submit the form: ComponentWithFormTrait::submitFormOnRender()
+        // submits it during kernel.view, after the action ran. That render-only submit must not verify or spend the token.
+        $actionRequest = Request::create('/_components/ContactForm/addItem', 'POST');
+        $actionRequest->attributes->set('_live_component', 'ContactForm');
+        $actionRequest->attributes->set('_live_action', 'addItem');
+        $requestStack->push($actionRequest);
+        $subscriber->onKernelView(new ViewEvent($kernel, $actionRequest, HttpKernelInterface::MAIN_REQUEST, null));
+
+        $renderForm = $createForm();
+        $renderForm->submit(['name' => 'Jane Doe', 'captcha' => $payload]);
+        self::assertTrue($renderForm->isValid());
+        $renderView = $renderForm->createView()['captcha'];
+        self::assertFalse($renderView->vars['captcha_token_used'], 'A render-only submit must not reset the widget');
+        self::assertSame($payload, $renderView->vars['value']);
+
+        $emptyRenderForm = $createForm();
+        $emptyRenderForm->submit(['name' => 'Jane Doe', 'captcha' => '']);
+        self::assertTrue($emptyRenderForm->isValid(), 'A render-only submit must not add a CAPTCHA error before the user saves');
+        $requestStack->pop();
+
+        // The save LiveAction submits the form in the controller, before kernel.view, so it is still verified.
+        $saveRequest = Request::create('/_components/ContactForm/save', 'POST');
+        $saveRequest->attributes->set('_live_component', 'ContactForm');
+        $saveRequest->attributes->set('_live_action', 'save');
+        $requestStack->push($saveRequest);
+        $saveForm = $createForm();
+        $saveForm->submit(['name' => 'Jane Doe', 'captcha' => $payload]);
+        self::assertTrue($saveForm->isValid(), 'The token kept by the render-only submit must still be accepted on save');
+
+        $replayForm = $createForm();
+        $replayForm->submit(['name' => 'Jane Doe', 'captcha' => $payload]);
+        self::assertFalse($replayForm->isValid());
+        $requestStack->pop();
+
+        // Requests outside LiveComponent are never marked.
+        $plainRequest = Request::create('/contact', 'POST');
+        $subscriber->onKernelView(new ViewEvent($kernel, $plainRequest, HttpKernelInterface::MAIN_REQUEST, null));
+        self::assertFalse(LiveComponentRenderSubscriber::isRenderOnlySubmit($plainRequest));
+        self::assertFalse(LiveComponentRenderSubscriber::isRenderOnlySubmit(null));
     }
 
     public function testTokenSubmittedUnderFieldNameIsVerifiedAndThemeBindsFieldName(): void

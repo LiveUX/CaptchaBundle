@@ -35,8 +35,7 @@ final class DoctorCommand extends Command
     private readonly array $loginRoutes;
 
     /**
-     * @param array<array-key, mixed> $allowedHostnames
-     * @param array<string, mixed>    $loginRoutes
+     * @param array<string, mixed> $loginRoutes
      */
     public function __construct(
         private readonly CaptchaSettingsProviderInterface $settingsProvider,
@@ -46,7 +45,6 @@ final class DoctorCommand extends Command
         ?string $defaultMode = 'checkbox',
         ?string $defaultSkin = 'default',
         private readonly bool $hasRateLimiter = false,
-        private readonly array $allowedHostnames = [],
         private readonly ?TurnstileService $turnstileService = null,
         array $loginRoutes = [],
     ) {
@@ -101,23 +99,7 @@ final class DoctorCommand extends Command
             }
         }
 
-        if ($this->turnstileService !== null && $this->turnstileService->getAllowedHostnames() !== []) {
-            $resolvedHostnames = $this->turnstileService->getAllowedHostnames();
-        } else {
-            $fallbackHosts = [];
-            foreach ($this->allowedHostnames as $rawHost) {
-                if (!is_string($rawHost)) {
-                    continue;
-                }
-                foreach (explode(',', $rawHost) as $part) {
-                    $cleanHost = rtrim(strtolower(trim($part)), '.');
-                    if ($cleanHost !== '') {
-                        $fallbackHosts[] = $cleanHost;
-                    }
-                }
-            }
-            $resolvedHostnames = array_values(array_unique($fallbackHosts));
-        }
+        $resolvedHostnames = $this->turnstileService?->getAllowedHostnames() ?? [];
 
         $io->definitionList(
             ['Settings Provider' => $this->settingsProvider::class],

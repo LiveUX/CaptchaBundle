@@ -34,6 +34,7 @@ use Symfony\Component\HttpFoundation\RequestStack;
 use Symfony\Component\Lock\LockFactory;
 use Symfony\Component\Lock\Store\InMemoryStore;
 use Symfony\Component\OptionsResolver\Exception\InvalidOptionsException;
+use Symfony\Component\RateLimiter\CompoundRateLimiterFactory;
 use Symfony\Component\RateLimiter\RateLimiterFactory;
 use Symfony\Component\RateLimiter\Storage\InMemoryStorage;
 use Symfony\Component\RateLimiter\Storage\StorageInterface;
@@ -366,6 +367,20 @@ final class CaptchaSecurityHardeningTest extends TestCase
         self::assertSame(429, $res2->getStatusCode());
         self::assertNotNull($res2->headers->get('Retry-After'));
         self::assertSame(1, $settingsCalls, 'Rate-limited requests must not query the settings provider.');
+
+        // symfony/rate-limiter 7.3+ builds `policy: compound` limiters as CompoundRateLimiterFactory, which is not a RateLimiterFactory.
+        if (class_exists(CompoundRateLimiterFactory::class)) {
+            $compoundController = new AltchaChallengeController(
+                new AltchaService('strong-secret', new ArrayAdapter()),
+                $countingProvider,
+                new CompoundRateLimiterFactory([
+                    new RateLimiterFactory(['id' => 'test_compound_a', 'policy' => 'fixed_window', 'limit' => 1, 'interval' => '1 minute'], new InMemoryStorage()),
+                    new RateLimiterFactory(['id' => 'test_compound_b', 'policy' => 'fixed_window', 'limit' => 5, 'interval' => '1 hour'], new InMemoryStorage()),
+                ]),
+            );
+            self::assertSame(200, $compoundController(Request::create('/_captcha/altcha-challenge?form=login', 'GET'))->getStatusCode());
+            self::assertSame(429, $compoundController(Request::create('/_captcha/altcha-challenge?form=login', 'GET'))->getStatusCode());
+        }
     }
 
     public function testConfigurationRejectsIdenticalTokenAndHoneypotFields(): void

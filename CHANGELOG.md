@@ -5,6 +5,9 @@ All notable changes to `liveux/captcha-bundle` will be documented in this file.
 ## [Unreleased]
 
 ### Bug Fixes
+- Skip CAPTCHA verification when LiveComponent submits a form only to re-render it after a custom `#[LiveAction]` or `#[LiveListener]` (for example `addCollectionItem`), so the single-use token is still valid when the save action runs.
+- Accept `RateLimiterFactoryInterface` services in `AltchaChallengeController`, so `policy: compound` rate limiters (symfony/rate-limiter 7.3+) no longer make the challenge endpoint return HTTP 500.
+- Restart the ALTCHA Web Worker watchdog on progress messages, so long solves on slow devices are no longer stopped after 15 seconds and restarted on the main thread.
 - Preserve runtime `%env(...)%` placeholders and unset environment variables across enum, string, array, and nullable settings, and reject literal empty YAML values at configuration load time.
 - Read query parameters in `CaptchaVerifier` for `GET`, `HEAD`, and `TRACE` non-JSON forms, and inherit custom `CaptchaVerifier` field names in `LoginCaptchaSubscriber` and `CaptchaType`.
 - Preserve already-solved inline-only ALTCHA tokens across DOM reparenting when client clocks run ahead, and remove premature five-second expiry trimming.
@@ -27,6 +30,7 @@ All notable changes to `liveux/captcha-bundle` will be documented in this file.
 - Clear browser-restored or stale Turnstile tokens synchronously before `api.js` loads, pre-allocate PoW solver buffers, and retry Turnstile `5xx` and `52x` responses.
 - Memoize CSP worker script blocks and track host Twig override directories.
 - Skip non-array service tag attributes in `LiveUXProfilerHubPass`, and raise static analysis to PHPStan level 10.
+- Remove the unused `$allowedHostnames` argument of `DoctorCommand`. The command reads the hostnames from `TurnstileService`.
 
 ### Documentation
 - Document all `CaptchaWidget` props (`tokenName`, `renderHoneypot`, `resetToken`, `serverError`) and extra `CaptchaType` options (`locale`, `widget_class`, `disabled`) in English and Turkish READMEs.

@@ -14,6 +14,7 @@ use Symfony\Component\HttpFoundation\JsonResponse;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\Response;
 use Symfony\Component\RateLimiter\RateLimiterFactory;
+use Symfony\Component\RateLimiter\RateLimiterFactoryInterface;
 use Symfony\Contracts\Translation\TranslatorInterface;
 
 final readonly class AltchaChallengeController
@@ -29,7 +30,8 @@ final readonly class AltchaChallengeController
     public function __construct(
         private AltchaService $altchaService,
         private CaptchaSettingsProviderInterface $settingsProvider,
-        private ?RateLimiterFactory $rateLimiter = null,
+        // RateLimiterFactoryInterface exists since symfony/rate-limiter 7.3, where `policy: compound` limiters are CompoundRateLimiterFactory.
+        private RateLimiterFactory|RateLimiterFactoryInterface|null $rateLimiter = null,
         private ?TranslatorInterface $translator = null,
         private ?ClockInterface $clock = null,
         private ?LoggerInterface $logger = null,

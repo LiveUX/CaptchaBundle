@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace LiveUX\CaptchaBundle\Form;
 
+use LiveUX\CaptchaBundle\EventSubscriber\LiveComponentRenderSubscriber;
 use LiveUX\CaptchaBundle\Service\CaptchaVerifier;
 use Symfony\Component\Form\AbstractType;
 use Symfony\Component\Form\FormBuilderInterface;
@@ -58,9 +59,9 @@ final class CaptchaType extends AbstractType
 
             $request = $this->requestStack->getCurrentRequest();
 
-            // ComponentWithFormTrait submits the whole form on every plain LiveComponent re-render.
+            // LiveComponent submits the form to re-render it: on the default action and in submitFormOnRender() after other actions.
             // Verifying there would use up the single-use token before the LiveAction that saves the form runs.
-            if ($request?->attributes->get('_component_default_action') === true) {
+            if (LiveComponentRenderSubscriber::isRenderOnlySubmit($request)) {
                 return;
             }
 
@@ -157,7 +158,7 @@ final class CaptchaType extends AbstractType
         $mainChecked = $this->requestStack->getMainRequest()?->attributes->get(self::CHECKED_ATTRIBUTE);
         $submittedDirectly = $form->isSubmitted()
             && !$isDisabled
-            && $currentRequest?->attributes->get('_component_default_action') !== true;
+            && !LiveComponentRenderSubscriber::isRenderOnlySubmit($currentRequest);
         $view->vars['captcha_token_used'] = $submittedDirectly
             || (is_array($currentChecked) && isset($currentChecked[$key]))
             || (is_array($mainChecked) && isset($mainChecked[$key]));
