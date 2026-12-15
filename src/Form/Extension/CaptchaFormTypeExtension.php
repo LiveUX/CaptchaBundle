@@ -25,6 +25,11 @@ use Symfony\Component\HttpFoundation\RequestStack;
  */
 final class CaptchaFormTypeExtension extends AbstractTypeExtension
 {
+    /**
+     * @var ?\WeakMap<FormInterface, array{honeypot: string, honeypotHandled: bool, hasAuxToken: bool, auxToken: string, auxTokenConsumed: bool}>
+     */
+    private static ?\WeakMap $capturedRootState = null;
+
     private readonly ServerParams $serverParams;
     private readonly ?RequestStack $requestStack;
     private readonly string $tokenField;
@@ -59,12 +64,13 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
         $serverParams = $this->serverParams;
         $tokenField = $this->tokenField;
         $honeypotField = $this->honeypotField;
-        /** @var \WeakMap<FormInterface, string> $inlineHoneypots */
-        $inlineHoneypots = new \WeakMap();
 
         // Run at priority -256 so dynamic CaptchaType fields added by user PRE_SUBMIT listeners (priority 0) are also enforced on PATCH.
-        $builder->addEventListener(FormEvents::PRE_SUBMIT, static function (FormEvent $event) use ($serverParams, $tokenField, $honeypotField, $inlineHoneypots): void {
+        $builder->addEventListener(FormEvents::PRE_SUBMIT, static function (FormEvent $event) use ($serverParams, $tokenField, $honeypotField): void {
             $form = $event->getForm();
+            if ($form->isRoot()) {
+                unset(self::rootStateMap()[$form]);
+            }
             $data = $event->getData();
             if (
                 $data === null
@@ -84,19 +90,53 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
             $patched = false;
 
             if ($isArray && $form->isRoot() && self::hasEnabledCaptchaDescendant($form)) {
-                foreach ([$tokenField, 'cf-turnstile-response'] as $auxKey) {
-                    if (!$form->has($auxKey) && array_key_exists($auxKey, $data)) {
-                        unset($data[$auxKey]);
-                        $patched = true;
-                    }
+                $capturedHoneypot = '';
+                $hasPrimaryAux = false;
+                $primaryAux = '';
+                $hasTurnstileAux = false;
+                $turnstileAux = '';
+
+                if (!$form->has($tokenField) && array_key_exists($tokenField, $data)) {
+                    $rawToken = $data[$tokenField];
+                    $hasPrimaryAux = true;
+                    $primaryAux = $rawToken === null ? '' : (is_string($rawToken) ? trim($rawToken) : '__non_string_token__');
+                    unset($data[$tokenField]);
+                    $patched = true;
+                }
+                if ($tokenField !== 'cf-turnstile-response' && !$form->has('cf-turnstile-response') && array_key_exists('cf-turnstile-response', $data)) {
+                    $rawTurnstile = $data['cf-turnstile-response'];
+                    $hasTurnstileAux = true;
+                    $turnstileAux = is_string($rawTurnstile) ? trim($rawTurnstile) : '';
+                    unset($data['cf-turnstile-response']);
+                    $patched = true;
                 }
                 if (!$form->has($honeypotField) && array_key_exists($honeypotField, $data)) {
                     $rawHoneypot = $data[$honeypotField];
                     if ($rawHoneypot !== null && $rawHoneypot !== '') {
-                        $inlineHoneypots[$form] = is_string($rawHoneypot) ? $rawHoneypot : '__non_string_honeypot__';
+                        $capturedHoneypot = is_string($rawHoneypot) ? $rawHoneypot : '__non_string_honeypot__';
                     }
                     unset($data[$honeypotField]);
                     $patched = true;
+                }
+
+                $hasAuxToken = $hasPrimaryAux || $hasTurnstileAux;
+                $auxToken = '';
+                if ($hasPrimaryAux) {
+                    if ($primaryAux !== '__non_string_token__') {
+                        $auxToken = $primaryAux !== '' ? $primaryAux : ($hasTurnstileAux ? $turnstileAux : '');
+                    }
+                } elseif ($hasTurnstileAux) {
+                    $auxToken = $turnstileAux;
+                }
+
+                if ($capturedHoneypot !== '' || $hasAuxToken) {
+                    self::rootStateMap()[$form] = [
+                        'honeypot' => $capturedHoneypot,
+                        'honeypotHandled' => false,
+                        'hasAuxToken' => $hasAuxToken,
+                        'auxToken' => $auxToken,
+                        'auxTokenConsumed' => false,
+                    ];
                 }
             }
 
@@ -127,7 +167,7 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
         // triggers TransformationFailedException before child fields run POST_SUBMIT, leaving isValid() true with 0 errors.
         $requestStack = $this->requestStack;
         $captchaVerifier = $this->captchaVerifier;
-        $builder->addEventListener(FormEvents::POST_SUBMIT, static function (FormEvent $event) use ($requestStack, $captchaVerifier, $inlineHoneypots): void {
+        $builder->addEventListener(FormEvents::POST_SUBMIT, static function (FormEvent $event) use ($requestStack, $captchaVerifier): void {
             $form = $event->getForm();
             if (!$form->isSubmitted() || $form->isDisabled()) {
                 return;
@@ -145,7 +185,9 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
                 return;
             }
 
-            if (isset($inlineHoneypots[$form]) && count($form->getErrors(true)) === 0) {
+            $state = self::rootStateMap()[$form] ?? null;
+            if ($state !== null && $state['honeypot'] !== '' && !$state['honeypotHandled']) {
+                self::markHoneypotHandled($form);
                 $honeypotEnabled = true;
                 if ($captchaVerifier !== null) {
                     try {
@@ -156,12 +198,73 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
                 }
                 if ($honeypotEnabled) {
                     $message = $captchaVerifier !== null
-                        ? ($captchaVerifier->verify('', 'default', null, $inlineHoneypots[$form]) ?? 'Security verification failed. Please refresh the page and try again.')
+                        ? ($captchaVerifier->verify('', 'default', $requestStack?->getCurrentRequest()?->getClientIp(), $state['honeypot']) ?? 'Security verification failed. Please refresh the page and try again.')
                         : 'Security verification failed. Please refresh the page and try again.';
                     $form->addError(new FormError($message));
                 }
             }
         }, -256);
+    }
+
+    /**
+     * @internal
+     */
+    public static function getCapturedHoneypot(FormInterface $rootForm): string
+    {
+        return self::rootStateMap()[$rootForm]['honeypot'] ?? '';
+    }
+
+    /**
+     * @internal
+     */
+    public static function markHoneypotHandled(FormInterface $rootForm): void
+    {
+        $map = self::rootStateMap();
+        if (isset($map[$rootForm])) {
+            $entry = $map[$rootForm];
+            $entry['honeypotHandled'] = true;
+            $map[$rootForm] = $entry;
+        }
+    }
+
+    /**
+     * @internal
+     */
+    public static function peekCapturedToken(FormInterface $rootForm): ?string
+    {
+        $entry = self::rootStateMap()[$rootForm] ?? null;
+        if ($entry === null || !$entry['hasAuxToken'] || $entry['auxTokenConsumed']) {
+            return null;
+        }
+
+        return $entry['auxToken'];
+    }
+
+    /**
+     * @internal
+     */
+    public static function markCapturedTokenConsumed(FormInterface $rootForm): void
+    {
+        $map = self::rootStateMap();
+        if (isset($map[$rootForm])) {
+            $entry = $map[$rootForm];
+            $entry['auxTokenConsumed'] = true;
+            $map[$rootForm] = $entry;
+        }
+    }
+
+    /**
+     * @return \WeakMap<FormInterface, array{honeypot: string, honeypotHandled: bool, hasAuxToken: bool, auxToken: string, auxTokenConsumed: bool}>
+     */
+    private static function rootStateMap(): \WeakMap
+    {
+        if (self::$capturedRootState === null) {
+            /** @var \WeakMap<FormInterface, array{honeypot: string, honeypotHandled: bool, hasAuxToken: bool, auxToken: string, auxTokenConsumed: bool}> $map */
+            $map = new \WeakMap();
+            self::$capturedRootState = $map;
+        }
+
+        return self::$capturedRootState;
     }
 
     private static function isInvokedByRequestHandler(): bool

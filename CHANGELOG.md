@@ -5,23 +5,23 @@ All notable changes to `liveux/captcha-bundle` will be documented in this file.
 ## [Unreleased]
 
 ### Bug Fixes
-- Strip auxiliary honeypot and CAPTCHA token inputs (`_hp_website`, `_captcha_token`, `cf-turnstile-response`) from submitted `extraData` on unnamed root Symfony forms (`createNamed('', ...)` or empty `getBlockPrefix()`), while still rejecting filled honeypots on programmatic submissions without an active HTTP `Request`.
+- Strip auxiliary honeypot and CAPTCHA token inputs (`_hp_website`, `_captcha_token`, `cf-turnstile-response`) from submitted `extraData` on root Symfony forms, forward stripped honeypots and single-use fallback tokens directly to `CaptchaType` before token verification runs, and honor custom per-instance `tokenField` overrides in `CaptchaVerifier::extractHoneypotValue()`.
 - Detect `ComponentWithFormTrait` LiveComponent forms across `#[PostMount]`, Twig rendering (`CaptchaLiveFormProbe`), `_mounted_component` AJAX requests, and `data-live-props-value` without recursing into `getFormName()` while `$formView` is `null` (even when `getDataModelValue()` returns `null` or `data-model` is passed via `form_start()`), and avoid setting an invalid `data-model` or bubbling `input` and `change` events on unbound `<twig:LiveUX:CaptchaWidget />` fields inside `<form data-model="*">`.
 - Skip CAPTCHA verification when LiveComponent submits a form only to re-render it after a custom `#[LiveAction]`, `#[LiveListener]`, or HTTP 422 `UnprocessableEntityHttpException` (for example `addCollectionItem` or custom action validation), so the single-use token is still valid when the save action runs.
 - Accept `RateLimiterFactoryInterface` services in `AltchaChallengeController`, so `policy: compound` rate limiters (symfony/rate-limiter 7.3+) no longer make the challenge endpoint return HTTP 500.
 - Restart the ALTCHA Web Worker watchdog on progress messages, so long solves on slow devices are no longer stopped after 15 seconds and restarted on the main thread.
 - Preserve runtime `%env(...)%` placeholders and unset environment variables across enum, string, array, and nullable settings, and reject literal empty YAML values at configuration load time.
-- Read query parameters in `CaptchaVerifier` for real `GET`, `HEAD`, `OPTIONS`, and `TRACE` non-JSON forms, and inherit custom `CaptchaVerifier` field names in `LoginCaptchaSubscriber` and `CaptchaType`.
+- Read query parameters in `CaptchaVerifier` for real `GET`, `HEAD`, `OPTIONS`, and `TRACE` requests (including `#[Route(format: 'json')]` actions), and inherit custom `CaptchaVerifier` field names in `LoginCaptchaSubscriber` and `CaptchaType`.
 - Preserve already-solved inline-only ALTCHA tokens across DOM reparenting when client clocks run ahead, and remove premature five-second expiry trimming.
 - Guard Turnstile widget mounts with a generation counter during `api.js` loading, catch synchronous Trusted Types or DOM errors in `loadTurnstileScript()` without leaking timers or caching a rejected promise, clean up active widgets on provider changes, and recover from widget reset failures or undefined widget IDs.
 - Resolve Turnstile and localized login routes for multi-part ICU locales (such as `zh_Hans_CN` and `sr_Latn_RS`) and preserve hyphenated `login_routes` keys.
-- Omit empty wrapper markup in `liveux_captcha_row` and disabled `CaptchaType` fields when verification is inactive, and respect disabled `asset_mapper` configuration.
+- Omit empty wrapper markup in `liveux_captcha_row` and disabled `CaptchaType` fields when verification is inactive, and respect scalar boolean `asset_mapper: true` / `asset_mapper: false` and `framework.asset_mapper` alias configuration in Symfony 8.2.
 - Support nested `.dark`, `.light`, `data-bs-theme`, `data-theme`, and `data-liveux-theme` ancestors (skipping intermediate non-light/dark values such as `auto`), `dark` and `forced-colors` CSS skins, RTL and font inheritance, and `<fieldset disabled>` `focusin` attachment.
 - Guard missing `_profiler` routes and null collectors in profiler toolbar templates, merge multi-bundle LiveUX profiler hub panels, and improve `liveux:captcha:doctor` diagnostics for invalid form codes, missing ALTCHA routes, and weak `APP_SECRET` values.
 
 ### Security
 - Check `Request::getRealMethod()` and `CredentialsInterface` passport badges in `LoginCaptchaSubscriber` so `X-HTTP-Method-Override: OPTIONS` on `POST`, HTTP `QUERY` bodies, and custom credential-checking authenticators on `GET` cannot bypass CAPTCHA, while skipping `AbstractPreAuthenticatedAuthenticator` and Symfony 8 `OidcLoginAuthenticator`.
-- Parse the `Content-Type` MIME essence before `;` in `CaptchaVerifier`, preserve `$request->request` form fields on `#[Route(format: 'json')]` actions, and check `$request->request` honeypots even when `Content-Length` headers or JSON bodies are malformed, preventing `Content-Type` parameter spoofing or header/body mismatches from bypassing honeypot checks.
+- Parse the `Content-Type` MIME essence before `;` in `CaptchaVerifier`, preserve `$request->request` form fields (and `$request->query` fields on `GET`, `HEAD`, `OPTIONS`, and `TRACE`) on `#[Route(format: 'json')]` or `Content-Type: application/json` requests, and check query/form honeypots even when `Content-Length` headers or JSON bodies are malformed, preventing `Content-Type` spoofing or header/body mismatches from bypassing honeypot checks.
 - Unwrap `TraceableAuthenticator` decorators in `LoginCaptchaSubscriber`, so `GET` `form_login` (`post_only: false`) and `json_login` checks cannot be bypassed when the Symfony Security profiler is enabled, and passwordless authenticators (`LoginLinkAuthenticator`, `AccessTokenAuthenticator`, `RememberMeAuthenticator`, `X509Authenticator`, `RemoteUserAuthenticator`) are still skipped on `POST`.
 - Terminate ALTCHA salt values before the expiry delimiter to prevent expiry forgery, enforce scope bounds and replay key length limits, and harden atomic replay locking.
 - Reject invalid, blank, or wildcard `formCode` values, non-string primary tokens, scalar or array field bypasses, non-POST `json_login` bypasses, and partial `PATCH` or direct `$form->submit(null, false)` `post_max_size` bypasses.
@@ -36,6 +36,7 @@ All notable changes to `liveux/captcha-bundle` will be documented in this file.
 - Memoize CSP worker script blocks and track host Twig override directories.
 - Skip non-array service tag attributes in `LiveUXProfilerHubPass`, and raise static analysis to PHPStan level 10.
 - Remove the unused `$allowedHostnames` argument of `DoctorCommand`. The command reads the hostnames from `TurnstileService`.
+- Cancel in-flight ALTCHA Web Worker solves and guard stale mount callbacks in the interactive `index.html` playground when controls remount the widget.
 
 ### Documentation
 - Document all `CaptchaWidget` props (`tokenName`, `renderHoneypot`, `resetToken`, `serverError`) and extra `CaptchaType` options (`locale`, `widget_class`, `disabled`) in English and Turkish READMEs.

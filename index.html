@@ -1162,7 +1162,7 @@
         };
       `;
 
-      async function solveChallengeInMainThread(challengeData) {
+      async function solveChallengeInMainThread(challengeData, isCancelled = () => false) {
         const target = new Uint8Array(challengeData.challenge.length >> 1);
         for (let i = 0; i < target.length; i++) {
           target[i] = parseInt(challengeData.challenge.slice(i * 2, i * 2 + 2), 16);
@@ -1176,6 +1176,7 @@
           return b;
         });
         for (let start = 0; start <= challengeData.maxnumber; start += batch) {
+          if (isCancelled()) return -1;
           const end = Math.min(challengeData.maxnumber, start + batch - 1);
           const promises = [];
           for (let n = start, slot = 0; n <= end; n++, slot++) {
@@ -1198,7 +1199,7 @@
         return -1;
       }
 
-      async function solveChallengeInWorker(challengeData) {
+      async function solveChallengeInWorker(challengeData, isCancelled = () => false) {
         if (typeof Worker !== 'undefined' && typeof Blob !== 'undefined' && typeof URL !== 'undefined') {
           const workerFound = await new Promise((resolve) => {
             if (state.worker) {
@@ -1249,11 +1250,14 @@
               finish(null);
             }
           });
+          if (isCancelled()) {
+            return -1;
+          }
           if (workerFound !== null) {
             return workerFound;
           }
         }
-        return solveChallengeInMainThread(challengeData);
+        return solveChallengeInMainThread(challengeData, isCancelled);
       }
 
       async function verifyAltchaPayload(payloadBase64, expectedScope) {
@@ -1362,7 +1366,7 @@
         list.prepend(item);
       }
 
-      function buildAltchaDom() {
+      function buildAltchaDom(seq) {
         const root = document.createElement('div');
         const classes = state.skin === 'unstyled'
           ? ''
@@ -1425,17 +1429,21 @@
           if (visualState !== 'idle') root.classList.add(`liveux-captcha--${visualState}`);
         };
 
+        const isCancelled = () => seq !== mountSeq || !root.isConnected;
+
         root._setVisual = setVisual;
         root._solve = async () => {
-          if (state.solving) return false;
+          if (isCancelled() || state.solving) return false;
           if ($('captchaTokenInput').value !== '') return true;
           state.solving = true;
           setVisual('loading', t('altchaLoading'), t('altchaStatusLoading'));
           const t0 = performance.now();
           try {
             const challengeData = await createSignedChallenge(state.difficulty, state.scopeEnabled ? 'login' : null);
+            if (isCancelled()) return false;
             state.lastChallenge = challengeData;
-            const found = await solveChallengeInWorker(challengeData);
+            const found = await solveChallengeInWorker(challengeData, isCancelled);
+            if (isCancelled()) return false;
             const elapsed = performance.now() - t0;
             if (found < 0) throw new Error('Unsolved');
             const payloadObj = {
@@ -1455,11 +1463,15 @@
             preview.textContent = `ALTCHA Token (decoded): number=${found}, salt=${challengeData.salt}, sig=${challengeData.signature.slice(0, 16)}...`;
             return true;
           } catch {
-            $('captchaTokenInput').value = '';
-            setVisual('error', t('altchaIdle'), t('altchaMissing'));
+            if (!isCancelled()) {
+              $('captchaTokenInput').value = '';
+              setVisual('error', t('altchaIdle'), t('altchaMissing'));
+            }
             return false;
           } finally {
-            state.solving = false;
+            if (seq === mountSeq) {
+              state.solving = false;
+            }
           }
         };
 
@@ -1471,6 +1483,11 @@
 
       async function mountWidget() {
         const seq = ++mountSeq;
+        if (state.worker) {
+          try { state.worker.terminate(); } catch {}
+          state.worker = null;
+        }
+        state.solving = false;
         const mount = $('widgetMount');
         state.lastPayload = null;
         $('captchaTokenInput').value = '';
@@ -1495,7 +1512,7 @@
           note.textContent = t('disabledNotice');
           mount.appendChild(note);
         } else if (state.provider === 'altcha') {
-          const altchaRoot = buildAltchaDom();
+          const altchaRoot = buildAltchaDom(seq);
           mount.appendChild(altchaRoot);
           if (state.mode === 'auto' || state.mode === 'invisible') {
             void altchaRoot._solve();
@@ -1526,6 +1543,7 @@
               language: state.lang,
               action: 'login',
               callback: (token) => {
+                if (seq !== mountSeq || !box.isConnected) return;
                 root.classList.remove('liveux-captcha--error');
                 root.classList.add('liveux-captcha--verified');
                 state.lastPayload = token;
@@ -1535,17 +1553,29 @@
                 preview.textContent = `Turnstile Token: ${token.slice(0, 48)}... (action="login")`;
               },
               'expired-callback': () => {
+                if (seq !== mountSeq || !box.isConnected) return;
                 root.classList.remove('liveux-captcha--verified');
+                state.lastPayload = null;
                 $('captchaTokenInput').value = '';
+                $('payloadPreview').style.display = 'none';
+                $('payloadPreview').textContent = '';
               },
               'timeout-callback': () => {
+                if (seq !== mountSeq || !box.isConnected) return;
                 root.classList.remove('liveux-captcha--verified');
+                state.lastPayload = null;
                 $('captchaTokenInput').value = '';
+                $('payloadPreview').style.display = 'none';
+                $('payloadPreview').textContent = '';
               },
               'error-callback': () => {
+                if (seq !== mountSeq || !box.isConnected) return;
                 root.classList.remove('liveux-captcha--verified');
                 root.classList.add('liveux-captcha--error');
+                state.lastPayload = null;
                 $('captchaTokenInput').value = '';
+                $('payloadPreview').style.display = 'none';
+                $('payloadPreview').textContent = '';
                 showAlert('err', t('tsError'));
               },
             };
@@ -1554,6 +1584,7 @@
             }
             state.turnstileWidgetId = ts.render(box, tsOptions);
           } catch {
+            if (seq !== mountSeq || !box.isConnected) return;
             root.classList.add('liveux-captcha--error');
             const p = document.createElement('p');
             p.className = 'liveux-captcha__turnstile-error';

@@ -118,9 +118,15 @@ final readonly class CaptchaVerifier
     /**
      * Safely extracts the honeypot value without throwing BadRequestException on array payloads.
      */
-    public function extractHoneypotValue(Request $request, ?string $honeypotField = null): string
+    public function extractHoneypotValue(Request $request, ?string $honeypotField = null, ?string $tokenField = null): string
     {
-        return $this->extractHoneypotFromRequest($request, $this->payloadOf($request), $honeypotField, $this->tokenField);
+        $customTokenField = $tokenField !== null ? trim($tokenField) : '';
+        if ($customTokenField !== '' && preg_match(self::FIELD_PATTERN, $customTokenField) !== 1) {
+            throw new \InvalidArgumentException('CAPTCHA token_field must contain 1 to 64 alphanumeric, underscore, or hyphen characters.');
+        }
+        $primaryKey = $customTokenField !== '' ? $customTokenField : $this->tokenField;
+
+        return $this->extractHoneypotFromRequest($request, $this->payloadOf($request), $honeypotField, $primaryKey);
     }
 
     /**
@@ -129,12 +135,13 @@ final readonly class CaptchaVerifier
     private function extractHoneypotFromRequest(Request $request, array $payload, ?string $honeypotField, string $activeTokenField): string
     {
         $honeypot = $this->extractHoneypotFromPayload($payload, $honeypotField, $activeTokenField);
-        if (
-            $honeypot === ''
-            && !\in_array($request->getRealMethod(), ['GET', 'HEAD', 'OPTIONS', 'TRACE'], true)
-            && $request->request->count() > 0
-        ) {
-            return $this->extractHoneypotFromPayload($request->request->all(), $honeypotField, $activeTokenField);
+        if ($honeypot === '') {
+            $bag = \in_array($request->getRealMethod(), ['GET', 'HEAD', 'OPTIONS', 'TRACE'], true)
+                ? $request->query
+                : $request->request;
+            if ($bag->count() > 0) {
+                return $this->extractHoneypotFromPayload($bag->all(), $honeypotField, $activeTokenField);
+            }
         }
 
         return $honeypot;
@@ -181,16 +188,13 @@ final readonly class CaptchaVerifier
     private function payloadOf(Request $request): array
     {
         $essence = self::contentTypeEssence($request);
+        $isQueryMethod = \in_array($request->getRealMethod(), ['GET', 'HEAD', 'OPTIONS', 'TRACE'], true);
         if (!$this->isJsonRequest($request, $essence)) {
-            if (\in_array($request->getRealMethod(), ['GET', 'HEAD', 'OPTIONS', 'TRACE'], true)) {
-                return $request->query->all();
-            }
-
-            return $request->request->all();
+            return $isQueryMethod ? $request->query->all() : $request->request->all();
         }
 
-        $form = $request->request->all();
-        $fallback = $essence === 'application/x-www-form-urlencoded' ? $form : [];
+        $form = $isQueryMethod ? $request->query->all() : $request->request->all();
+        $fallback = ($essence === 'application/x-www-form-urlencoded' || ($isQueryMethod && $essence === '')) ? $form : [];
 
         // Reject malformed, differing, or oversized Content-Length headers (RFC 9110 Section 8.6: 1*DIGIT) before reading php://input.
         $seenLength = null;

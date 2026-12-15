@@ -204,6 +204,27 @@ final class CaptchaBundleCompilationTest extends TestCase
         $extension->prepend($disabledTopContainer);
         self::assertCount(1, $disabledTopContainer->getExtensionConfig('asset_mapper'));
 
+        // 3c-scalar. Symfony 8.2+ scalar boolean configs (`asset_mapper: false`, `when@dev: asset_mapper: true`, and `framework: { asset_mapper: false }` alias)
+        $extConfigsProp = new \ReflectionProperty(ContainerBuilder::class, 'extensionConfigs');
+        $scalarDisabledContainer = $this->createBaseContainer();
+        $scalarDisabledContainer->registerExtension($this->dummyExtension('asset_mapper'));
+        $extConfigsProp->setValue($scalarDisabledContainer, ['asset_mapper' => [false]]);
+        $extension->prepend($scalarDisabledContainer);
+        self::assertSame([false], $scalarDisabledContainer->getExtensionConfig('asset_mapper'), 'Scalar asset_mapper: false must skip prepending paths.');
+
+        $scalarReenabledContainer = $this->createBaseContainer();
+        $scalarReenabledContainer->registerExtension($this->dummyExtension('asset_mapper'));
+        $extConfigsProp->setValue($scalarReenabledContainer, ['asset_mapper' => [['enabled' => false], true]]);
+        $extension->prepend($scalarReenabledContainer);
+        self::assertCount(3, $scalarReenabledContainer->getExtensionConfig('asset_mapper'), 'Scalar asset_mapper: true override must re-enable prepending paths.');
+
+        $fwAliasDisabledContainer = $this->createBaseContainer();
+        $fwAliasDisabledContainer->registerExtension($this->dummyExtension('framework'));
+        $fwAliasDisabledContainer->registerExtension($this->dummyExtension('asset_mapper'));
+        $fwAliasDisabledContainer->loadFromExtension('framework', ['asset_mapper' => false]);
+        $extension->prepend($fwAliasDisabledContainer);
+        self::assertSame([], $fwAliasDisabledContainer->getExtensionConfig('asset_mapper'), 'framework.asset_mapper: false must disable prepending even when top-level asset_mapper extension exists.');
+
         // 3d. Host-app Twig override directory (templates/bundles/CaptchaBundle) takes precedence over bundle templates
         $tmpProjectDir = sys_get_temp_dir() . '/liveux_captcha_override_' . bin2hex(random_bytes(4));
         $overrideDir = $tmpProjectDir . '/templates/bundles/CaptchaBundle';

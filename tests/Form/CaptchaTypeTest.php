@@ -684,6 +684,9 @@ final class CaptchaTypeTest extends TestCase
         $unnamedProgrammaticBotForm = $workerFactory->createNamedBuilder('', FormType::class)
             ->add('name', TextType::class)
             ->add('captcha', CaptchaType::class, ['form_code' => 'profile'])
+            ->addEventListener(\Symfony\Component\Form\FormEvents::POST_SUBMIT, static function (\Symfony\Component\Form\FormEvent $e): void {
+                $e->getForm()->get('name')->addError(new \Symfony\Component\Form\FormError('Name is invalid.'));
+            })
             ->getForm();
         $unnamedProgrammaticBotForm->submit([
             'name' => 'Bot',
@@ -691,6 +694,68 @@ final class CaptchaTypeTest extends TestCase
             'captcha' => $unnamedBotToken,
         ]);
         self::assertFalse($unnamedProgrammaticBotForm->isValid(), 'Programmatic submit() on unnamed form with filled honeypot and no active Request must still fail closed.');
+        self::assertCount(1, $unnamedProgrammaticBotForm->get('captcha')->getErrors(), 'Inline honeypot failure must attach directly to CaptchaType even when sibling fields also have errors.');
+        self::assertTrue($altcha->verify($unnamedBotToken, 'profile'), 'Honeypot short-circuit on programmatic submit() must not spend the single-use ALTCHA token.');
+
+        // 5d. Wrapped JSON request where _hp_website is inside the sub-payload passed to $form->submit() must still trigger honeypot even when provider is disabled
+        $hpOnlySettings = new StaticCaptchaSettingsProvider(new CaptchaSettings(
+            provider: CaptchaProvider::DISABLED,
+            honeypotEnabled: true,
+        ));
+        $hpOnlyFormVerifier = new CaptchaVerifier($hpOnlySettings, $altcha, new TurnstileService());
+        $wrappedStack = new RequestStack();
+        $wrappedJsonReq = Request::create('/api/profile', 'POST', [], [], [], [
+            'CONTENT_TYPE' => 'application/json',
+        ], '{"payload":{"name":"WrappedBot","_hp_website":"https://wrapped-bot.example"}}');
+        $wrappedStack->push($wrappedJsonReq);
+        $hpOnlyFactory = Forms::createFormFactoryBuilder()
+            ->addExtension(new PreloadedExtension(
+                [new CaptchaType($hpOnlyFormVerifier, $wrappedStack)],
+                [FormType::class => [new CaptchaFormTypeExtension(null, $wrappedStack, null, null, $hpOnlyFormVerifier)]],
+            ))
+            ->getFormFactory();
+        $wrappedBotForm = $hpOnlyFactory->createNamedBuilder('', FormType::class)
+            ->add('name', TextType::class)
+            ->add('captcha', CaptchaType::class, ['form_code' => 'profile'])
+            ->getForm();
+        $wrappedBotForm->submit(['name' => 'WrappedBot', '_hp_website' => 'https://wrapped-bot.example']);
+        self::assertFalse($wrappedBotForm->isValid(), 'Wrapped JSON sub-payload with filled honeypot must be rejected even when top-level Request JSON lacks _hp_website.');
+        self::assertCount(1, $wrappedBotForm->get('captcha')->getErrors());
+        $wrappedStack->pop();
+
+        // 5e. Programmatic submit() with auxiliary _captcha_token (no RequestStack) forwards the stripped fallback token once
+        $programmaticAuxToken = $this->solveChallenge($altcha->createChallenge(5000, 'profile'));
+        self::assertNotNull($programmaticAuxToken);
+        $unnamedAuxHumanForm = $workerFactory->createNamedBuilder('', FormType::class)
+            ->add('name', TextType::class)
+            ->add('captcha', CaptchaType::class, ['form_code' => 'profile'])
+            ->getForm();
+        $unnamedAuxHumanForm->submit([
+            'name' => 'Jane API',
+            '_captcha_token' => $programmaticAuxToken,
+            '_hp_website' => '',
+        ]);
+        self::assertTrue($unnamedAuxHumanForm->isValid(), 'Programmatic submit() with auxiliary _captcha_token must forward token to CaptchaType.');
+        self::assertSame([], $unnamedAuxHumanForm->getExtraData());
+
+        // 5f. CaptchaType with custom per-instance tokenField and repurposed honeypotField="_captcha_token" verifies solved tokens without false collision
+        $repurposedToken = $this->solveChallenge($altcha->createChallenge(5000, 'profile'));
+        self::assertNotNull($repurposedToken);
+        $repurposedStack = new RequestStack();
+        $repurposedReq = Request::create('/profile', 'POST', ['_captcha_token' => '']);
+        $repurposedStack->push($repurposedReq);
+        $repurposedFactory = Forms::createFormFactoryBuilder()
+            ->addExtension(new PreloadedExtension(
+                [new CaptchaType($verifier, $repurposedStack, '_custom_tok', '_captcha_token')],
+                [FormType::class => [new CaptchaFormTypeExtension(null, $repurposedStack, '_custom_tok', '_captcha_token', $verifier)]],
+            ))
+            ->getFormFactory();
+        $repurposedForm = $repurposedFactory->createNamedBuilder('profile', FormType::class)
+            ->add('captcha', CaptchaType::class, ['form_code' => 'profile'])
+            ->getForm();
+        $repurposedForm->submit(['captcha' => $repurposedToken]);
+        self::assertTrue($repurposedForm->isValid());
+        $repurposedStack->pop();
 
         // 6. Scalar payload submitted to compound form (e.g. POST "profile=bypass") without ValidatorExtension must NOT leave isValid() true
         $requestStack->push(Request::create('/profile', 'POST'));

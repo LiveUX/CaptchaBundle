@@ -1598,3 +1598,17 @@ test('Stimulus controller executes solveAltcha, #setToken, reset, and disconnect
         boundCtrl.disconnect();
     }
 });
+
+test('Interactive playground index.html cancels in-flight ALTCHA worker solves on remount without leaking stale tokens', () => {
+    const playgroundPath = path.resolve(__dirname, '../../index.html');
+    const playgroundHtml = fs.readFileSync(playgroundPath, 'utf8');
+    const mountFnStart = playgroundHtml.indexOf('async function mountWidget()');
+    assert.ok(mountFnStart > 0, 'Could not locate mountWidget() in index.html');
+    const mountFnSection = playgroundHtml.slice(mountFnStart, mountFnStart + 1200);
+    assert.match(mountFnSection, /state\.worker\.terminate\(\)/, 'mountWidget() must terminate an active ALTCHA worker on remount');
+    assert.match(mountFnSection, /state\.solving\s*=\s*false/, 'mountWidget() must clear state.solving so auto/invisible remounts can start');
+
+    const buildStart = playgroundHtml.indexOf('function buildAltchaDom(');
+    const buildSection = playgroundHtml.slice(buildStart, mountFnStart);
+    assert.match(buildSection, /seq\s*!==\s*mountSeq/, 'ALTCHA _solve() must guard against stale mountSeq writes after async awaits');
+});

@@ -369,14 +369,19 @@ final class CaptchaBundle extends AbstractBundle
     private function isAssetMapperAvailable(ContainerBuilder $builder): bool
     {
         if ($builder->hasExtension('asset_mapper')) {
-            return !$this->isAssetMapperExplicitlyDisabled($builder->getExtensionConfig('asset_mapper'), false);
+            $fwDisabled = $builder->hasExtension('framework')
+                ? $this->resolveAssetMapperDisabledState($builder->getExtensionConfig('framework'), true)
+                : null;
+            $amDisabled = $this->resolveAssetMapperDisabledState($builder->getExtensionConfig('asset_mapper'), false);
+
+            return !($amDisabled ?? $fwDisabled ?? false);
         }
 
         if (!$builder->hasExtension('framework')) {
             return false;
         }
 
-        if ($this->isAssetMapperExplicitlyDisabled($builder->getExtensionConfig('framework'), true)) {
+        if ($this->resolveAssetMapperDisabledState($builder->getExtensionConfig('framework'), true) === true) {
             return false;
         }
 
@@ -406,26 +411,23 @@ final class CaptchaBundle extends AbstractBundle
     /**
      * @param array<mixed> $extensionConfigs
      */
-    private function isAssetMapperExplicitlyDisabled(array $extensionConfigs, bool $nested): bool
+    private function resolveAssetMapperDisabledState(array $extensionConfigs, bool $nested): ?bool
     {
-        $disabled = false;
+        $disabled = null;
         foreach ($extensionConfigs as $config) {
-            if (!is_array($config)) {
-                continue;
-            }
             if ($nested) {
-                if (!array_key_exists('asset_mapper', $config)) {
+                if (!is_array($config) || !array_key_exists('asset_mapper', $config)) {
                     continue;
                 }
                 $am = $config['asset_mapper'];
-                if ($am === false) {
-                    $disabled = true;
+                if (is_bool($am)) {
+                    $disabled = !$am;
                 } elseif (is_array($am) && array_key_exists('enabled', $am)) {
                     $disabled = $am['enabled'] === false;
-                } elseif ($am === true) {
-                    $disabled = false;
                 }
-            } elseif (array_key_exists('enabled', $config)) {
+            } elseif (is_bool($config)) {
+                $disabled = !$config;
+            } elseif (is_array($config) && array_key_exists('enabled', $config)) {
                 $disabled = $config['enabled'] === false;
             }
         }

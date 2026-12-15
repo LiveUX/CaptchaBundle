@@ -2169,6 +2169,58 @@ final class CaptchaSecurityHardeningTest extends TestCase
 
         $postWithQueryHpReq = Request::create('/contact?_hp_website=query-noise', 'POST', ['_hp_website' => '']);
         self::assertNull($hpOnlyVerifier->verifyRequest($postWithQueryHpReq, 'contact'), 'POST forms must ignore unrelated query-string parameters matching honeypot_field.');
+
+        // 26. GET requests with Content-Type: application/json or _format=json must still enforce query honeypots and accept valid query tokens
+        $getJsonHeaderBotReq = Request::create('/contact', 'GET', ['_hp_website' => 'https://get-json-bot.example'], [], [], [
+            'CONTENT_TYPE' => 'application/json',
+        ]);
+        self::assertNotNull($hpOnlyVerifier->verifyRequest($getJsonHeaderBotReq, 'contact'), 'GET request with Content-Type: application/json must not bypass query honeypot.');
+        self::assertSame('https://get-json-bot.example', $hpOnlyVerifier->extractHoneypotValue($getJsonHeaderBotReq));
+
+        $getBrokenJsonHeaderBotReq = Request::create('/contact?_hp_website=https%3A%2F%2Fbroken-get-bot.example', 'GET', [], [], [], [
+            'CONTENT_TYPE' => 'application/json',
+        ], '{invalid');
+        self::assertNotNull($hpOnlyVerifier->verifyRequest($getBrokenJsonHeaderBotReq, 'contact'), 'GET request with malformed JSON body must still enforce query honeypot.');
+
+        $getFormatJsonToken = $this->solve($jsonAltcha->createChallenge(5000, 'login'));
+        self::assertNotNull($getFormatJsonToken);
+        $getFormatJsonReq = Request::create('/api/login_check', 'GET', [
+            '_captcha_token' => $getFormatJsonToken,
+            '_hp_website' => '',
+        ]);
+        $getFormatJsonReq->setRequestFormat('json');
+        self::assertNull($jsonVerifier->verifyRequest($getFormatJsonReq, 'login'), 'GET route with format=json must read valid query CAPTCHA tokens.');
+
+        $getJsonLoginBotReq = Request::create('/auth/login_check', 'GET', [
+            '_username' => 'admin',
+            '_password' => 'secret',
+            '_hp_website' => 'https://login-get-json-bot.example',
+        ], [], [], ['CONTENT_TYPE' => 'application/json']);
+        $stack->push($getJsonLoginBotReq);
+        try {
+            $subscriber->onCheckPassport(new CheckPassportEvent($formLoginAuth, $passport));
+            self::fail('Expected LoginCaptchaSubscriber to block GET form_login with Content-Type: application/json and filled query honeypot.');
+        } catch (CustomUserMessageAuthenticationException) {
+            $this->addToAssertionCount(1);
+        } finally {
+            $stack->pop();
+        }
+
+        // 27. extractHoneypotValue() honors per-call tokenField override for collision checks
+        $customFieldReq = Request::create('/contact', 'POST', [
+            '_custom_tok' => 'tok-123',
+            '_captcha_token' => 'https://bot-filled-repurposed-hp.example',
+        ]);
+        self::assertSame(
+            'https://bot-filled-repurposed-hp.example',
+            $hpOnlyVerifier->extractHoneypotValue($customFieldReq, '_captcha_token', '_custom_tok'),
+        );
+        try {
+            $hpOnlyVerifier->extractHoneypotValue($customFieldReq, '_custom_tok', '_custom_tok');
+            self::fail('Expected extractHoneypotValue() to reject colliding custom honeypotField and tokenField.');
+        } catch (\InvalidArgumentException) {
+            $this->addToAssertionCount(1);
+        }
     }
 
     /**

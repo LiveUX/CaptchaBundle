@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace LiveUX\CaptchaBundle\Form;
 
 use LiveUX\CaptchaBundle\EventSubscriber\LiveComponentRenderSubscriber;
+use LiveUX\CaptchaBundle\Form\Extension\CaptchaFormTypeExtension;
 use LiveUX\CaptchaBundle\Service\CaptchaVerifier;
 use Symfony\Component\Form\AbstractType;
 use Symfony\Component\Form\FormBuilderInterface;
@@ -13,6 +14,7 @@ use Symfony\Component\Form\FormEvent;
 use Symfony\Component\Form\FormEvents;
 use Symfony\Component\Form\FormInterface;
 use Symfony\Component\Form\FormView;
+use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\RequestStack;
 use Symfony\Component\OptionsResolver\Options;
 use Symfony\Component\OptionsResolver\OptionsResolver;
@@ -71,12 +73,21 @@ final class CaptchaType extends AbstractType
                 return;
             }
 
+            $rootForm = $form->getRoot();
+            $requestHoneypot = $request !== null
+                ? $this->captchaVerifier->extractHoneypotValue($request, $this->honeypotField, $this->tokenField)
+                : '';
+            $capturedHoneypot = CaptchaFormTypeExtension::getCapturedHoneypot($rootForm);
+            $honeypot = $requestHoneypot !== '' ? $requestHoneypot : $capturedHoneypot;
+            if ($capturedHoneypot !== '') {
+                CaptchaFormTypeExtension::markHoneypotHandled($rootForm);
+            }
+
+            $requestFallbackConsumed = $request !== null && $request->attributes->get(self::FALLBACK_CONSUMED_ATTRIBUTE) === true;
+            $capturedToken = !$requestFallbackConsumed ? CaptchaFormTypeExtension::peekCapturedToken($rootForm) : null;
+
             $submittedToken = $event->getData();
             if (!$form->isSynchronized()) {
-                $honeypot = $request !== null
-                    ? $this->captchaVerifier->extractHoneypotValue($request, $this->honeypotField)
-                    : '';
-
                 $error = $this->captchaVerifier->verify(
                     token: '',
                     formCode: $formCode,
@@ -84,34 +95,42 @@ final class CaptchaType extends AbstractType
                     honeypotValue: $honeypot,
                 );
             } elseif (is_string($submittedToken) && trim($submittedToken) !== '') {
-                $honeypot = $request !== null
-                    ? $this->captchaVerifier->extractHoneypotValue($request, $this->honeypotField)
-                    : '';
-
                 $error = $this->captchaVerifier->verify(
                     token: $submittedToken,
                     formCode: $formCode,
                     clientIp: $request?->getClientIp(),
                     honeypotValue: $honeypot,
                 );
-            } elseif ($request !== null && $request->attributes->get(self::FALLBACK_CONSUMED_ATTRIBUTE) !== true) {
+            } elseif ($capturedToken !== null) {
                 if ($this->captchaVerifier->isRequiredForForm($formCode)) {
-                    $mainRequest = $this->requestStack->getMainRequest();
-                    foreach ($mainRequest !== null && $mainRequest !== $request ? [$request, $mainRequest] : [$request] as $targetRequest) {
-                        $targetRequest->attributes->set(self::FALLBACK_CONSUMED_ATTRIBUTE, true);
-                    }
+                    $this->consumeFallbackSlot($request, $rootForm);
                 }
-                $error = $this->captchaVerifier->verifyRequest(
-                    request: $request,
+                $error = $this->captchaVerifier->verify(
+                    token: $capturedToken,
                     formCode: $formCode,
-                    tokenField: $this->tokenField,
-                    honeypotField: $this->honeypotField,
+                    clientIp: $request?->getClientIp(),
+                    honeypotValue: $honeypot,
                 );
+            } elseif ($request !== null && !$requestFallbackConsumed) {
+                if ($honeypot !== '' && $requestHoneypot === '' && $this->isHoneypotSettingActive()) {
+                    $error = $this->captchaVerifier->verify(
+                        token: '',
+                        formCode: $formCode,
+                        clientIp: $request->getClientIp(),
+                        honeypotValue: $honeypot,
+                    );
+                } else {
+                    if ($this->captchaVerifier->isRequiredForForm($formCode)) {
+                        $this->consumeFallbackSlot($request, $rootForm);
+                    }
+                    $error = $this->captchaVerifier->verifyRequest(
+                        request: $request,
+                        formCode: $formCode,
+                        tokenField: $this->tokenField,
+                        honeypotField: $this->honeypotField,
+                    );
+                }
             } else {
-                $honeypot = $request !== null
-                    ? $this->captchaVerifier->extractHoneypotValue($request, $this->honeypotField)
-                    : '';
-
                 $error = $this->captchaVerifier->verify(
                     token: '',
                     formCode: $formCode,
@@ -178,6 +197,26 @@ final class CaptchaType extends AbstractType
         if ($view->vars['captcha_token_used']) {
             // Clear consumed single-use tokens so LiveComponent extractFormValues() does not keep them in props.
             $view->vars['value'] = '';
+        }
+    }
+
+    private function consumeFallbackSlot(?Request $request, FormInterface $rootForm): void
+    {
+        CaptchaFormTypeExtension::markCapturedTokenConsumed($rootForm);
+        if ($request !== null) {
+            $mainRequest = $this->requestStack->getMainRequest();
+            foreach ($mainRequest !== null && $mainRequest !== $request ? [$request, $mainRequest] : [$request] as $targetRequest) {
+                $targetRequest->attributes->set(self::FALLBACK_CONSUMED_ATTRIBUTE, true);
+            }
+        }
+    }
+
+    private function isHoneypotSettingActive(): bool
+    {
+        try {
+            return $this->captchaVerifier->getSettings()->honeypotEnabled;
+        } catch (\Throwable) {
+            return false;
         }
     }
 
