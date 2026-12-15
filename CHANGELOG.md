@@ -11,13 +11,15 @@ All notable changes to `liveux/captcha-bundle` will be documented in this file.
 - Preserve runtime `%env(...)%` placeholders and unset environment variables across enum, string, array, and nullable settings, and reject literal empty YAML values at configuration load time.
 - Read query parameters in `CaptchaVerifier` for `GET`, `HEAD`, and `TRACE` non-JSON forms, and inherit custom `CaptchaVerifier` field names in `LoginCaptchaSubscriber` and `CaptchaType`.
 - Preserve already-solved inline-only ALTCHA tokens across DOM reparenting when client clocks run ahead, and remove premature five-second expiry trimming.
-- Guard Turnstile widget mounts with a generation counter during `api.js` loading, clean up active widgets on provider changes, and recover from widget reset failures or undefined widget IDs.
+- Guard Turnstile widget mounts with a generation counter during `api.js` loading, catch synchronous Trusted Types or DOM errors in `loadTurnstileScript()` without leaking timers or caching a rejected promise, clean up active widgets on provider changes, and recover from widget reset failures or undefined widget IDs.
 - Resolve Turnstile and localized login routes for multi-part ICU locales (such as `zh_Hans_CN` and `sr_Latn_RS`) and preserve hyphenated `login_routes` keys.
 - Omit empty wrapper markup in `liveux_captcha_row` and disabled `CaptchaType` fields when verification is inactive, and respect disabled `asset_mapper` configuration.
 - Support nested `.dark`, `.light`, `data-bs-theme`, `data-theme`, and `data-liveux-theme` ancestors (skipping intermediate non-light/dark values such as `auto`), `dark` and `forced-colors` CSS skins, RTL and font inheritance, and `<fieldset disabled>` `focusin` attachment.
 - Guard missing `_profiler` routes and null collectors in profiler toolbar templates, merge multi-bundle LiveUX profiler hub panels, and improve `liveux:captcha:doctor` diagnostics for invalid form codes, missing ALTCHA routes, and weak `APP_SECRET` values.
 
 ### Security
+- Parse the `Content-Type` MIME essence before `;` in `CaptchaVerifier` and preserve `$request->request` form fields on `#[Route(format: 'json')]` actions, preventing `Content-Type` parameter spoofing (such as `; x=+json`) from bypassing honeypot checks on form and multipart submissions.
+- Unwrap `TraceableAuthenticator` decorators in `LoginCaptchaSubscriber`, so `GET` `form_login` (`post_only: false`) and `json_login` checks cannot be bypassed when the Symfony Security profiler is enabled, and passwordless authenticators (`LoginLinkAuthenticator`, `AccessTokenAuthenticator`, `RememberMeAuthenticator`, `X509Authenticator`, `RemoteUserAuthenticator`) are still skipped on `POST`.
 - Terminate ALTCHA salt values before the expiry delimiter to prevent expiry forgery, enforce scope bounds and replay key length limits, and harden atomic replay locking.
 - Reject invalid, blank, or wildcard `formCode` values, non-string primary tokens, scalar or array field bypasses, non-POST `json_login` bypasses, and partial `PATCH` or exceeded `post_max_size` form bypasses.
 - Enforce RFC 9110 `Content-Length` checks and bounded HTTP/JSON stream body reads across verification, challenge fetches, and Turnstile responses.

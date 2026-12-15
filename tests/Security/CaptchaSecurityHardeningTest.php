@@ -46,6 +46,7 @@ use Symfony\Component\Routing\RouteCollection;
 use Symfony\Component\Security\Core\Exception\CustomUserMessageAuthenticationException;
 use Symfony\Component\Security\Http\Authenticator\AccessTokenAuthenticator;
 use Symfony\Component\Security\Http\Authenticator\AuthenticatorInterface;
+use Symfony\Component\Security\Http\Authenticator\Debug\TraceableAuthenticator;
 use Symfony\Component\Security\Http\Authenticator\FormLoginAuthenticator;
 use Symfony\Component\Security\Http\Authenticator\JsonLoginAuthenticator;
 use Symfony\Component\Security\Http\Authenticator\LoginLinkAuthenticator;
@@ -1420,6 +1421,42 @@ final class CaptchaSecurityHardeningTest extends TestCase
         $formatOnlyValidReq->setRequestFormat('json');
         self::assertNull($jsonVerifier->verifyRequest($formatOnlyValidReq, 'login'));
 
+        // Content-Type parameters containing "+json" on form/multipart submissions must not misclassify as JSON and drop $request->request honeypots
+        $paramSpoofReq = Request::create(
+            '/contact',
+            'POST',
+            ['_username' => 'admin', '_hp_website' => 'https://spam.bot'],
+            server: ['CONTENT_TYPE' => 'application/x-www-form-urlencoded; x=+json'],
+            content: '_username=admin&_hp_website=https%3A%2F%2Fspam.bot',
+        );
+        self::assertNotNull($hpOnlyVerifier->verifyRequest($paramSpoofReq, 'contact'), 'Form POST with "; x=+json" Content-Type parameter must still enforce $request->request honeypot.');
+
+        // #[Route(format: 'json')] actions receiving FormData (multipart > 64KB) or URL-encoded form bodies must read $request->request tokens and honeypots
+        $multipartJsonRouteBotReq = Request::create(
+            '/api/contact',
+            'POST',
+            ['email' => 'bot@spam.test', '_hp_website' => 'https://spam.bot'],
+            server: [
+                'CONTENT_TYPE' => 'multipart/form-data; boundary=----FormBoundary+json',
+                'CONTENT_LENGTH' => '120000',
+                'HTTP_CONTENT_LENGTH' => '120000',
+            ],
+        );
+        $multipartJsonRouteBotReq->setRequestFormat('json');
+        self::assertNotNull($hpOnlyVerifier->verifyRequest($multipartJsonRouteBotReq, 'contact'), 'Multipart form upload (>64KB) on _format=json route must still enforce honeypot.');
+
+        $formDataToken = $this->solve($jsonAltcha->createChallenge(5000, 'login'));
+        self::assertNotNull($formDataToken);
+        $urlEncodedJsonRouteValidReq = Request::create(
+            '/api/login',
+            'POST',
+            ['_captcha_token' => $formDataToken, '_hp_website' => ''],
+            server: ['CONTENT_TYPE' => 'application/x-www-form-urlencoded'],
+            content: '_captcha_token=' . rawurlencode($formDataToken) . '&_hp_website=',
+        );
+        $urlEncodedJsonRouteValidReq->setRequestFormat('json');
+        self::assertNull($jsonVerifier->verifyRequest($urlEncodedJsonRouteValidReq, 'login'), 'URL-encoded form POST on _format=json route must verify $request->request token.');
+
         // 14. FormLoginAuthenticator GET (post_only=false) enforces CAPTCHA, while passwordless authenticators (LoginLink, AccessToken, X509, RemoteUser) skip CAPTCHA
         $formLoginAuth = (new \ReflectionClass(FormLoginAuthenticator::class))->newInstanceWithoutConstructor();
         $getFormLoginReq = Request::create('/auth/login_check', 'GET', ['_username' => 'admin', '_password' => 'guess']);
@@ -1433,14 +1470,25 @@ final class CaptchaSecurityHardeningTest extends TestCase
             $stack->pop();
         }
 
+        $stack->push($getFormLoginReq);
+        try {
+            $subscriber->onCheckPassport(new CheckPassportEvent(new TraceableAuthenticator($formLoginAuth), $passport));
+            self::fail('TraceableAuthenticator-wrapped FormLoginAuthenticator GET request without CAPTCHA must be rejected.');
+        } catch (CustomUserMessageAuthenticationException) {
+            $this->addToAssertionCount(1);
+        } finally {
+            $stack->pop();
+        }
+
         $postLoginReq = Request::create('/auth/login_check', 'POST');
         $stack->push($postLoginReq);
         try {
-            foreach ([LoginLinkAuthenticator::class, AccessTokenAuthenticator::class, X509Authenticator::class, RemoteUserAuthenticator::class] as $passwordlessClass) {
+            foreach ([LoginLinkAuthenticator::class, AccessTokenAuthenticator::class, X509Authenticator::class, RemoteUserAuthenticator::class, RememberMeAuthenticator::class] as $passwordlessClass) {
                 /** @var AuthenticatorInterface $passwordlessAuth */
                 $passwordlessAuth = (new \ReflectionClass($passwordlessClass))->newInstanceWithoutConstructor();
                 $subscriber->onCheckPassport(new CheckPassportEvent($passwordlessAuth, $passport));
-                $this->addToAssertionCount(1);
+                $subscriber->onCheckPassport(new CheckPassportEvent(new TraceableAuthenticator($passwordlessAuth), $passport));
+                $this->addToAssertionCount(2);
             }
         } finally {
             $stack->pop();

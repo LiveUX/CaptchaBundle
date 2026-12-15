@@ -38,8 +38,11 @@ function loadTurnstileScript() {
         return window.__liveuxCaptchaTurnstilePromise;
     }
 
-    window.__liveuxCaptchaTurnstilePromise = new Promise((resolve, reject) => {
+    let settledRejected = false;
+    const promise = new Promise((resolve, reject) => {
         let settled = false;
+        let timer = null;
+        let targetScript = null;
         const finishResolve = () => {
             if (settled) {
                 return;
@@ -50,7 +53,9 @@ function loadTurnstileScript() {
                 return;
             }
             settled = true;
-            clearTimeout(timer);
+            if (timer !== null) {
+                clearTimeout(timer);
+            }
             if (targetScript && targetScript.dataset) {
                 targetScript.dataset.liveuxTurnstile = 'ready';
             }
@@ -61,7 +66,10 @@ function loadTurnstileScript() {
                 return;
             }
             settled = true;
-            clearTimeout(timer);
+            settledRejected = true;
+            if (timer !== null) {
+                clearTimeout(timer);
+            }
             window.__liveuxCaptchaTurnstilePromise = null;
             if (scriptEl && scriptEl.parentNode) {
                 scriptEl.parentNode.removeChild(scriptEl);
@@ -69,54 +77,67 @@ function loadTurnstileScript() {
             reject(new Error('Failed to load Turnstile script.'));
         };
 
-        let targetScript = document.querySelector(`script[src="${TURNSTILE_SCRIPT_SRC}"]`);
-        if (targetScript && targetScript.dataset?.liveuxTurnstile !== 'loading') {
-            // A pre-existing script tag without window.turnstile has already failed before this lazy controller loaded; replace it immediately instead of waiting 15s.
-            if (targetScript.parentNode) {
-                targetScript.parentNode.removeChild(targetScript);
+        try {
+            targetScript = document.querySelector(`script[src="${TURNSTILE_SCRIPT_SRC}"]`);
+            if (targetScript && targetScript.dataset?.liveuxTurnstile !== 'loading') {
+                // A pre-existing script tag without window.turnstile has already failed before this lazy controller loaded; replace it immediately instead of waiting 15s.
+                if (targetScript.parentNode) {
+                    targetScript.parentNode.removeChild(targetScript);
+                }
+                targetScript = null;
             }
-            targetScript = null;
-        }
 
-        const timer = setTimeout(() => finishReject(targetScript), 15000);
+            timer = setTimeout(() => finishReject(targetScript), 15000);
 
-        if (targetScript) {
-            targetScript.addEventListener('load', finishResolve, { once: true });
-            targetScript.addEventListener('error', () => finishReject(targetScript), { once: true });
-            return;
-        }
+            if (targetScript) {
+                targetScript.addEventListener('load', finishResolve, { once: true });
+                targetScript.addEventListener('error', () => finishReject(targetScript), { once: true });
+                return;
+            }
 
-        const script = document.createElement('script');
-        targetScript = script;
-        script.src = TURNSTILE_SCRIPT_SRC;
-        script.async = true;
-        script.defer = true;
-        if (script.dataset) {
-            script.dataset.liveuxTurnstile = 'loading';
-        }
-        let cspNonce = '';
-        if (document.scripts) {
-            for (const existingScript of document.scripts) {
-                if (existingScript.nonce) {
-                    cspNonce = existingScript.nonce;
-                    break;
+            const script = document.createElement('script');
+            targetScript = script;
+            script.src = TURNSTILE_SCRIPT_SRC;
+            script.async = true;
+            script.defer = true;
+            if (script.dataset) {
+                script.dataset.liveuxTurnstile = 'loading';
+            }
+            let cspNonce = '';
+            if (document.scripts) {
+                for (const existingScript of document.scripts) {
+                    if (existingScript.nonce) {
+                        cspNonce = existingScript.nonce;
+                        break;
+                    }
                 }
             }
+            if (!cspNonce) {
+                cspNonce = document.querySelector('script[nonce]')?.nonce
+                    || document.querySelector('meta[name="csp-nonce"], meta[property="csp-nonce"]')?.getAttribute('content')
+                    || '';
+            }
+            if (cspNonce) {
+                script.nonce = cspNonce;
+            }
+            script.onload = finishResolve;
+            script.onerror = () => finishReject(script);
+            const parent = document.head || document.documentElement;
+            if (!parent) {
+                finishReject(script);
+                return;
+            }
+            parent.appendChild(script);
+        } catch {
+            finishReject(targetScript);
         }
-        if (!cspNonce) {
-            cspNonce = document.querySelector('script[nonce]')?.nonce
-                || document.querySelector('meta[name="csp-nonce"], meta[property="csp-nonce"]')?.getAttribute('content')
-                || '';
-        }
-        if (cspNonce) {
-            script.nonce = cspNonce;
-        }
-        script.onload = finishResolve;
-        script.onerror = () => finishReject(script);
-        (document.head || document.documentElement)?.appendChild(script);
     });
 
-    return window.__liveuxCaptchaTurnstilePromise;
+    if (!settledRejected) {
+        window.__liveuxCaptchaTurnstilePromise = promise;
+    }
+
+    return promise;
 }
 
 function hexToBytes(hex) {

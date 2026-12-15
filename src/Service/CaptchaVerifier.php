@@ -163,7 +163,8 @@ final readonly class CaptchaVerifier
      */
     private function payloadOf(Request $request): array
     {
-        if (!$this->isJsonRequest($request)) {
+        $essence = self::contentTypeEssence($request);
+        if (!$this->isJsonRequest($request, $essence)) {
             if (\in_array($request->getMethod(), ['GET', 'HEAD', 'TRACE'], true)) {
                 return $request->query->all();
             }
@@ -172,6 +173,7 @@ final readonly class CaptchaVerifier
         }
 
         $form = $request->request->all();
+        $fallback = $essence === 'application/x-www-form-urlencoded' ? $form : [];
 
         // Reject malformed, differing, or oversized Content-Length headers (RFC 9110 Section 8.6: 1*DIGIT) before reading php://input.
         $seenLength = null;
@@ -181,12 +183,7 @@ final readonly class CaptchaVerifier
             }
             $trimmedLength = trim($rawLength);
             $normalizedLength = ltrim($trimmedLength, '0');
-            if (
-                $trimmedLength === ''
-                || !ctype_digit($trimmedLength)
-                || strlen($normalizedLength) > 5
-                || ($normalizedLength !== '' && (int) $normalizedLength > self::MAX_JSON_BYTES)
-            ) {
+            if ($trimmedLength === '' || !ctype_digit($trimmedLength)) {
                 return [];
             }
             $canonicalLength = $normalizedLength === '' ? '0' : $normalizedLength;
@@ -194,6 +191,9 @@ final readonly class CaptchaVerifier
                 return [];
             }
             $seenLength = $canonicalLength;
+            if (strlen($normalizedLength) > 5 || ($normalizedLength !== '' && (int) $normalizedLength > self::MAX_JSON_BYTES)) {
+                return $fallback;
+            }
         }
 
         // Stream at most MAX_JSON_BYTES + 1 bytes so chunked requests without Content-Length cannot exhaust memory.
@@ -204,10 +204,10 @@ final readonly class CaptchaVerifier
             }
             $content = stream_get_contents($stream, self::MAX_JSON_BYTES + 1);
         } catch (\Throwable) {
-            return [];
+            return $fallback;
         }
         if (!is_string($content) || strlen($content) > self::MAX_JSON_BYTES) {
-            return [];
+            return $fallback;
         }
         if ($content === '') {
             return $form;
@@ -216,11 +216,11 @@ final readonly class CaptchaVerifier
         try {
             $data = json_decode($content, true, 16, \JSON_THROW_ON_ERROR);
         } catch (\JsonException) {
-            return [];
+            return $fallback;
         }
 
         if (!is_array($data)) {
-            return [];
+            return $fallback;
         }
 
         if ($form === []) {
@@ -238,21 +238,33 @@ final readonly class CaptchaVerifier
         return $merged;
     }
 
-    private function isJsonRequest(Request $request): bool
+    private static function contentTypeEssence(Request $request): string
     {
+        $raw = (string) $request->headers->get('Content-Type', '');
+
+        return strtolower(trim(explode(';', $raw, 2)[0]));
+    }
+
+    private function isJsonRequest(Request $request, string $essence): bool
+    {
+        if ($essence === 'multipart/form-data') {
+            return false;
+        }
+
+        if ($essence === 'application/json' || $essence === 'text/json' || str_ends_with($essence, '+json')) {
+            return true;
+        }
+
+        if ($essence !== 'application/x-www-form-urlencoded') {
+            $format = $request->getContentTypeFormat();
+            if ($format !== null && str_contains(strtolower($format), 'json')) {
+                return true;
+            }
+        }
+
         $requestFormat = $request->getRequestFormat(null);
-        if ($requestFormat !== null && str_contains(strtolower($requestFormat), 'json')) {
-            return true;
-        }
 
-        $format = $request->getContentTypeFormat();
-        if ($format !== null && str_contains(strtolower($format), 'json')) {
-            return true;
-        }
-
-        $contentType = strtolower((string) $request->headers->get('Content-Type', ''));
-
-        return str_contains($contentType, 'application/json') || str_contains($contentType, '+json');
+        return $requestFormat !== null && str_contains(strtolower($requestFormat), 'json');
     }
 
     /**

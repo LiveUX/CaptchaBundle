@@ -11,6 +11,7 @@ use Symfony\Component\HttpFoundation\RequestStack;
 use Symfony\Component\Security\Core\Exception\CustomUserMessageAuthenticationException;
 use Symfony\Component\Security\Http\Authenticator\AbstractLoginFormAuthenticator;
 use Symfony\Component\Security\Http\Authenticator\AccessTokenAuthenticator;
+use Symfony\Component\Security\Http\Authenticator\Debug\TraceableAuthenticator;
 use Symfony\Component\Security\Http\Authenticator\JsonLoginAuthenticator;
 use Symfony\Component\Security\Http\Authenticator\LoginLinkAuthenticator;
 use Symfony\Component\Security\Http\Authenticator\RememberMeAuthenticator;
@@ -74,6 +75,9 @@ final readonly class LoginCaptchaSubscriber implements EventSubscriberInterface
     public function onCheckPassport(CheckPassportEvent $event): void
     {
         $authenticator = $event->getAuthenticator();
+        while ($authenticator instanceof TraceableAuthenticator) {
+            $authenticator = $authenticator->getAuthenticator();
+        }
         if (
             $this->routeFormMap === []
             || $authenticator instanceof RememberMeAuthenticator

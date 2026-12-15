@@ -1019,6 +1019,40 @@ test('Stimulus controller executes solveAltcha, #setToken, reset, and disconnect
         clobberCtrl.disconnect();
     }
 
+    // Strict Trusted Types synchronous throw on script.src assignment must clear the 15s load timer and reset __liveuxCaptchaTurnstilePromise to null
+    sandbox.window.turnstile = undefined;
+    sandbox.window.__liveuxCaptchaTurnstilePromise = null;
+    const origCreateElement = sandbox.document.createElement;
+    sandbox.document.createElement = (tag) => {
+        const el = origCreateElement(tag);
+        if (el.tagName === 'SCRIPT') {
+            Object.defineProperty(el, 'src', {
+                set() {
+                    throw new TypeError('This document requires TrustedScriptURL assignment.');
+                },
+            });
+        }
+        return el;
+    };
+    const ttRoot = createElementMock();
+    const ttBox = createElementMock();
+    ttBox.replaceChildren = () => {};
+    const ttCtrl = new sandbox.CaptchaController(ttRoot);
+    ttCtrl.providerValue = 'turnstile';
+    ttCtrl.hasSiteKeyValue = true;
+    ttCtrl.siteKeyValue = '1x00000000000000000000AA';
+    ttCtrl.hasTurnstileBoxTarget = true;
+    ttCtrl.turnstileBoxTarget = ttBox;
+    ttCtrl.connect();
+    try {
+        await new Promise((r) => setTimeout(r, 0));
+        assert.equal(sandbox.window.__liveuxCaptchaTurnstilePromise, null, 'Synchronous script.src throw must clear __liveuxCaptchaTurnstilePromise via finishReject');
+        assert.equal(ttRoot.classList.contains('liveux-captcha--error'), true);
+    } finally {
+        ttCtrl.disconnect();
+        sandbox.document.createElement = origCreateElement;
+    }
+
     // Foreground laptop sleep: submitting an auto-mode form after _tokenExpiresAt passed without visibilitychange must fetch & solve a fresh token
     let sleepRequestSubmits = 0;
     let sleepSubmitListener = null;
