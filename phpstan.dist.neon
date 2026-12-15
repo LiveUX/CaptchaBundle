@@ -4,4 +4,6 @@ parameters:
         - src
         - tests
     tmpDir: var/phpstan
+    stubFiles:
+        - tests/phpstan/FormView.stub
     reportUnmatchedIgnoredErrors: false

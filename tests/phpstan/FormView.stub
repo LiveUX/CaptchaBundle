@@ -1,0 +1,17 @@
+<?php
+
+namespace Symfony\Component\Form;
+
+/**
+ * Symfony 6.4 declares FormView::$vars without a type. Symfony 7.0+ declares it as a native array.
+ *
+ * @implements \ArrayAccess<int|string, FormView>
+ * @implements \IteratorAggregate<int|string, FormView>
+ */
+class FormView implements \ArrayAccess, \IteratorAggregate, \Countable
+{
+    /**
+     * @var array<string, mixed>
+     */
+    public $vars;
+}

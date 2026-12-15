@@ -151,7 +151,7 @@ final class CaptchaType extends AbstractType
         $view->vars['captcha_locale'] = $options['locale'];
         $view->vars['captcha_widget_class'] = $options['widget_class'];
 
-        $key = self::checkedKey($form, $view->vars['captcha_form_code']);
+        $key = self::checkedKey($form, $formCode);
         $currentRequest = $this->requestStack->getCurrentRequest();
         $currentChecked = $currentRequest?->attributes->get(self::CHECKED_ATTRIBUTE);
         $mainChecked = $this->requestStack->getMainRequest()?->attributes->get(self::CHECKED_ATTRIBUTE);
