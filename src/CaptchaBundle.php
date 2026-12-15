@@ -369,19 +369,21 @@ final class CaptchaBundle extends AbstractBundle
     private function isAssetMapperAvailable(ContainerBuilder $builder): bool
     {
         if ($builder->hasExtension('asset_mapper')) {
-            $fwDisabled = $builder->hasExtension('framework')
-                ? $this->resolveAssetMapperDisabledState($builder->getExtensionConfig('framework'), true)
-                : null;
-            $amDisabled = $this->resolveAssetMapperDisabledState($builder->getExtensionConfig('asset_mapper'), false);
-
-            return !($amDisabled ?? $fwDisabled ?? false);
+            return !$this->isTopLevelAssetMapperDisabled($builder);
         }
 
         if (!$builder->hasExtension('framework')) {
             return false;
         }
 
-        if ($this->resolveAssetMapperDisabledState($builder->getExtensionConfig('framework'), true) === true) {
+        $disabled = false;
+        foreach ($builder->getExtensionConfig('framework') as $config) {
+            $state = $this->evaluateAssetMapperConfigEntry($builder, $config, true, true);
+            if ($state !== null) {
+                $disabled = $state;
+            }
+        }
+        if ($disabled) {
             return false;
         }
 
@@ -408,31 +410,155 @@ final class CaptchaBundle extends AbstractBundle
         return $frameworkPath !== '' && is_file($frameworkPath . '/Resources/config/asset_mapper.php');
     }
 
-    /**
-     * @param array<mixed> $extensionConfigs
-     */
-    private function resolveAssetMapperDisabledState(array $extensionConfigs, bool $nested): ?bool
+    private function isTopLevelAssetMapperDisabled(ContainerBuilder $builder): bool
     {
-        $disabled = null;
-        foreach ($extensionConfigs as $config) {
-            if ($nested) {
-                if (!is_array($config) || !array_key_exists('asset_mapper', $config)) {
-                    continue;
+        $ranksMap = self::readExtensionConfigRanks($builder);
+        $orderedExtensions = ['framework', 'asset_mapper'];
+        try {
+            $rawConfigs = (new \ReflectionProperty(ContainerBuilder::class, 'extensionConfigs'))->getValue($builder);
+            if (is_array($rawConfigs)) {
+                $present = array_values(array_intersect(array_keys($rawConfigs), ['framework', 'asset_mapper']));
+                foreach (['framework', 'asset_mapper'] as $ext) {
+                    if (!in_array($ext, $present, true)) {
+                        $present[] = $ext;
+                    }
                 }
-                $am = $config['asset_mapper'];
-                if (is_bool($am)) {
-                    $disabled = !$am;
-                } elseif (is_array($am) && array_key_exists('enabled', $am)) {
-                    $disabled = $am['enabled'] === false;
-                }
-            } elseif (is_bool($config)) {
-                $disabled = !$config;
-            } elseif (is_array($config) && array_key_exists('enabled', $config)) {
-                $disabled = $config['enabled'] === false;
+                $orderedExtensions = $present;
+            }
+        } catch (\Throwable) {
+        }
+
+        /** @var list<array{rank: int, seq: int, config: mixed, nested: bool, nullEnables: bool}> $entries */
+        $entries = [];
+        $seq = 0;
+        $fallbackBase = 1;
+        foreach ($orderedExtensions as $ext) {
+            if ($ext === 'framework' && !$builder->hasExtension('framework')) {
+                continue;
+            }
+            $nested = $ext === 'framework';
+            $configs = $builder->getExtensionConfig($ext);
+            $extRanks = $ranksMap[$ext] ?? [];
+            $idx = 0;
+            foreach ($configs as $cfg) {
+                $rank = $extRanks[$idx] ?? ($fallbackBase + $idx);
+                $entries[] = [
+                    'rank' => $rank,
+                    'seq' => $seq++,
+                    'config' => $cfg,
+                    'nested' => $nested,
+                    'nullEnables' => !$nested,
+                ];
+                ++$idx;
+            }
+            $fallbackBase += $idx + 1000;
+        }
+
+        usort($entries, static function (array $a, array $b): int {
+            if ($a['rank'] !== $b['rank']) {
+                return $a['rank'] <=> $b['rank'];
+            }
+
+            return $a['seq'] <=> $b['seq'];
+        });
+
+        $disabled = false;
+        foreach ($entries as $entry) {
+            $state = $this->evaluateAssetMapperConfigEntry($builder, $entry['config'], $entry['nested'], $entry['nullEnables']);
+            if ($state !== null) {
+                $disabled = $state;
             }
         }
 
         return $disabled;
+    }
+
+    private function evaluateAssetMapperConfigEntry(ContainerBuilder $builder, mixed $config, bool $nested, bool $nullEnables): ?bool
+    {
+        if ($nested) {
+            if (!is_array($config)) {
+                return null;
+            }
+            if (array_key_exists('asset_mapper', $config)) {
+                $target = $config['asset_mapper'];
+            } elseif (array_key_exists('asset-mapper', $config)) {
+                $target = $config['asset-mapper'];
+            } else {
+                return null;
+            }
+        } else {
+            $target = $config;
+        }
+
+        if (!is_array($target)) {
+            $resolvedTarget = self::resolveContainerValue($builder, $target);
+            if (is_bool($resolvedTarget)) {
+                return !$resolvedTarget;
+            }
+            if ($resolvedTarget === null && $nullEnables) {
+                return false;
+            }
+            if (!is_array($resolvedTarget)) {
+                return null;
+            }
+            $target = $resolvedTarget;
+        }
+
+        if (!array_key_exists('enabled', $target)) {
+            return null;
+        }
+
+        $resolvedEnabled = self::resolveContainerValue($builder, $target['enabled']);
+
+        return is_bool($resolvedEnabled) ? !$resolvedEnabled : null;
+    }
+
+    private static function resolveContainerValue(ContainerBuilder $builder, mixed $value): mixed
+    {
+        if (!is_string($value) || !str_contains($value, '%')) {
+            return $value;
+        }
+
+        try {
+            return $builder->getParameterBag()->resolveValue($value);
+        } catch (\Throwable) {
+            return $value;
+        }
+    }
+
+    /**
+     * @return array<string, array<int, int>>
+     */
+    private static function readExtensionConfigRanks(ContainerBuilder $builder): array
+    {
+        try {
+            $rc = new \ReflectionClass(ContainerBuilder::class);
+            if (!$rc->hasProperty('extensionConfigRanks')) {
+                return [];
+            }
+            $raw = $rc->getProperty('extensionConfigRanks')->getValue($builder);
+        } catch (\Throwable) {
+            return [];
+        }
+
+        if (!is_array($raw)) {
+            return [];
+        }
+
+        $result = [];
+        foreach ($raw as $ext => $ranks) {
+            if (is_string($ext) && is_array($ranks)) {
+                $cleanRanks = [];
+                foreach (array_values($ranks) as $idx => $r) {
+                    if (is_int($r)) {
+                        $cleanRanks[$idx] = $r;
+                    }
+                }
+                $result[$ext] = $cleanRanks;
+            }
+        }
+
+        return $result;
     }
 
     private function prependTwig(ContainerBuilder $builder): void

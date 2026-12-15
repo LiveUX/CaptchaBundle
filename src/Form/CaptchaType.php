@@ -33,6 +33,7 @@ final class CaptchaType extends AbstractType
      */
     private const string CHECKED_ATTRIBUTE = '_liveux_captcha_checked';
     private const string FALLBACK_CONSUMED_ATTRIBUTE = '_liveux_captcha_fallback_consumed';
+    private const string SPENT_TOKENS_ATTRIBUTE = '_liveux_captcha_spent_tokens';
 
     private static bool $detectingLiveForm = false;
 
@@ -77,14 +78,14 @@ final class CaptchaType extends AbstractType
             $requestHoneypot = $request !== null
                 ? $this->captchaVerifier->extractHoneypotValue($request, $this->honeypotField, $this->tokenField)
                 : '';
-            $capturedHoneypot = CaptchaFormTypeExtension::getCapturedHoneypot($rootForm);
+            $capturedHoneypot = CaptchaFormTypeExtension::getCapturedHoneypot($rootForm, $this->honeypotField);
             $honeypot = $requestHoneypot !== '' ? $requestHoneypot : $capturedHoneypot;
             if ($capturedHoneypot !== '') {
                 CaptchaFormTypeExtension::markHoneypotHandled($rootForm);
             }
 
             $requestFallbackConsumed = $request !== null && $request->attributes->get(self::FALLBACK_CONSUMED_ATTRIBUTE) === true;
-            $capturedToken = !$requestFallbackConsumed ? CaptchaFormTypeExtension::peekCapturedToken($rootForm) : null;
+            $capturedToken = !$requestFallbackConsumed ? CaptchaFormTypeExtension::peekCapturedToken($rootForm, $this->tokenField) : null;
 
             $submittedToken = $event->getData();
             if (!$form->isSynchronized()) {
@@ -95,18 +96,39 @@ final class CaptchaType extends AbstractType
                     honeypotValue: $honeypot,
                 );
             } elseif (is_string($submittedToken) && trim($submittedToken) !== '') {
-                $error = $this->captchaVerifier->verify(
-                    token: $submittedToken,
-                    formCode: $formCode,
-                    clientIp: $request?->getClientIp(),
-                    honeypotValue: $honeypot,
-                );
+                $cleanSubmitted = trim($submittedToken);
+                $isRequired = $this->captchaVerifier->isRequiredForForm($formCode);
+                if ($isRequired && $this->isTokenAlreadySpent($cleanSubmitted, $request, $rootForm)) {
+                    $error = $this->captchaVerifier->verify(
+                        token: '',
+                        formCode: $formCode,
+                        clientIp: $request?->getClientIp(),
+                        honeypotValue: $honeypot,
+                    );
+                } else {
+                    if ($isRequired) {
+                        $this->markTokenSpent($cleanSubmitted, $request, $rootForm);
+                    }
+                    $error = $this->captchaVerifier->verify(
+                        token: $cleanSubmitted,
+                        formCode: $formCode,
+                        clientIp: $request?->getClientIp(),
+                        honeypotValue: $honeypot,
+                    );
+                }
             } elseif ($capturedToken !== null) {
-                if ($this->captchaVerifier->isRequiredForForm($formCode)) {
+                $isRequired = $this->captchaVerifier->isRequiredForForm($formCode);
+                $effectiveCaptured = ($isRequired && $capturedToken !== '' && $this->isTokenAlreadySpent($capturedToken, $request, $rootForm))
+                    ? ''
+                    : $capturedToken;
+                if ($isRequired) {
                     $this->consumeFallbackSlot($request, $rootForm);
+                    if ($effectiveCaptured !== '') {
+                        $this->markTokenSpent($effectiveCaptured, $request, $rootForm);
+                    }
                 }
                 $error = $this->captchaVerifier->verify(
-                    token: $capturedToken,
+                    token: $effectiveCaptured,
                     formCode: $formCode,
                     clientIp: $request?->getClientIp(),
                     honeypotValue: $honeypot,
@@ -120,15 +142,29 @@ final class CaptchaType extends AbstractType
                         honeypotValue: $honeypot,
                     );
                 } else {
-                    if ($this->captchaVerifier->isRequiredForForm($formCode)) {
+                    $isRequired = $this->captchaVerifier->isRequiredForForm($formCode);
+                    $candidateToken = $this->captchaVerifier->extractTokenValue($request, $this->tokenField);
+                    if ($isRequired) {
                         $this->consumeFallbackSlot($request, $rootForm);
                     }
-                    $error = $this->captchaVerifier->verifyRequest(
-                        request: $request,
-                        formCode: $formCode,
-                        tokenField: $this->tokenField,
-                        honeypotField: $this->honeypotField,
-                    );
+                    if ($isRequired && $candidateToken !== '' && $this->isTokenAlreadySpent($candidateToken, $request, $rootForm)) {
+                        $error = $this->captchaVerifier->verify(
+                            token: '',
+                            formCode: $formCode,
+                            clientIp: $request->getClientIp(),
+                            honeypotValue: $honeypot,
+                        );
+                    } else {
+                        if ($isRequired && $candidateToken !== '') {
+                            $this->markTokenSpent($candidateToken, $request, $rootForm);
+                        }
+                        $error = $this->captchaVerifier->verifyRequest(
+                            request: $request,
+                            formCode: $formCode,
+                            tokenField: $this->tokenField,
+                            honeypotField: $this->honeypotField,
+                        );
+                    }
                 }
             } else {
                 $error = $this->captchaVerifier->verify(
@@ -197,6 +233,40 @@ final class CaptchaType extends AbstractType
         if ($view->vars['captcha_token_used']) {
             // Clear consumed single-use tokens so LiveComponent extractFormValues() does not keep them in props.
             $view->vars['value'] = '';
+        }
+    }
+
+    private function isTokenAlreadySpent(string $cleanToken, ?Request $request, FormInterface $rootForm): bool
+    {
+        $tokenHash = hash('sha256', $cleanToken);
+        if (CaptchaFormTypeExtension::isTokenSpentOnRoot($rootForm, $tokenHash)) {
+            return true;
+        }
+        if ($request !== null) {
+            $mainRequest = $this->requestStack->getMainRequest();
+            foreach ($mainRequest !== null && $mainRequest !== $request ? [$request, $mainRequest] : [$request] as $targetRequest) {
+                $spent = $targetRequest->attributes->get(self::SPENT_TOKENS_ATTRIBUTE);
+                if (is_array($spent) && isset($spent[$tokenHash])) {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    private function markTokenSpent(string $cleanToken, ?Request $request, FormInterface $rootForm): void
+    {
+        $tokenHash = hash('sha256', $cleanToken);
+        CaptchaFormTypeExtension::markTokenSpentOnRoot($rootForm, $tokenHash);
+        if ($request !== null) {
+            $mainRequest = $this->requestStack->getMainRequest();
+            foreach ($mainRequest !== null && $mainRequest !== $request ? [$request, $mainRequest] : [$request] as $targetRequest) {
+                $spent = $targetRequest->attributes->get(self::SPENT_TOKENS_ATTRIBUTE);
+                $spent = is_array($spent) ? $spent : [];
+                $spent[$tokenHash] = true;
+                $targetRequest->attributes->set(self::SPENT_TOKENS_ATTRIBUTE, $spent);
+            }
         }
     }
 

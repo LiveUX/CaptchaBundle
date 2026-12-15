@@ -827,6 +827,33 @@ final class CaptchaTypeTest extends TestCase
         self::assertSame(1, $tsCalls);
         $tsStack->pop();
 
+        // 8c. Solving Widget 1 (`captcha_one = T1` + Turnstile's `cf-turnstile-response = T1`) while leaving Widget 2 empty (or duplicating T1) must fail closed with only 1 HTTP call
+        $tsCalls = 0;
+        $tsStack->push(Request::create('/checkout', 'POST', [
+            'checkout' => ['captcha_one' => 'T1-solved-widget-1', 'captcha_two' => ''],
+            'cf-turnstile-response' => 'T1-solved-widget-1',
+        ]));
+        $halfSolvedForm = $tsFactory->createNamedBuilder('checkout', FormType::class)
+            ->add('captcha_one', CaptchaType::class, ['form_code' => 'checkout'])
+            ->add('captcha_two', CaptchaType::class, ['form_code' => 'checkout'])
+            ->getForm();
+        $halfSolvedForm->submit(['captcha_one' => 'T1-solved-widget-1', 'captcha_two' => '']);
+        self::assertFalse($halfSolvedForm->isValid(), 'Widget 1 token mirrored in cf-turnstile-response must not satisfy an unsolved second CaptchaType field.');
+        self::assertSame(1, $tsCalls, 'Second CaptchaType field must not re-send Widget 1 token to Cloudflare siteverify.');
+        $tsStack->pop();
+
+        $tsCalls = 0;
+        $unnamedDupForm = $tsFactory->createNamedBuilder('', FormType::class)
+            ->add('captcha_one', CaptchaType::class, ['form_code' => 'checkout'])
+            ->add('captcha_two', CaptchaType::class, ['form_code' => 'checkout'])
+            ->getForm();
+        $unnamedDupForm->submit([
+            'captcha_one' => 'T1-dup-token',
+            'captcha_two' => 'T1-dup-token',
+        ]);
+        self::assertFalse($unnamedDupForm->isValid(), 'Submitting the same token string across two CaptchaType fields must fail closed.');
+        self::assertSame(1, $tsCalls, 'Duplicate token across two CaptchaType fields must not trigger a second outbound Turnstile request.');
+
         // 9. Dynamic CaptchaType added in a user PRE_SUBMIT listener (priority 0) must also be enforced on PATCH / clearMissing=false
         $requestStack->push(Request::create('/profile', 'PATCH'));
         $dynamicPatchForm = $factory->createNamedBuilder('profile', FormType::class)

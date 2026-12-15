@@ -89,6 +89,34 @@ final readonly class CaptchaVerifier
         ?string $honeypotField = null,
     ): ?string {
         $payload = $this->payloadOf($request);
+        [$primaryKey, $token] = $this->extractTokenFromPayload($payload, $tokenField);
+        $honeypot = $this->extractHoneypotFromRequest($request, $payload, $honeypotField, $primaryKey);
+
+        return $this->verify(
+            token: $token,
+            formCode: $formCode,
+            clientIp: $request->getClientIp(),
+            honeypotValue: $honeypot,
+        );
+    }
+
+    /**
+     * Safely extracts the CAPTCHA token value from an HTTP request without throwing BadRequestException on array payloads.
+     */
+    public function extractTokenValue(Request $request, ?string $tokenField = null): string
+    {
+        [, $token] = $this->extractTokenFromPayload($this->payloadOf($request), $tokenField);
+
+        return $token;
+    }
+
+    /**
+     * @param array<mixed> $payload
+     *
+     * @return array{string, string}
+     */
+    private function extractTokenFromPayload(array $payload, ?string $tokenField = null): array
+    {
         $customTokenField = $tokenField !== null ? trim($tokenField) : '';
         if ($customTokenField !== '' && preg_match(self::FIELD_PATTERN, $customTokenField) !== 1) {
             throw new \InvalidArgumentException('CAPTCHA token_field must contain 1 to 64 alphanumeric, underscore, or hyphen characters.');
@@ -105,14 +133,7 @@ final readonly class CaptchaVerifier
                 : $this->extractString($payload['cf-turnstile-response'] ?? null);
         }
 
-        $honeypot = $this->extractHoneypotFromRequest($request, $payload, $honeypotField, $primaryKey);
-
-        return $this->verify(
-            token: $token,
-            formCode: $formCode,
-            clientIp: $request->getClientIp(),
-            honeypotValue: $honeypot,
-        );
+        return [$primaryKey, $token];
     }
 
     /**

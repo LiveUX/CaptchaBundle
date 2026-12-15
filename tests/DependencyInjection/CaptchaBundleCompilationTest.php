@@ -225,6 +225,40 @@ final class CaptchaBundleCompilationTest extends TestCase
         $extension->prepend($fwAliasDisabledContainer);
         self::assertSame([], $fwAliasDisabledContainer->getExtensionConfig('asset_mapper'), 'framework.asset_mapper: false must disable prepending even when top-level asset_mapper extension exists.');
 
+        // 3c-ranks-params. Load-order precedence across asset_mapper & framework.asset_mapper, pre-8.2 null (`~`) re-enable, hyphenated keys, and %kernel.debug% parameter resolution
+        $fwOverridesAmDisable = $this->createBaseContainer();
+        $fwOverridesAmDisable->registerExtension($this->dummyExtension('framework'));
+        $fwOverridesAmDisable->registerExtension($this->dummyExtension('asset_mapper'));
+        $fwOverridesAmDisable->loadFromExtension('asset_mapper', ['enabled' => false]);
+        $fwOverridesAmDisable->loadFromExtension('framework', ['asset-mapper' => true]);
+        $extension->prepend($fwOverridesAmDisable);
+        self::assertCount(2, $fwOverridesAmDisable->getExtensionConfig('asset_mapper'), 'Later framework.asset_mapper: true must override earlier asset_mapper.enabled: false.');
+
+        $fwOverridesAmEnable = $this->createBaseContainer();
+        $fwOverridesAmEnable->registerExtension($this->dummyExtension('framework'));
+        $fwOverridesAmEnable->registerExtension($this->dummyExtension('asset_mapper'));
+        $fwOverridesAmEnable->loadFromExtension('asset_mapper', ['enabled' => true]);
+        $fwOverridesAmEnable->loadFromExtension('framework', ['asset_mapper' => false]);
+        $extension->prepend($fwOverridesAmEnable);
+        self::assertCount(1, $fwOverridesAmEnable->getExtensionConfig('asset_mapper'), 'Later framework.asset_mapper: false must override earlier asset_mapper.enabled: true.');
+
+        $legacyNullReenable = $this->createBaseContainer();
+        $legacyNullReenable->setParameter('kernel.bundles_metadata', [
+            'AssetMapperBundle' => ['path' => __DIR__],
+        ]);
+        $legacyNullReenable->registerExtension($this->dummyExtension('framework'));
+        $legacyNullReenable->loadFromExtension('framework', ['asset_mapper' => false]);
+        $legacyNullReenable->loadFromExtension('framework', ['asset_mapper' => null]);
+        $extension->prepend($legacyNullReenable);
+        self::assertCount(3, $legacyNullReenable->getExtensionConfig('framework'), 'Symfony 6.4/7.4 framework.asset_mapper: ~ (null) override must re-enable AssetMapper.');
+
+        $paramDisabledAm = $this->createBaseContainer();
+        $paramDisabledAm->setParameter('kernel.debug', false);
+        $paramDisabledAm->registerExtension($this->dummyExtension('asset_mapper'));
+        $paramDisabledAm->loadFromExtension('asset_mapper', ['enabled' => '%kernel.debug%']);
+        $extension->prepend($paramDisabledAm);
+        self::assertCount(1, $paramDisabledAm->getExtensionConfig('asset_mapper'), 'Compile-time %kernel.debug% = false on asset_mapper.enabled must skip prepending paths.');
+
         // 3d. Host-app Twig override directory (templates/bundles/CaptchaBundle) takes precedence over bundle templates
         $tmpProjectDir = sys_get_temp_dir() . '/liveux_captcha_override_' . bin2hex(random_bytes(4));
         $overrideDir = $tmpProjectDir . '/templates/bundles/CaptchaBundle';

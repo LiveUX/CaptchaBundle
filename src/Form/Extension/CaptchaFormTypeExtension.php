@@ -26,7 +26,16 @@ use Symfony\Component\HttpFoundation\RequestStack;
 final class CaptchaFormTypeExtension extends AbstractTypeExtension
 {
     /**
-     * @var ?\WeakMap<FormInterface, array{honeypot: string, honeypotHandled: bool, hasAuxToken: bool, auxToken: string, auxTokenConsumed: bool}>
+     * @var ?\WeakMap<FormInterface, array{
+     *     honeypot: string,
+     *     honeypotField: string,
+     *     honeypotHandled: bool,
+     *     hasAuxToken: bool,
+     *     auxToken: string,
+     *     tokenField: string,
+     *     auxTokenConsumed: bool,
+     *     spentTokens: array<string, true>,
+     * }>
      */
     private static ?\WeakMap $capturedRootState = null;
 
@@ -132,10 +141,13 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
                 if ($capturedHoneypot !== '' || $hasAuxToken) {
                     self::rootStateMap()[$form] = [
                         'honeypot' => $capturedHoneypot,
+                        'honeypotField' => $honeypotField,
                         'honeypotHandled' => false,
                         'hasAuxToken' => $hasAuxToken,
                         'auxToken' => $auxToken,
+                        'tokenField' => $tokenField,
                         'auxTokenConsumed' => false,
+                        'spentTokens' => [],
                     ];
                 }
             }
@@ -209,9 +221,17 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
     /**
      * @internal
      */
-    public static function getCapturedHoneypot(FormInterface $rootForm): string
+    public static function getCapturedHoneypot(FormInterface $rootForm, ?string $expectedHoneypotField = null): string
     {
-        return self::rootStateMap()[$rootForm]['honeypot'] ?? '';
+        $entry = self::rootStateMap()[$rootForm] ?? null;
+        if ($entry === null) {
+            return '';
+        }
+        if ($expectedHoneypotField !== null && $entry['honeypotField'] !== '' && $entry['honeypotField'] !== $expectedHoneypotField) {
+            return '';
+        }
+
+        return $entry['honeypot'];
     }
 
     /**
@@ -230,10 +250,13 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
     /**
      * @internal
      */
-    public static function peekCapturedToken(FormInterface $rootForm): ?string
+    public static function peekCapturedToken(FormInterface $rootForm, ?string $expectedTokenField = null): ?string
     {
         $entry = self::rootStateMap()[$rootForm] ?? null;
         if ($entry === null || !$entry['hasAuxToken'] || $entry['auxTokenConsumed']) {
+            return null;
+        }
+        if ($expectedTokenField !== null && $entry['tokenField'] !== '' && $entry['tokenField'] !== $expectedTokenField) {
             return null;
         }
 
@@ -254,12 +277,60 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
     }
 
     /**
-     * @return \WeakMap<FormInterface, array{honeypot: string, honeypotHandled: bool, hasAuxToken: bool, auxToken: string, auxTokenConsumed: bool}>
+     * @internal
+     */
+    public static function isTokenSpentOnRoot(FormInterface $rootForm, string $tokenHash): bool
+    {
+        return isset(self::rootStateMap()[$rootForm]['spentTokens'][$tokenHash]);
+    }
+
+    /**
+     * @internal
+     */
+    public static function markTokenSpentOnRoot(FormInterface $rootForm, string $tokenHash): void
+    {
+        $map = self::rootStateMap();
+        $entry = $map[$rootForm] ?? [
+            'honeypot' => '',
+            'honeypotField' => '',
+            'honeypotHandled' => false,
+            'hasAuxToken' => false,
+            'auxToken' => '',
+            'tokenField' => '',
+            'auxTokenConsumed' => false,
+            'spentTokens' => [],
+        ];
+        $entry['spentTokens'][$tokenHash] = true;
+        $map[$rootForm] = $entry;
+    }
+
+    /**
+     * @return \WeakMap<FormInterface, array{
+     *     honeypot: string,
+     *     honeypotField: string,
+     *     honeypotHandled: bool,
+     *     hasAuxToken: bool,
+     *     auxToken: string,
+     *     tokenField: string,
+     *     auxTokenConsumed: bool,
+     *     spentTokens: array<string, true>,
+     * }>
      */
     private static function rootStateMap(): \WeakMap
     {
         if (self::$capturedRootState === null) {
-            /** @var \WeakMap<FormInterface, array{honeypot: string, honeypotHandled: bool, hasAuxToken: bool, auxToken: string, auxTokenConsumed: bool}> $map */
+            /**
+             * @var \WeakMap<FormInterface, array{
+             *     honeypot: string,
+             *     honeypotField: string,
+             *     honeypotHandled: bool,
+             *     hasAuxToken: bool,
+             *     auxToken: string,
+             *     tokenField: string,
+             *     auxTokenConsumed: bool,
+             *     spentTokens: array<string, true>,
+             * }> $map
+             */
             $map = new \WeakMap();
             self::$capturedRootState = $map;
         }
