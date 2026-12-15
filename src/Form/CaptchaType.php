@@ -35,11 +35,15 @@ final class CaptchaType extends AbstractType
     private readonly ?string $tokenField;
     private readonly ?string $honeypotField;
 
+    /**
+     * @param ?\Traversable<mixed, mixed> $componentStack
+     */
     public function __construct(
         private readonly CaptchaVerifier $captchaVerifier,
         private readonly RequestStack $requestStack,
         ?string $tokenField = null,
         ?string $honeypotField = null,
+        private readonly ?\Traversable $componentStack = null,
     ) {
         $cleanToken = trim((string) $tokenField);
         $cleanHoneypot = trim((string) $honeypotField);
@@ -151,6 +155,11 @@ final class CaptchaType extends AbstractType
         $view->vars['captcha_inline_challenge'] = $options['inline_challenge'];
         $view->vars['captcha_locale'] = $options['locale'];
         $view->vars['captcha_widget_class'] = $options['widget_class'];
+        $rootForm = $form;
+        while ($rootForm->getParent() !== null) {
+            $rootForm = $rootForm->getParent();
+        }
+        $view->vars['captcha_in_live_form'] = $this->isInLiveComponentForm($rootForm->getName());
 
         $key = self::checkedKey($form, $formCode);
         $currentRequest = $this->requestStack->getCurrentRequest();
@@ -176,6 +185,35 @@ final class CaptchaType extends AbstractType
         }
 
         return implode('.', array_reverse($segments)) . '|' . $formCode;
+    }
+
+    private function isInLiveComponentForm(string $rootFormName): bool
+    {
+        if ($this->componentStack === null) {
+            return false;
+        }
+
+        try {
+            foreach ($this->componentStack as $mounted) {
+                if (!is_object($mounted) || !method_exists($mounted, 'getComponent')) {
+                    continue;
+                }
+                $component = $mounted->getComponent();
+                if (
+                    is_object($component)
+                    && property_exists($component, 'formValues')
+                    && property_exists($component, 'isValidated')
+                    && method_exists($component, 'submitFormOnRender')
+                    && method_exists($component, 'getFormName')
+                    && $component->getFormName() === $rootFormName
+                ) {
+                    return true;
+                }
+            }
+        } catch (\Throwable) {
+        }
+
+        return false;
     }
 
     public function configureOptions(OptionsResolver $resolver): void

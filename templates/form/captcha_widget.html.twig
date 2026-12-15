@@ -9,7 +9,7 @@
 {% block liveux_captcha_widget -%}
     {%- if not disabled -%}
         {%- set root_form = form -%}
-        {%- set is_live_form = form.vars.attr['data-model'] is defined and form.vars.attr['data-model'] is not same as(false) and form.vars.attr['data-model'] != '' -%}
+        {%- set is_live_form = (captcha_in_live_form|default(false)) or (form.vars.attr['data-model'] is defined and form.vars.attr['data-model'] is not same as(false) and form.vars.attr['data-model'] != '') -%}
         {%- for _ in 0..16 -%}
             {%- if root_form.parent is not null -%}
                 {%- set root_form = root_form.parent -%}

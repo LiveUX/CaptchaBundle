@@ -10,13 +10,14 @@ use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\RequestStack;
 use Symfony\Component\Security\Core\Exception\CustomUserMessageAuthenticationException;
 use Symfony\Component\Security\Http\Authenticator\AbstractLoginFormAuthenticator;
+use Symfony\Component\Security\Http\Authenticator\AbstractPreAuthenticatedAuthenticator;
 use Symfony\Component\Security\Http\Authenticator\AccessTokenAuthenticator;
 use Symfony\Component\Security\Http\Authenticator\Debug\TraceableAuthenticator;
 use Symfony\Component\Security\Http\Authenticator\JsonLoginAuthenticator;
 use Symfony\Component\Security\Http\Authenticator\LoginLinkAuthenticator;
+use Symfony\Component\Security\Http\Authenticator\Passport\Credentials\CredentialsInterface;
+use Symfony\Component\Security\Http\Authenticator\Passport\Passport;
 use Symfony\Component\Security\Http\Authenticator\RememberMeAuthenticator;
-use Symfony\Component\Security\Http\Authenticator\RemoteUserAuthenticator;
-use Symfony\Component\Security\Http\Authenticator\X509Authenticator;
 use Symfony\Component\Security\Http\Event\CheckPassportEvent;
 use Symfony\Component\Security\Http\HttpUtils;
 
@@ -83,21 +84,22 @@ final readonly class LoginCaptchaSubscriber implements EventSubscriberInterface
             || $authenticator instanceof RememberMeAuthenticator
             || $authenticator instanceof LoginLinkAuthenticator
             || $authenticator instanceof AccessTokenAuthenticator
-            || $authenticator instanceof X509Authenticator
-            || $authenticator instanceof RemoteUserAuthenticator
+            || $authenticator instanceof AbstractPreAuthenticatedAuthenticator
+            || is_a($authenticator, 'Symfony\Component\Security\Http\Authenticator\OidcLoginAuthenticator')
         ) {
             return;
         }
 
         $request = $this->requestStack->getCurrentRequest();
-        // JsonLoginAuthenticator and FormLoginAuthenticator (with post_only=false) can authenticate on GET/HEAD,
-        // so enforce CAPTCHA on every method for login-form and JSON authenticators and on all unsafe methods for custom authenticators.
+        // Check getRealMethod() instead of isMethodSafe() so X-HTTP-Method-Override: OPTIONS on POST and HTTP QUERY bodies cannot bypass CAPTCHA,
+        // and enforce CAPTCHA on real GET/HEAD/OPTIONS/TRACE whenever the authenticator checks credentials (FormLogin, JsonLogin, or CredentialsInterface).
         if (
             $request === null
             || (
-                $request->isMethodSafe()
+                \in_array($request->getRealMethod(), ['GET', 'HEAD', 'OPTIONS', 'TRACE'], true)
                 && !$authenticator instanceof JsonLoginAuthenticator
                 && !$authenticator instanceof AbstractLoginFormAuthenticator
+                && !self::hasCredentialsBadge($event->getPassport())
             )
         ) {
             return;
@@ -186,6 +188,17 @@ final readonly class LoginCaptchaSubscriber implements EventSubscriberInterface
         }
 
         return null;
+    }
+
+    private static function hasCredentialsBadge(Passport $passport): bool
+    {
+        foreach ($passport->getBadges() as $badge) {
+            if ($badge instanceof CredentialsInterface) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private static function normalizePath(string $path): string

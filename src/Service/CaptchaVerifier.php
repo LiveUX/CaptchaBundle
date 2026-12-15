@@ -105,7 +105,7 @@ final readonly class CaptchaVerifier
                 : $this->extractString($payload['cf-turnstile-response'] ?? null);
         }
 
-        $honeypot = $this->extractHoneypotFromPayload($payload, $honeypotField, $primaryKey);
+        $honeypot = $this->extractHoneypotFromRequest($request, $payload, $honeypotField, $primaryKey);
 
         return $this->verify(
             token: $token,
@@ -120,7 +120,24 @@ final readonly class CaptchaVerifier
      */
     public function extractHoneypotValue(Request $request, ?string $honeypotField = null): string
     {
-        return $this->extractHoneypotFromPayload($this->payloadOf($request), $honeypotField, $this->tokenField);
+        return $this->extractHoneypotFromRequest($request, $this->payloadOf($request), $honeypotField, $this->tokenField);
+    }
+
+    /**
+     * @param array<mixed> $payload
+     */
+    private function extractHoneypotFromRequest(Request $request, array $payload, ?string $honeypotField, string $activeTokenField): string
+    {
+        $honeypot = $this->extractHoneypotFromPayload($payload, $honeypotField, $activeTokenField);
+        if (
+            $honeypot === ''
+            && !\in_array($request->getRealMethod(), ['GET', 'HEAD', 'OPTIONS', 'TRACE'], true)
+            && $request->request->count() > 0
+        ) {
+            return $this->extractHoneypotFromPayload($request->request->all(), $honeypotField, $activeTokenField);
+        }
+
+        return $honeypot;
     }
 
     /**
@@ -165,7 +182,7 @@ final readonly class CaptchaVerifier
     {
         $essence = self::contentTypeEssence($request);
         if (!$this->isJsonRequest($request, $essence)) {
-            if (\in_array($request->getMethod(), ['GET', 'HEAD', 'TRACE'], true)) {
+            if (\in_array($request->getRealMethod(), ['GET', 'HEAD', 'OPTIONS', 'TRACE'], true)) {
                 return $request->query->all();
             }
 

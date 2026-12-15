@@ -326,9 +326,48 @@ final class CaptchaTypeTest extends TestCase
         self::assertStringContainsString(':renderHoneypot="not is_live_form"', $formTheme);
         self::assertStringContainsString(':resetToken="captcha_token_used"', $formTheme);
         self::assertStringContainsString(':serverError="is_live_form and captcha_token_used', $formTheme);
+        self::assertStringContainsString('captcha_in_live_form', $formTheme);
         self::assertStringContainsString('data-liveux--captcha-server-error-value', (string) file_get_contents($root . '/templates/components/captcha_widget.html.twig'));
         self::assertStringContainsString('data-liveux--captcha-reset-nonce-value', (string) file_get_contents($root . '/templates/components/captcha_widget.html.twig'));
         self::assertStringContainsString('name="{{ this.tokenInputName }}"', (string) file_get_contents($root . '/templates/components/captcha_widget.html.twig'));
+
+        // ComponentWithFormTrait detection via ComponentStack works even when getDataModelValue() returns null (no data-model on root FormView)
+        $fakeLiveFormComponent = new class {
+            /** @var array<string, mixed> */
+            public array $formValues = [];
+            public bool $isValidated = false;
+
+            public function submitFormOnRender(): void
+            {
+            }
+
+            public function getFormName(): string
+            {
+                return 'contact';
+            }
+        };
+        $fakeMounted = new class($fakeLiveFormComponent) {
+            public function __construct(private readonly object $component)
+            {
+            }
+
+            public function getComponent(): object
+            {
+                return $this->component;
+            }
+        };
+        $liveStack = new \ArrayObject([$fakeMounted]);
+        $liveAwareFactory = Forms::createFormFactoryBuilder()
+            ->addExtension(new PreloadedExtension([new CaptchaType($verifier, $requestStack, componentStack: $liveStack)], []))
+            ->getFormFactory();
+        $contactLiveForm = $liveAwareFactory->createNamedBuilder('contact', FormType::class)
+            ->add('captcha', CaptchaType::class, ['form_code' => 'contact'])
+            ->getForm();
+        $unrelatedPlainForm = $liveAwareFactory->createNamedBuilder('newsletter', FormType::class)
+            ->add('captcha', CaptchaType::class, ['form_code' => 'contact'])
+            ->getForm();
+        self::assertTrue($contactLiveForm->createView()['captcha']->vars['captcha_in_live_form']);
+        self::assertFalse($unrelatedPlainForm->createView()['captcha']->vars['captcha_in_live_form']);
 
         // Nested sub-forms sharing root and leaf field names must not collide on captcha_token_used
         $requestStack->pop();

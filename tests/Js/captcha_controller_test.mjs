@@ -194,8 +194,9 @@ test('Stimulus controller executes solveAltcha, #setToken, reset, and disconnect
             }
         },
         Event: class {
-            constructor(type) {
+            constructor(type, opts) {
                 this.type = type;
+                this.bubbles = Boolean(opts?.bubbles);
             }
         },
         AbortController,
@@ -1519,5 +1520,81 @@ test('Stimulus controller executes solveAltcha, #setToken, reset, and disconnect
         assert.equal(skewRepToken.value, solvedSkewToken, 'Reparenting an inline-only verified ALTCHA widget must not drop its token when client clock is skewed ahead');
     } finally {
         skewRepCtrl.disconnect();
+    }
+
+    // 11. LiveComponent data-model safety:
+    // (a) Unbound <twig:LiveUX:CaptchaWidget /> (name="_captcha_token") inside <form data-model="on(change)|*"> inside [data-controller="live"]
+    //     must NOT set dataset.model, must sync value attribute for Idiomorph ExternalMutationTracker, and must dispatch non-bubbling events so LiveController never throws "Invalid model name".
+    // (b) Bound CaptchaType (name="contact[captcha]") inside [data-controller="live"] when getDataModelValue() returned null (no data-model on <form>)
+    //     must still auto-bind dataset.model="norender|contact[captcha]" from data-live-props-value.
+    const liveContainerEl = createElementMock();
+    liveContainerEl.setAttribute('data-live-props-value', JSON.stringify({ contact: { email: '', captcha: '' } }));
+    const liveFormWithStar = {
+        dataset: { model: 'on(change)|*' },
+        addEventListener: () => {},
+        removeEventListener: () => {},
+        contains: () => false,
+    };
+    const unboundRoot = createElementMock();
+    unboundRoot.closest = (sel) => (sel.includes('live') ? liveContainerEl : null);
+    const unboundEvents = [];
+    const unboundToken = createElementMock();
+    unboundToken.name = '_captcha_token';
+    unboundToken.dataset = {};
+    unboundToken.form = liveFormWithStar;
+    unboundToken.dispatchEvent = (ev) => unboundEvents.push({ type: ev.type, bubbles: ev.bubbles });
+    const unboundCtrl = new sandbox.CaptchaController(unboundRoot);
+    unboundCtrl.providerValue = 'altcha';
+    unboundCtrl.modeValue = 'checkbox';
+    unboundCtrl.hasChallengeUrlValue = false;
+    unboundCtrl.hasChallengeValue = true;
+    unboundCtrl.challengeValue = JSON.stringify({
+        algorithm: 'SHA-256',
+        challenge: crypto.createHash('sha256').update(reparentSalt + 11).digest('hex'),
+        maxnumber: 50,
+        salt: reparentSalt,
+        signature: signatureHex,
+    });
+    unboundCtrl.hasTokenInputTarget = true;
+    unboundCtrl.tokenInputTarget = unboundToken;
+    unboundCtrl.connect();
+    try {
+        assert.equal(unboundToken.dataset.model, undefined, 'Unbound _captcha_token inside LiveComponent must not set an invalid data-model');
+        assert.equal(await unboundCtrl.solveAltcha(), true);
+        assert.equal(unboundToken.getAttribute('value'), unboundToken.value, 'Unbound token input inside LiveComponent form must sync HTML value attribute for Idiomorph');
+        assert.equal(unboundEvents.every((e) => e.bubbles === false), true, 'Unbound token input inside LiveComponent <form data-model="*"> must not bubble input/change to LiveController');
+    } finally {
+        unboundCtrl.disconnect();
+    }
+
+    const liveFormNoModel = {
+        dataset: {},
+        addEventListener: () => {},
+        removeEventListener: () => {},
+        contains: () => false,
+    };
+    const boundRoot = createElementMock();
+    boundRoot.closest = (sel) => (sel.includes('live') ? liveContainerEl : null);
+    const boundEvents = [];
+    const boundToken = createElementMock();
+    boundToken.name = 'contact[captcha]';
+    boundToken.dataset = {};
+    boundToken.form = liveFormNoModel;
+    boundToken.dispatchEvent = (ev) => boundEvents.push({ type: ev.type, bubbles: ev.bubbles });
+    const boundCtrl = new sandbox.CaptchaController(boundRoot);
+    boundCtrl.providerValue = 'altcha';
+    boundCtrl.modeValue = 'checkbox';
+    boundCtrl.hasChallengeUrlValue = false;
+    boundCtrl.hasChallengeValue = true;
+    boundCtrl.challengeValue = unboundCtrl.challengeValue;
+    boundCtrl.hasTokenInputTarget = true;
+    boundCtrl.tokenInputTarget = boundToken;
+    boundCtrl.connect();
+    try {
+        assert.equal(boundToken.dataset.model, 'norender|contact[captcha]', 'Matching LiveComponent prop in data-live-props-value must bind norender model even when <form> has no data-model');
+        assert.equal(await boundCtrl.solveAltcha(), true);
+        assert.equal(boundEvents.every((e) => e.bubbles === true), true, 'Bound LiveComponent token input must bubble input/change to LiveController');
+    } finally {
+        boundCtrl.disconnect();
     }
 });

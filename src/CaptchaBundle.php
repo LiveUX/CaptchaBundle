@@ -244,6 +244,7 @@ final class CaptchaBundle extends AbstractBundle
                 ->args([
                     '$tokenField' => $tokenField,
                     '$honeypotField' => $honeypotField,
+                    '$componentStack' => service('ux.twig_component.component_stack')->nullOnInvalid(),
                 ]);
 
             $services->set(CaptchaFormTypeExtension::class)

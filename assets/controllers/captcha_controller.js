@@ -604,18 +604,18 @@ export default class extends Controller {
         this._lastInlineChallenge = this.hasChallengeValue ? this.challengeValue : '';
         this._inlineChallengeUsed = false;
         this._inlineChallengeSubmitted = false;
+        this._unboundInLiveForm = false;
         this._form = (this.hasTokenInputTarget && this.tokenInputTarget.form) || this.element.closest('form');
-        if (
-            this._form
-            && this._form.dataset
-            && 'model' in this._form.dataset
-            && this.hasTokenInputTarget
-            && this.tokenInputTarget.dataset
-            && !this.tokenInputTarget.dataset.model
-            && this.tokenInputTarget.name
-        ) {
-            // Prevent extra LiveComponent AJAX re-renders when a solved token updates inside <form data-model="*">.
-            this.tokenInputTarget.dataset.model = `norender|${this.tokenInputTarget.name}`;
+        const formHasLiveModel = Boolean(this._form && this._form.dataset && 'model' in this._form.dataset);
+        if (this.hasTokenInputTarget && this.tokenInputTarget.dataset && !this.tokenInputTarget.dataset.model && this.tokenInputTarget.name) {
+            const liveStatus = this.#liveComponentModelStatus(this.tokenInputTarget.name);
+            if (liveStatus.hasModel === true || (formHasLiveModel && liveStatus.hasModel !== false)) {
+                // Bind solved tokens with norender so <form data-model="*"> and getDataModelValue()=null LiveComponent forms receive the token without extra AJAX re-renders.
+                this.tokenInputTarget.dataset.model = `norender|${this.tokenInputTarget.name}`;
+            } else if (formHasLiveModel && liveStatus.inLiveComponent) {
+                // Standalone <twig:LiveUX:CaptchaWidget /> without a matching LiveProp inside <form data-model="*">: avoid bubbling to LiveController.
+                this._unboundInLiveForm = true;
+            }
         }
         this._onReset = (event) => {
             const targetForm = event?.detail?.form;
@@ -1535,6 +1535,47 @@ export default class extends Controller {
         }
     }
 
+    #liveComponentModelStatus(rawName) {
+        const liveEl = this.element.closest?.('[data-controller~="live"]') || null;
+        if (!liveEl) {
+            return { inLiveComponent: false, hasModel: null };
+        }
+        const modelName = (!rawName.includes('[') && !rawName.includes(']'))
+            ? rawName
+            : rawName.replace(/\[]$/, '').split('[').map((s) => s.replace(']', '')).join('.');
+        const store = liveEl.__component?.valueStore;
+        if (store && typeof store.has === 'function') {
+            try {
+                return { inLiveComponent: true, hasModel: Boolean(store.has(modelName)) };
+            } catch {
+                // Fall back to data-live-props-value attribute inspection
+            }
+        }
+        const rawProps = liveEl.getAttribute?.('data-live-props-value') || liveEl.dataset?.livePropsValue || '';
+        if (!rawProps) {
+            return { inLiveComponent: true, hasModel: null };
+        }
+        try {
+            const props = JSON.parse(rawProps);
+            if (!props || typeof props !== 'object') {
+                return { inLiveComponent: true, hasModel: false };
+            }
+            if (Object.prototype.hasOwnProperty.call(props, modelName)) {
+                return { inLiveComponent: true, hasModel: true };
+            }
+            let cur = props;
+            for (const part of modelName.split('.')) {
+                if (cur === null || typeof cur !== 'object' || !Object.prototype.hasOwnProperty.call(cur, part)) {
+                    return { inLiveComponent: true, hasModel: false };
+                }
+                cur = cur[part];
+            }
+            return { inLiveComponent: true, hasModel: true };
+        } catch {
+            return { inLiveComponent: true, hasModel: null };
+        }
+    }
+
     #setToken(token, forceNotify = false) {
         if (!this.hasTokenInputTarget) {
             return;
@@ -1548,8 +1589,12 @@ export default class extends Controller {
             return;
         }
         this.tokenInputTarget.value = token;
-        this.tokenInputTarget.dispatchEvent(new Event('input', { bubbles: true }));
-        this.tokenInputTarget.dispatchEvent(new Event('change', { bubbles: true }));
+        if (this._unboundInLiveForm) {
+            this.tokenInputTarget.setAttribute?.('value', token);
+        }
+        const shouldBubble = !this._unboundInLiveForm;
+        this.tokenInputTarget.dispatchEvent(new Event('input', { bubbles: shouldBubble }));
+        this.tokenInputTarget.dispatchEvent(new Event('change', { bubbles: shouldBubble }));
     }
 
     #setAltchaState(state, label, statusText) {

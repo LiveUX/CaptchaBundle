@@ -51,6 +51,8 @@ use Symfony\Component\Security\Http\Authenticator\FormLoginAuthenticator;
 use Symfony\Component\Security\Http\Authenticator\JsonLoginAuthenticator;
 use Symfony\Component\Security\Http\Authenticator\LoginLinkAuthenticator;
 use Symfony\Component\Security\Http\Authenticator\Passport\Badge\UserBadge;
+use Symfony\Component\Security\Http\Authenticator\Passport\Credentials\PasswordCredentials;
+use Symfony\Component\Security\Http\Authenticator\Passport\Passport;
 use Symfony\Component\Security\Http\Authenticator\Passport\SelfValidatingPassport;
 use Symfony\Component\Security\Http\Authenticator\RememberMeAuthenticator;
 use Symfony\Component\Security\Http\Authenticator\RemoteUserAuthenticator;
@@ -1457,6 +1459,30 @@ final class CaptchaSecurityHardeningTest extends TestCase
         $urlEncodedJsonRouteValidReq->setRequestFormat('json');
         self::assertNull($jsonVerifier->verifyRequest($urlEncodedJsonRouteValidReq, 'login'), 'URL-encoded form POST on _format=json route must verify $request->request token.');
 
+        // Comma-joined/malformed Content-Length or invalid/null JSON bodies must never mask a filled $request->request honeypot, and OPTIONS reads $request->query
+        $commaLengthBotReq = Request::create(
+            '/api/contact',
+            'POST',
+            ['email' => 'bot@spam.test', '_hp_website' => 'https://spam.bot'],
+            server: ['CONTENT_TYPE' => 'application/x-www-form-urlencoded'],
+            content: 'email=bot%40spam.test&_hp_website=https%3A%2F%2Fspam.bot',
+        );
+        $commaLengthBotReq->setRequestFormat('json');
+        $commaLengthBotReq->headers->set('Content-Length', '56, 56');
+        self::assertNotNull($hpOnlyVerifier->verifyRequest($commaLengthBotReq, 'contact'), 'Comma-joined Content-Length must not drop filled $request->request honeypot.');
+
+        $nullJsonWithFormBotReq = Request::create(
+            '/api/login',
+            'POST',
+            ['_hp_website' => 'https://spam.bot'],
+            server: ['CONTENT_TYPE' => 'application/json'],
+            content: 'null',
+        );
+        self::assertNotNull($hpOnlyVerifier->verifyRequest($nullJsonWithFormBotReq, 'contact'), 'Non-array/invalid JSON body must not mask filled $request->request honeypot.');
+
+        $optionsBotReq = Request::create('/auth/login_check', 'OPTIONS', ['_username' => 'admin', '_hp_website' => 'https://spam.bot']);
+        self::assertNotNull($hpOnlyVerifier->verifyRequest($optionsBotReq, 'login'), 'OPTIONS request must enforce $request->query honeypot.');
+
         // 14. FormLoginAuthenticator GET (post_only=false) enforces CAPTCHA, while passwordless authenticators (LoginLink, AccessToken, X509, RemoteUser) skip CAPTCHA
         $formLoginAuth = (new \ReflectionClass(FormLoginAuthenticator::class))->newInstanceWithoutConstructor();
         $getFormLoginReq = Request::create('/auth/login_check', 'GET', ['_username' => 'admin', '_password' => 'guess']);
@@ -1490,6 +1516,42 @@ final class CaptchaSecurityHardeningTest extends TestCase
                 $subscriber->onCheckPassport(new CheckPassportEvent(new TraceableAuthenticator($passwordlessAuth), $passport));
                 $this->addToAssertionCount(2);
             }
+            $oidcClass = 'Symfony\Component\Security\Http\Authenticator\OidcLoginAuthenticator';
+            if (class_exists($oidcClass)) {
+                /** @var AuthenticatorInterface $oidcAuth */
+                $oidcAuth = (new \ReflectionClass($oidcClass))->newInstanceWithoutConstructor();
+                $subscriber->onCheckPassport(new CheckPassportEvent($oidcAuth, $passport));
+                $this->addToAssertionCount(1);
+            }
+        } finally {
+            $stack->pop();
+        }
+
+        // X-HTTP-Method-Override: OPTIONS on POST, HTTP QUERY requests, and custom credential-checking authenticators on GET must NEVER bypass LoginCaptchaSubscriber
+        $customSpaAuthenticator = self::createStub(AuthenticatorInterface::class);
+        $credentialPassport = new Passport(new UserBadge('admin'), new PasswordCredentials('guess'));
+        foreach ([
+            Request::create('/auth/login_check', 'POST', ['_username' => 'admin', '_password' => 'guess'], server: ['HTTP_X_HTTP_METHOD_OVERRIDE' => 'OPTIONS']),
+            Request::create('/auth/login_check', 'QUERY', server: ['CONTENT_TYPE' => 'application/json'], content: '{"username":"admin","password":"guess"}'),
+            Request::create('/auth/login_check', 'GET', ['_username' => 'admin', '_password' => 'guess']),
+        ] as $bypassAttemptReq) {
+            $stack->push($bypassAttemptReq);
+            try {
+                $subscriber->onCheckPassport(new CheckPassportEvent($customSpaAuthenticator, $credentialPassport));
+                self::fail('Method-override POST, QUERY, or credential-checking GET login must not bypass LoginCaptchaSubscriber.');
+            } catch (CustomUserMessageAuthenticationException) {
+                $this->addToAssertionCount(1);
+            } finally {
+                $stack->pop();
+            }
+        }
+
+        // Custom OAuth2/SSO callback authenticator on real GET returning SelfValidatingPassport (no CredentialsInterface badge) still skips CAPTCHA
+        $oauthCallbackReq = Request::create('/auth/login_check', 'GET', ['code' => 'oauth-auth-code']);
+        $stack->push($oauthCallbackReq);
+        try {
+            $subscriber->onCheckPassport(new CheckPassportEvent($customSpaAuthenticator, $passport));
+            $this->addToAssertionCount(1);
         } finally {
             $stack->pop();
         }
