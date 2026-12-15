@@ -250,7 +250,11 @@ final class CaptchaBundle extends AbstractBundle
             $services->set(CaptchaFormTypeExtension::class)
                 ->autowire()
                 ->autoconfigure()
-                ->arg('$serverParams', service('form.server_params')->nullOnInvalid());
+                ->args([
+                    '$serverParams' => service('form.server_params')->nullOnInvalid(),
+                    '$tokenField' => $tokenField,
+                    '$honeypotField' => $honeypotField,
+                ]);
 
             $services->set(LiveComponentRenderSubscriber::class)
                 ->autoconfigure();

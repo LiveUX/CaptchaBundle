@@ -18,8 +18,11 @@ use Symfony\Component\Cache\Adapter\ArrayAdapter;
 use Symfony\Component\EventDispatcher\EventDispatcher;
 use Symfony\Component\Form\Extension\Core\Type\FormType;
 use Symfony\Component\Form\Extension\Core\Type\TextType;
+use Symfony\Component\Form\Extension\HttpFoundation\HttpFoundationRequestHandler;
+use Symfony\Component\Form\Extension\HttpFoundation\Type\FormTypeHttpFoundationExtension;
 use Symfony\Component\Form\Forms;
 use Symfony\Component\Form\PreloadedExtension;
+use Symfony\Component\Form\Util\ServerParams;
 use Symfony\Component\HttpClient\MockHttpClient;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\RequestStack;
@@ -487,12 +490,18 @@ final class CaptchaTypeTest extends TestCase
         self::assertCount(1, $nestedPatchForm->get('billing')->get('captcha')->getErrors());
         $requestStack->pop();
 
-        // 5. RequestStack-backed ServerParams reads CONTENT_LENGTH from active Request (Swoole / RoadRunner / WebTestCase)
+        // 5. RequestStack-backed ServerParams reads CONTENT_LENGTH from active Request (Swoole / RoadRunner / WebTestCase):
+        //    handleRequest() skips synthetic captcha injection (adding upload_max_size_message itself), whereas direct $form->submit(null, false)
+        //    from a JSON/API controller MUST still enforce CaptchaType so forged/oversized CONTENT_LENGTH + "null" body cannot bypass verification.
         $workerStack = new RequestStack();
+        $workerServerParams = new ServerParams($workerStack);
         $workerFactory = Forms::createFormFactoryBuilder()
             ->addExtension(new PreloadedExtension(
                 [new CaptchaType($verifier, $workerStack)],
-                [FormType::class => [new CaptchaFormTypeExtension(requestStack: $workerStack)]],
+                [FormType::class => [
+                    new FormTypeHttpFoundationExtension(new HttpFoundationRequestHandler($workerServerParams)),
+                    new CaptchaFormTypeExtension(serverParams: $workerServerParams, requestStack: $workerStack),
+                ]],
             ))
             ->getFormFactory();
         $oversizedPost = Request::create('/profile', 'POST', server: ['CONTENT_LENGTH' => '999999999999']);
@@ -502,11 +511,13 @@ final class CaptchaTypeTest extends TestCase
             ->add('name', TextType::class)
             ->add('captcha', CaptchaType::class, ['form_code' => 'profile'])
             ->getForm();
-        $oversizedForm->submit(null, false);
-        self::assertFalse($oversizedForm->get('captcha')->isSubmitted(), 'PostMaxSize-exceeded POST must not inject synthetic captcha data.');
+        $oversizedForm->handleRequest($oversizedPost);
+        self::assertTrue($oversizedForm->isSubmitted());
+        self::assertFalse($oversizedForm->isValid());
+        self::assertFalse($oversizedForm->get('captcha')->isSubmitted(), 'PostMaxSize-exceeded handleRequest() POST must not inject duplicate synthetic captcha data.');
         $workerStack->pop();
 
-        // 5b. PUT/PATCH upload exceeding post_max_size (submit(null, false)) skips synthetic injection, while non-null array submit with forged CONTENT_LENGTH STILL enforces CAPTCHA
+        // 5b. PUT/PATCH upload exceeding post_max_size via handleRequest() skips synthetic injection, while direct submit(null, false) and non-null array submit STILL enforce CAPTCHA
         $oversizedPatch = Request::create('/profile', 'PATCH', server: ['CONTENT_LENGTH' => '999999999999']);
         $workerStack->push($oversizedPatch);
         $oversizedPatchNullForm = $workerFactory->createNamedBuilder('profile', FormType::class)
@@ -514,8 +525,20 @@ final class CaptchaTypeTest extends TestCase
             ->add('name', TextType::class)
             ->add('captcha', CaptchaType::class, ['form_code' => 'profile'])
             ->getForm();
-        $oversizedPatchNullForm->submit(null, false);
-        self::assertFalse($oversizedPatchNullForm->get('captcha')->isSubmitted(), 'PostMaxSize-exceeded PATCH with null data must not inject synthetic captcha error.');
+        $oversizedPatchNullForm->handleRequest($oversizedPatch);
+        self::assertTrue($oversizedPatchNullForm->isSubmitted());
+        self::assertFalse($oversizedPatchNullForm->isValid());
+        self::assertFalse($oversizedPatchNullForm->get('captcha')->isSubmitted(), 'PostMaxSize-exceeded handleRequest() PATCH must not inject duplicate synthetic captcha error.');
+
+        $directNullPatchForm = $workerFactory->createNamedBuilder('profile', FormType::class)
+            ->setMethod('PATCH')
+            ->add('name', TextType::class)
+            ->add('captcha', CaptchaType::class, ['form_code' => 'profile'])
+            ->getForm();
+        $directNullPatchForm->submit(null, false);
+        self::assertTrue($directNullPatchForm->isSubmitted());
+        self::assertFalse($directNullPatchForm->isValid(), 'Direct $form->submit(null, false) with oversized CONTENT_LENGTH must not bypass CaptchaType.');
+        self::assertCount(1, $directNullPatchForm->get('captcha')->getErrors());
 
         $forgedHeaderJsonForm = $workerFactory->createNamedBuilder('profile', FormType::class)
             ->setMethod('POST')
@@ -526,6 +549,40 @@ final class CaptchaTypeTest extends TestCase
         self::assertFalse($forgedHeaderJsonForm->isValid(), 'Forged huge CONTENT_LENGTH header must not bypass CaptchaType when non-null array data is submitted.');
         self::assertCount(1, $forgedHeaderJsonForm->get('captcha')->getErrors());
         $workerStack->pop();
+
+        // 5c. Unnamed root forms (createNamedBuilder('', ...)) strip auxiliary _hp_website, _captcha_token, and cf-turnstile-response keys from extraData while enforcing honeypot
+        $unnamedToken = $this->solveChallenge($altcha->createChallenge(5000, 'profile'));
+        self::assertNotNull($unnamedToken);
+        $unnamedHumanReq = Request::create('/profile', 'POST', [
+            'name' => 'Jane Doe',
+            '_hp_website' => '',
+            'captcha' => $unnamedToken,
+            'cf-turnstile-response' => 'unused-extra-field',
+            '_captcha_token' => $unnamedToken,
+        ]);
+        $workerStack->push($unnamedHumanReq);
+        $unnamedForm = $workerFactory->createNamedBuilder('', FormType::class)
+            ->add('name', TextType::class)
+            ->add('captcha', CaptchaType::class, ['form_code' => 'profile'])
+            ->getForm();
+        $unnamedForm->handleRequest($unnamedHumanReq);
+        self::assertTrue($unnamedForm->isSubmitted());
+        self::assertTrue($unnamedForm->isValid());
+        self::assertSame([], $unnamedForm->getExtraData(), 'Unnamed root form must strip auxiliary honeypot and token keys so FormValidator does not reject extra fields.');
+        $workerStack->pop();
+
+        $unnamedBotToken = $this->solveChallenge($altcha->createChallenge(5000, 'profile'));
+        self::assertNotNull($unnamedBotToken);
+        $unnamedProgrammaticBotForm = $workerFactory->createNamedBuilder('', FormType::class)
+            ->add('name', TextType::class)
+            ->add('captcha', CaptchaType::class, ['form_code' => 'profile'])
+            ->getForm();
+        $unnamedProgrammaticBotForm->submit([
+            'name' => 'Bot',
+            '_hp_website' => 'https://spam.bot',
+            'captcha' => $unnamedBotToken,
+        ]);
+        self::assertFalse($unnamedProgrammaticBotForm->isValid(), 'Programmatic submit() on unnamed form with filled honeypot and no active Request must still fail closed.');
 
         // 6. Scalar payload submitted to compound form (e.g. POST "profile=bypass") without ValidatorExtension must NOT leave isValid() true
         $requestStack->push(Request::create('/profile', 'POST'));

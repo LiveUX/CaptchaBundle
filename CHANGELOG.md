@@ -5,6 +5,7 @@ All notable changes to `liveux/captcha-bundle` will be documented in this file.
 ## [Unreleased]
 
 ### Bug Fixes
+- Strip auxiliary honeypot and CAPTCHA token inputs (`_hp_website`, `_captcha_token`, `cf-turnstile-response`) from submitted `extraData` on unnamed root Symfony forms (`createNamed('', ...)` or empty `getBlockPrefix()`), while still rejecting filled honeypots on programmatic submissions without an active HTTP `Request`.
 - Detect `ComponentWithFormTrait` LiveComponent forms through the Twig component stack and `data-live-props-value` (even when `getDataModelValue()` returns `null` or `data-model` is passed via `form_start()`), and avoid setting an invalid `data-model` or bubbling `input` and `change` events on unbound `<twig:LiveUX:CaptchaWidget />` fields inside `<form data-model="*">`.
 - Skip CAPTCHA verification when LiveComponent submits a form only to re-render it after a custom `#[LiveAction]`, `#[LiveListener]`, or HTTP 422 `UnprocessableEntityHttpException` (for example `addCollectionItem` or custom action validation), so the single-use token is still valid when the save action runs.
 - Accept `RateLimiterFactoryInterface` services in `AltchaChallengeController`, so `policy: compound` rate limiters (symfony/rate-limiter 7.3+) no longer make the challenge endpoint return HTTP 500.
@@ -23,7 +24,7 @@ All notable changes to `liveux/captcha-bundle` will be documented in this file.
 - Parse the `Content-Type` MIME essence before `;` in `CaptchaVerifier`, preserve `$request->request` form fields on `#[Route(format: 'json')]` actions, and check `$request->request` honeypots even when `Content-Length` headers or JSON bodies are malformed, preventing `Content-Type` parameter spoofing or header/body mismatches from bypassing honeypot checks.
 - Unwrap `TraceableAuthenticator` decorators in `LoginCaptchaSubscriber`, so `GET` `form_login` (`post_only: false`) and `json_login` checks cannot be bypassed when the Symfony Security profiler is enabled, and passwordless authenticators (`LoginLinkAuthenticator`, `AccessTokenAuthenticator`, `RememberMeAuthenticator`, `X509Authenticator`, `RemoteUserAuthenticator`) are still skipped on `POST`.
 - Terminate ALTCHA salt values before the expiry delimiter to prevent expiry forgery, enforce scope bounds and replay key length limits, and harden atomic replay locking.
-- Reject invalid, blank, or wildcard `formCode` values, non-string primary tokens, scalar or array field bypasses, non-POST `json_login` bypasses, and partial `PATCH` or exceeded `post_max_size` form bypasses.
+- Reject invalid, blank, or wildcard `formCode` values, non-string primary tokens, scalar or array field bypasses, non-POST `json_login` bypasses, and partial `PATCH` or direct `$form->submit(null, false)` `post_max_size` bypasses.
 - Enforce RFC 9110 `Content-Length` checks and bounded HTTP/JSON stream body reads across verification, challenge fetches, and Turnstile responses.
 - Validate compile-time service ID types and Turnstile keys (trimming file secret whitespace), reject leading-dot or consecutive-dot `allowed_hostnames`, and guard challenge URL schemes and localized login path traversal.
 - Normalize IPv6 `/64`, NAT64, SIIT, and Teredo client addresses for rate-limit buckets, fail closed on settings provider errors, and redact sensitive values in error backtraces.
