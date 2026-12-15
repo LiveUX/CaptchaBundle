@@ -15,6 +15,7 @@ use LiveUX\CaptchaBundle\Service\CaptchaVerifier;
 use LiveUX\CaptchaBundle\Service\TurnstileService;
 use PHPUnit\Framework\TestCase;
 use Symfony\Component\Cache\Adapter\ArrayAdapter;
+use Symfony\Component\EventDispatcher\EventDispatcher;
 use Symfony\Component\Form\Extension\Core\Type\FormType;
 use Symfony\Component\Form\Extension\Core\Type\TextType;
 use Symfony\Component\Form\Forms;
@@ -22,8 +23,11 @@ use Symfony\Component\Form\PreloadedExtension;
 use Symfony\Component\HttpClient\MockHttpClient;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\RequestStack;
+use Symfony\Component\HttpKernel\Event\ExceptionEvent;
 use Symfony\Component\HttpKernel\Event\ViewEvent;
+use Symfony\Component\HttpKernel\Exception\UnprocessableEntityHttpException;
 use Symfony\Component\HttpKernel\HttpKernelInterface;
+use Symfony\Component\HttpKernel\KernelEvents;
 use Symfony\Component\OptionsResolver\Exception\InvalidOptionsException;
 
 final class CaptchaTypeTest extends TestCase
@@ -235,6 +239,47 @@ final class CaptchaTypeTest extends TestCase
         $replayForm = $createForm();
         $replayForm->submit(['name' => 'Jane Doe', 'captcha' => $payload]);
         self::assertFalse($replayForm->isValid());
+        $requestStack->pop();
+
+        // A non-save LiveAction throwing UnprocessableEntityHttpException skips kernel.view and re-renders in kernel.exception (priority 20);
+        // submitFormOnRender() there must also skip CAPTCHA verification while keeping failed save actions reset via CHECKED_ATTRIBUTE.
+        $dispatcher = new EventDispatcher();
+        $dispatcher->addSubscriber($subscriber);
+        $exceptionPayload = $this->solveChallenge($altcha->createChallenge(5000, 'contact'));
+        self::assertNotNull($exceptionPayload);
+
+        $promoRequest = Request::create('/_components/ContactForm/applyPromo', 'POST');
+        $promoRequest->attributes->set('_live_component', 'ContactForm');
+        $promoRequest->attributes->set('_live_action', 'applyPromo');
+        $requestStack->push($promoRequest);
+        $dispatcher->dispatch(
+            new ExceptionEvent($kernel, $promoRequest, HttpKernelInterface::MAIN_REQUEST, new UnprocessableEntityHttpException('Invalid promo code')),
+            KernelEvents::EXCEPTION,
+        );
+
+        $promoRenderForm = $createForm();
+        $promoRenderForm->submit(['name' => 'Jane Doe', 'captcha' => $exceptionPayload]);
+        self::assertTrue($promoRenderForm->isValid());
+        $promoRenderView = $promoRenderForm->createView()['captcha'];
+        self::assertFalse($promoRenderView->vars['captcha_token_used'], 'A 422 render-only submit must not reset the widget');
+        self::assertSame($exceptionPayload, $promoRenderView->vars['value']);
+        $requestStack->pop();
+
+        // A save LiveAction that already submitted the form before throwing UnprocessableEntityHttpException must still verify and mark the token used.
+        $failedSaveRequest = Request::create('/_components/ContactForm/save', 'POST');
+        $failedSaveRequest->attributes->set('_live_component', 'ContactForm');
+        $failedSaveRequest->attributes->set('_live_action', 'save');
+        $requestStack->push($failedSaveRequest);
+        $failedSaveForm = $createForm();
+        $failedSaveForm->submit(['name' => 'Jane Doe', 'captcha' => $exceptionPayload]);
+        self::assertTrue($failedSaveForm->isValid());
+        $dispatcher->dispatch(
+            new ExceptionEvent($kernel, $failedSaveRequest, HttpKernelInterface::MAIN_REQUEST, new UnprocessableEntityHttpException('Validation failed')),
+            KernelEvents::EXCEPTION,
+        );
+        $failedSaveView = $failedSaveForm->createView()['captcha'];
+        self::assertTrue($failedSaveView->vars['captcha_token_used'], 'A save action that submitted before 422 must still reset the consumed token');
+        self::assertSame('', $failedSaveView->vars['value']);
         $requestStack->pop();
 
         // Requests outside LiveComponent are never marked.

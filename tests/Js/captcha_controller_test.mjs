@@ -1237,6 +1237,25 @@ test('Stimulus controller executes solveAltcha, #setToken, reset, and disconnect
     try {
         await new Promise((r) => setTimeout(r, 0));
         assert.equal(normalizedRenderOpts?.theme, 'light', 'Nearest light ancestor must win over dark documentElement');
+
+        // Intermediate non-light/dark theme wrapper (e.g. data-bs-theme="auto" or data-theme="brand") inside a light card inside a dark page must still resolve to "light"
+        const darkPageEl = createElementMock();
+        darkPageEl.classList.add('dark');
+        const lightCardEl = createElementMock();
+        lightCardEl.setAttribute('data-bs-theme', 'light');
+        lightCardEl.parentElement = darkPageEl;
+        const autoInnerWrapperEl = createElementMock();
+        autoInnerWrapperEl.setAttribute('data-bs-theme', 'auto');
+        autoInnerWrapperEl.parentElement = lightCardEl;
+        nestedTsRoot.parentElement = autoInnerWrapperEl;
+        nestedTsRoot.closest = (sel) => {
+            if (sel.includes('[data-bs-theme]')) return autoInnerWrapperEl;
+            if (sel.includes('.dark')) return darkPageEl;
+            return null;
+        };
+        nestedTsCtrl.themeValueChanged('auto');
+        await new Promise((r) => setTimeout(r, 0));
+        assert.equal(normalizedRenderOpts?.theme, 'light', 'Intermediate data-bs-theme="auto" wrapper must not shadow closer light ancestor with outer dark page');
     } finally {
         nestedTsCtrl.disconnect();
         sandbox.document.documentElement.classList.remove('dark');

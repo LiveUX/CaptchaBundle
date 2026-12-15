@@ -5,7 +5,7 @@ All notable changes to `liveux/captcha-bundle` will be documented in this file.
 ## [Unreleased]
 
 ### Bug Fixes
-- Skip CAPTCHA verification when LiveComponent submits a form only to re-render it after a custom `#[LiveAction]` or `#[LiveListener]` (for example `addCollectionItem`), so the single-use token is still valid when the save action runs.
+- Skip CAPTCHA verification when LiveComponent submits a form only to re-render it after a custom `#[LiveAction]`, `#[LiveListener]`, or HTTP 422 `UnprocessableEntityHttpException` (for example `addCollectionItem` or custom action validation), so the single-use token is still valid when the save action runs.
 - Accept `RateLimiterFactoryInterface` services in `AltchaChallengeController`, so `policy: compound` rate limiters (symfony/rate-limiter 7.3+) no longer make the challenge endpoint return HTTP 500.
 - Restart the ALTCHA Web Worker watchdog on progress messages, so long solves on slow devices are no longer stopped after 15 seconds and restarted on the main thread.
 - Preserve runtime `%env(...)%` placeholders and unset environment variables across enum, string, array, and nullable settings, and reject literal empty YAML values at configuration load time.
@@ -14,7 +14,7 @@ All notable changes to `liveux/captcha-bundle` will be documented in this file.
 - Guard Turnstile widget mounts with a generation counter during `api.js` loading, clean up active widgets on provider changes, and recover from widget reset failures or undefined widget IDs.
 - Resolve Turnstile and localized login routes for multi-part ICU locales (such as `zh_Hans_CN` and `sr_Latn_RS`) and preserve hyphenated `login_routes` keys.
 - Omit empty wrapper markup in `liveux_captcha_row` and disabled `CaptchaType` fields when verification is inactive, and respect disabled `asset_mapper` configuration.
-- Support nested `data-liveux-captcha-theme` ancestors, `dark` and `forced-colors` CSS skins, RTL and font inheritance, and `<fieldset disabled>` `focusin` attachment.
+- Support nested `.dark`, `.light`, `data-bs-theme`, `data-theme`, and `data-liveux-theme` ancestors (skipping intermediate non-light/dark values such as `auto`), `dark` and `forced-colors` CSS skins, RTL and font inheritance, and `<fieldset disabled>` `focusin` attachment.
 - Guard missing `_profiler` routes and null collectors in profiler toolbar templates, merge multi-bundle LiveUX profiler hub panels, and improve `liveux:captcha:doctor` diagnostics for invalid form codes, missing ALTCHA routes, and weak `APP_SECRET` values.
 
 ### Security
@@ -27,7 +27,7 @@ All notable changes to `liveux/captcha-bundle` will be documented in this file.
 
 ### Performance & Reliability
 - Add intrinsic `width` and `height` attributes on inline SVGs and `hidden` attributes on ALTCHA icons to prevent layout shifts during lazy CSS loading.
-- Clear browser-restored or stale Turnstile tokens synchronously before `api.js` loads, pre-allocate PoW solver buffers, and retry Turnstile `5xx` and `52x` responses.
+- Clear browser-restored or stale Turnstile tokens synchronously before `api.js` loads, pre-allocate PoW solver buffers, and cancel failed response streams before retrying Turnstile `408`, `5xx`, and `52x` responses.
 - Memoize CSP worker script blocks and track host Twig override directories.
 - Skip non-array service tag attributes in `LiveUXProfilerHubPass`, and raise static analysis to PHPStan level 10.
 - Remove the unused `$allowedHostnames` argument of `DoctorCommand`. The command reads the hostnames from `TurnstileService`.

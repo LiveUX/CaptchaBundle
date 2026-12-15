@@ -1300,6 +1300,18 @@ export default class extends Controller {
         if (configured !== 'auto') {
             return configured;
         }
+        for (let cur = this.element; cur; cur = cur.parentElement) {
+            const attrTheme = (cur.getAttribute?.('data-bs-theme') || cur.getAttribute?.('data-theme') || '').trim().toLowerCase();
+            if (attrTheme === 'light' || attrTheme === 'dark') {
+                return attrTheme;
+            }
+            if (cur.classList?.contains('dark')) {
+                return 'dark';
+            }
+            if (cur.classList?.contains('light')) {
+                return 'light';
+            }
+        }
         const themedAncestor = this.element.closest?.('[data-bs-theme], [data-theme], .dark, .light');
         if (themedAncestor) {
             const explicitTheme = (themedAncestor.getAttribute?.('data-bs-theme') || themedAncestor.getAttribute?.('data-theme') || '').trim().toLowerCase();
