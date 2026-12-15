@@ -32,6 +32,8 @@ final class CaptchaType extends AbstractType
     private const string CHECKED_ATTRIBUTE = '_liveux_captcha_checked';
     private const string FALLBACK_CONSUMED_ATTRIBUTE = '_liveux_captcha_fallback_consumed';
 
+    private static bool $detectingLiveForm = false;
+
     private readonly ?string $tokenField;
     private readonly ?string $honeypotField;
 
@@ -159,7 +161,9 @@ final class CaptchaType extends AbstractType
         while ($rootForm->getParent() !== null) {
             $rootForm = $rootForm->getParent();
         }
-        $view->vars['captcha_in_live_form'] = $this->isInLiveComponentForm($rootForm->getName());
+        $inLiveForm = $this->isLiveComponentRootForm($rootForm);
+        $view->vars['captcha_in_live_form'] = $inLiveForm;
+        $view->vars['captcha_live_form'] = new CaptchaLiveFormProbe($inLiveForm, $rootForm, $this);
 
         $key = self::checkedKey($form, $formCode);
         $currentRequest = $this->requestStack->getCurrentRequest();
@@ -187,33 +191,102 @@ final class CaptchaType extends AbstractType
         return implode('.', array_reverse($segments)) . '|' . $formCode;
     }
 
-    private function isInLiveComponentForm(string $rootFormName): bool
+    /**
+     * @internal
+     */
+    public function isLiveComponentRootForm(FormInterface $rootForm): bool
     {
-        if ($this->componentStack === null) {
+        if (self::$detectingLiveForm) {
             return false;
         }
 
+        self::$detectingLiveForm = true;
         try {
-            foreach ($this->componentStack as $mounted) {
+            $candidates = [];
+            if ($this->componentStack !== null) {
+                foreach ($this->componentStack as $mounted) {
+                    $candidates[] = $mounted;
+                }
+            }
+            $currentMounted = $this->requestStack->getCurrentRequest()?->attributes->get('_mounted_component');
+            if ($currentMounted !== null) {
+                $candidates[] = $currentMounted;
+            }
+            $mainMounted = $this->requestStack->getMainRequest()?->attributes->get('_mounted_component');
+            if ($mainMounted !== null && $mainMounted !== $currentMounted) {
+                $candidates[] = $mainMounted;
+            }
+
+            foreach ($candidates as $mounted) {
                 if (!is_object($mounted) || !method_exists($mounted, 'getComponent')) {
                     continue;
                 }
                 $component = $mounted->getComponent();
-                if (
-                    is_object($component)
-                    && property_exists($component, 'formValues')
-                    && property_exists($component, 'isValidated')
-                    && method_exists($component, 'submitFormOnRender')
-                    && method_exists($component, 'getFormName')
-                    && $component->getFormName() === $rootFormName
-                ) {
+                if (is_object($component) && self::matchesLiveComponentForm($component, $rootForm)) {
                     return true;
                 }
             }
         } catch (\Throwable) {
+        } finally {
+            self::$detectingLiveForm = false;
         }
 
         return false;
+    }
+
+    private static function matchesLiveComponentForm(object $component, FormInterface $rootForm): bool
+    {
+        if (
+            !method_exists($component, 'submitFormOnRender')
+            || !method_exists($component, 'getFormName')
+            || !self::hasHierarchyProperty($component, 'formValues')
+            || !self::hasHierarchyProperty($component, 'isValidated')
+        ) {
+            return false;
+        }
+
+        [$hasFormProp, $componentForm] = self::readHierarchyProperty($component, 'form');
+        if ($hasFormProp && $componentForm instanceof FormInterface) {
+            return $componentForm === $rootForm;
+        }
+
+        [$hasNameProp, $componentFormName] = self::readHierarchyProperty($component, 'formName');
+        if ($hasNameProp && is_string($componentFormName)) {
+            return $componentFormName === $rootForm->getName();
+        }
+
+        // Never call getFormName() when ComponentWithFormTrait::$formView is still null: getFormName() invokes getFormView() -> createView().
+        [$hasViewProp, $componentFormView] = self::readHierarchyProperty($component, 'formView');
+        if ($hasViewProp && $componentFormView === null) {
+            return false;
+        }
+
+        return $component->getFormName() === $rootForm->getName();
+    }
+
+    private static function hasHierarchyProperty(object $object, string $property): bool
+    {
+        for ($rc = new \ReflectionObject($object); $rc !== false; $rc = $rc->getParentClass()) {
+            if ($rc->hasProperty($property)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * @return array{bool, mixed}
+     */
+    private static function readHierarchyProperty(object $object, string $property): array
+    {
+        for ($rc = new \ReflectionObject($object); $rc !== false; $rc = $rc->getParentClass()) {
+            if ($rc->hasProperty($property)) {
+                return [true, $rc->getProperty($property)->getValue($object)];
+            }
+        }
+
+        return [false, null];
     }
 
     public function configureOptions(OptionsResolver $resolver): void

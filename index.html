@@ -905,7 +905,7 @@
 
   <footer class="footer-note">
     <div>
-      <strong>LiveUX CaptchaBundle</strong> · HKDF-SHA256 · Web Worker Binary PoW · Strict Scope Binding · PHPStan Level 9 · MIT License
+      <strong>LiveUX CaptchaBundle</strong> · HKDF-SHA256 · Web Worker Binary PoW · Strict Scope Binding · PHPStan Level 10 · MIT License
     </div>
     <div>
       <a href="https://github.com/LiveUX/CaptchaBundle" target="_blank" rel="noopener">Repository</a> ·
@@ -1472,7 +1472,10 @@
       async function mountWidget() {
         const seq = ++mountSeq;
         const mount = $('widgetMount');
+        state.lastPayload = null;
         $('captchaTokenInput').value = '';
+        $('payloadPreview').style.display = 'none';
+        $('payloadPreview').textContent = '';
         $('liveux_hp_login').value = '';
         $('honeypotHint').className = 'honeypot-visible-hint';
         $('honeypotHint').textContent = '';
@@ -1525,6 +1528,7 @@
               callback: (token) => {
                 root.classList.remove('liveux-captcha--error');
                 root.classList.add('liveux-captcha--verified');
+                state.lastPayload = token;
                 $('captchaTokenInput').value = token;
                 const preview = $('payloadPreview');
                 preview.style.display = 'block';

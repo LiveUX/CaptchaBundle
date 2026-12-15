@@ -372,6 +372,114 @@ final class CaptchaTypeTest extends TestCase
         self::assertTrue($contactLiveForm->createView()['captcha']->vars['captcha_in_live_form']);
         self::assertFalse($unrelatedPlainForm->createView()['captcha']->vars['captcha_in_live_form']);
 
+        // Real ComponentWithFormTrait lifecycle:
+        // 1) PostMount initializeForm() calls getFormView() BEFORE ComponentRenderer pushes MountedComponent onto ComponentStack;
+        //    lazy captcha_live_form.active evaluated when Twig renders (after push) must return true.
+        // 2) LiveComponent AJAX requests store MountedComponent on $request->attributes->get('_mounted_component') before render.
+        // 3) If ComponentWithFormTrait is already on ComponentStack with $formView === null and $formName === null, getFormName()
+        //    calls getFormView() -> createView(), which MUST NOT trigger mutual recursion.
+        /** @var \ArrayObject<int, object> $realLifecycleStack */
+        $realLifecycleStack = new \ArrayObject();
+        $lifecycleReqStack = new RequestStack();
+        $lifecycleFactory = Forms::createFormFactoryBuilder()
+            ->addExtension(new PreloadedExtension([new CaptchaType($verifier, $lifecycleReqStack, componentStack: $realLifecycleStack)], []))
+            ->getFormFactory();
+
+        $realTraitLikeComponent = new class($lifecycleFactory) {
+            /** @var array<string, mixed> */
+            public array $formValues = [];
+            public bool $isValidated = false;
+            public int $getFormNameCalls = 0;
+            private ?\Symfony\Component\Form\FormInterface $form = null;
+            private ?\Symfony\Component\Form\FormView $formView = null;
+            private ?string $formName = null;
+
+            public function __construct(private readonly \Symfony\Component\Form\FormFactoryInterface $factory)
+            {
+            }
+
+            public function submitFormOnRender(): void
+            {
+            }
+
+            public function getForm(): \Symfony\Component\Form\FormInterface
+            {
+                return $this->form ??= $this->factory->createNamedBuilder('contact', FormType::class)
+                    ->add('captcha', CaptchaType::class, ['form_code' => 'contact'])
+                    ->getForm();
+            }
+
+            public function getFormView(): \Symfony\Component\Form\FormView
+            {
+                return $this->formView ??= $this->getForm()->createView();
+            }
+
+            public function getFormName(): string
+            {
+                if (++$this->getFormNameCalls > 3) {
+                    throw new \RuntimeException('Infinite recursion detected in getFormName() <-> createView()');
+                }
+
+                if ($this->formName === null) {
+                    $name = $this->getFormView()->vars['name'] ?? '';
+                    $this->formName = is_string($name) ? $name : '';
+                }
+
+                return $this->formName;
+            }
+
+            public function resetCachedView(): void
+            {
+                $this->formView = null;
+                $this->formName = null;
+                $this->getFormNameCalls = 0;
+            }
+        };
+        $realMounted = new class($realTraitLikeComponent) {
+            public function __construct(private readonly object $component)
+            {
+            }
+
+            public function getComponent(): object
+            {
+                return $this->component;
+            }
+        };
+
+        // Case A: Component already on ComponentStack while $formView === null and $formName === null (must NOT recurse into getFormName())
+        $realLifecycleStack->append($realMounted);
+        $stackFirstView = $realTraitLikeComponent->getFormView();
+        self::assertSame(0, $realTraitLikeComponent->getFormNameCalls, 'buildView() must not call getFormName() while ComponentWithFormTrait::$formView is null');
+        self::assertTrue($stackFirstView['captcha']->vars['captcha_in_live_form']);
+
+        // Case B: Initial <twig:MyForm /> render — PostMount builds FormView while ComponentStack is still empty, then pushes before Twig renders
+        $realLifecycleStack->exchangeArray([]);
+        $realTraitLikeComponent->resetCachedView();
+        $postMountView = $realTraitLikeComponent->getFormView();
+        $realLifecycleStack->append($realMounted);
+        $lazyDetector = $postMountView['captcha']->vars['captcha_live_form'] ?? null;
+        self::assertInstanceOf(\LiveUX\CaptchaBundle\Form\CaptchaLiveFormProbe::class, $lazyDetector);
+        self::assertTrue($lazyDetector->isActive(), 'Lazy captcha_live_form.active must detect ComponentWithFormTrait pushed after PostMount');
+        self::assertSame(['active' => true], $lazyDetector->__debugInfo());
+        $unserializedProbe = unserialize(serialize($lazyDetector));
+        self::assertInstanceOf(\LiveUX\CaptchaBundle\Form\CaptchaLiveFormProbe::class, $unserializedProbe);
+        self::assertTrue($unserializedProbe->isActive());
+
+        // Case C: LiveComponent AJAX request — _mounted_component is on Request attributes before ComponentStack push
+        $realLifecycleStack->exchangeArray([]);
+        $realTraitLikeComponent->resetCachedView();
+        $ajaxLiveReq = Request::create('/_components/MyForm/save', 'POST');
+        $ajaxLiveReq->attributes->set('_mounted_component', $realMounted);
+        $lifecycleReqStack->push($ajaxLiveReq);
+        $ajaxView = $realTraitLikeComponent->getFormView();
+        self::assertTrue($ajaxView['captcha']->vars['captcha_in_live_form'], 'LiveComponent AJAX _mounted_component must be detected even before ComponentStack push');
+        $unrelatedAjaxView = $lifecycleFactory->createNamedBuilder('newsletter', FormType::class)
+            ->add('captcha', CaptchaType::class, ['form_code' => 'contact'])
+            ->getForm()
+            ->createView();
+        self::assertFalse($unrelatedAjaxView['captcha']->vars['captcha_in_live_form']);
+        $lifecycleReqStack->pop();
+
         // Nested sub-forms sharing root and leaf field names must not collide on captcha_token_used
         $requestStack->pop();
         $nestedPayload = $this->solveChallenge($altcha->createChallenge(5000, 'contact'));
