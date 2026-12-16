@@ -868,7 +868,136 @@ final class CaptchaTypeTest extends TestCase
         self::assertCount(1, $dynamicPatchForm->get('captcha')->getErrors());
         $requestStack->pop();
 
-        // 10. Passing compound=true to CaptchaType fails fast at form build time
+        // 9b. Unnamed root forms with CollectionType (allow_add=true, prototype=true or false) or child PRE_SUBMIT CaptchaType additions must enforce honeypots and strip extraData
+        $collectionEntryType = new class extends \Symfony\Component\Form\AbstractType {
+            public function buildForm(\Symfony\Component\Form\FormBuilderInterface $builder, array $options): void
+            {
+                $builder
+                    ->add('title', TextType::class)
+                    ->add('captcha', CaptchaType::class, ['form_code' => 'profile']);
+            }
+        };
+        $collectionFactory = Forms::createFormFactoryBuilder()
+            ->addExtension(new PreloadedExtension(
+                [new CaptchaType($verifier, $workerStack), $collectionEntryType],
+                [FormType::class => [new CaptchaFormTypeExtension(null, $workerStack, null, null, $verifier)]],
+            ))
+            ->getFormFactory();
+
+        foreach ([true, false] as $usePrototype) {
+            $colBotToken = $this->solveChallenge($altcha->createChallenge(5000, 'profile'));
+            self::assertNotNull($colBotToken);
+            $colBotForm = $collectionFactory->createNamedBuilder('', FormType::class)
+                ->add('items', \Symfony\Component\Form\Extension\Core\Type\CollectionType::class, [
+                    'entry_type' => $collectionEntryType::class,
+                    'allow_add' => true,
+                    'prototype' => $usePrototype,
+                ])
+                ->getForm();
+            $colBotForm->submit([
+                'items' => [0 => ['title' => 'SpamItem', 'captcha' => $colBotToken]],
+                '_hp_website' => 'https://collection-spam.bot',
+            ]);
+            self::assertFalse($colBotForm->isValid(), sprintf('CollectionType (prototype=%s) on unnamed root form must enforce honeypot.', $usePrototype ? 'true' : 'false'));
+            self::assertSame([], $colBotForm->getExtraData(), 'CollectionType unnamed root form must strip auxiliary honeypot from extraData.');
+
+            $colHumanToken = $this->solveChallenge($altcha->createChallenge(5000, 'profile'));
+            self::assertNotNull($colHumanToken);
+            $colHumanForm = $collectionFactory->createNamedBuilder('', FormType::class)
+                ->add('items', \Symfony\Component\Form\Extension\Core\Type\CollectionType::class, [
+                    'entry_type' => $collectionEntryType::class,
+                    'allow_add' => true,
+                    'prototype' => $usePrototype,
+                ])
+                ->getForm();
+            $colHumanForm->submit([
+                'items' => [0 => ['title' => 'ValidItem', 'captcha' => '']],
+                '_captcha_token' => $colHumanToken,
+                '_hp_website' => '',
+            ]);
+            self::assertTrue($colHumanForm->isValid(), sprintf('CollectionType (prototype=%s) on unnamed root form must receive auxiliary _captcha_token.', $usePrototype ? 'true' : 'false'));
+            self::assertSame([], $colHumanForm->getExtraData());
+        }
+
+        $childDynamicBotToken = $this->solveChallenge($altcha->createChallenge(5000, 'profile'));
+        self::assertNotNull($childDynamicBotToken);
+        $childSubBuilder = $workerFactory->createNamedBuilder('sub', FormType::class)
+            ->add('title', TextType::class)
+            ->addEventListener(\Symfony\Component\Form\FormEvents::PRE_SUBMIT, static function (\Symfony\Component\Form\FormEvent $e): void {
+                $e->getForm()->add('captcha', CaptchaType::class, ['form_code' => 'profile']);
+            });
+        $childDynamicForm = $workerFactory->createNamedBuilder('', FormType::class)
+            ->add($childSubBuilder)
+            ->getForm();
+        $childDynamicForm->submit([
+            'sub' => ['title' => 'BotSub', 'captcha' => $childDynamicBotToken],
+            '_hp_website' => 'https://child-dynamic.bot',
+        ]);
+        self::assertFalse($childDynamicForm->isValid(), 'Child sub-form PRE_SUBMIT adding CaptchaType must enforce root honeypot.');
+        self::assertSame([], $childDynamicForm->getExtraData());
+
+        $plainNonCaptchaForm = $workerFactory->createNamedBuilder('', FormType::class)
+            ->add('name', TextType::class)
+            ->getForm();
+        $plainNonCaptchaForm->submit(['name' => 'Plain', '_hp_website' => 'kept']);
+        self::assertSame(['_hp_website' => 'kept'], $plainNonCaptchaForm->getExtraData(), 'Forms without CaptchaType must preserve native Symfony extraData.');
+
+        // 9c. POST_SUBMIT priorities: standalone root CaptchaType and root orphan honeypot errors must exist BEFORE priority-0 POST_SUBMIT listeners (e.g. ValidationListener / PasswordHasherListener)
+        $standaloneSeenValidAtZero = null;
+        $standaloneCaptcha = $workerFactory->createBuilder(CaptchaType::class, null, ['form_code' => 'profile'])
+            ->addEventListener(\Symfony\Component\Form\FormEvents::POST_SUBMIT, static function (\Symfony\Component\Form\FormEvent $e) use (&$standaloneSeenValidAtZero): void {
+                $standaloneSeenValidAtZero = $e->getForm()->isValid();
+            }, 0)
+            ->getForm();
+        $standaloneCaptcha->submit('');
+        self::assertFalse($standaloneSeenValidAtZero, 'Standalone root CaptchaType must attach errors before priority-0 POST_SUBMIT listeners run.');
+
+        $orphanSeenValidAtZero = null;
+        $orphanRootForm = $workerFactory->createNamedBuilder('', FormType::class)
+            ->add('name', TextType::class)
+            ->add('captcha', CaptchaType::class, ['form_code' => 'profile'])
+            ->addEventListener(\Symfony\Component\Form\FormEvents::SUBMIT, static function (\Symfony\Component\Form\FormEvent $e): void {
+                $e->getForm()->remove('captcha');
+            })
+            ->addEventListener(\Symfony\Component\Form\FormEvents::POST_SUBMIT, static function (\Symfony\Component\Form\FormEvent $e) use (&$orphanSeenValidAtZero): void {
+                $orphanSeenValidAtZero = $e->getForm()->isValid();
+            }, 0)
+            ->getForm();
+        $orphanRootForm->submit(['name' => 'Bot', '_hp_website' => 'https://orphan.bot']);
+        self::assertFalse($orphanSeenValidAtZero, 'Root orphan honeypot error must attach before priority-0 POST_SUBMIT listeners run.');
+
+        // 9d. Sub-request fallback consumption recorded on main Request must block a sibling sub-request from reusing top-level cf-turnstile-response
+        $tsCalls = 0;
+        $batchMainReq = Request::create('/batch', 'POST', ['cf-turnstile-response' => 'shared-main-ts-token']);
+        $subReq1 = $batchMainReq->duplicate();
+        $subReq2 = $batchMainReq->duplicate();
+        $tsStack->push($batchMainReq);
+        $tsStack->push($subReq1);
+        $subForm1 = $tsFactory->createNamedBuilder('', FormType::class)
+            ->add('captcha', CaptchaType::class, ['form_code' => 'checkout'])
+            ->getForm();
+        $subForm1->submit(['captcha' => '', '_captcha_token' => ['array_injection']]);
+        self::assertFalse($subForm1->isValid());
+        $tsStack->pop();
+
+        $tsStack->push($subReq2);
+        $subForm2 = $tsFactory->createNamedBuilder('checkout', FormType::class)
+            ->add('captcha', CaptchaType::class, ['form_code' => 'checkout'])
+            ->getForm();
+        $subForm2->submit(['captcha' => '']);
+        self::assertFalse($subForm2->isValid(), 'Sibling sub-request must respect FALLBACK_CONSUMED_ATTRIBUTE recorded on main Request.');
+        self::assertSame(0, $tsCalls);
+        $tsStack->pop();
+        $tsStack->pop();
+
+        // 10. Passing inherit_data=true or compound=true to CaptchaType fails fast at form build time
+        try {
+            $factory->createBuilder(CaptchaType::class, null, ['inherit_data' => true]);
+            self::fail('Expected InvalidOptionsException when inherit_data=true is passed to CaptchaType.');
+        } catch (InvalidOptionsException) {
+            $this->addToAssertionCount(1);
+        }
+
         $this->expectException(InvalidOptionsException::class);
         $factory->createBuilder(CaptchaType::class, null, ['compound' => true]);
     }

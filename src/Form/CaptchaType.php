@@ -84,7 +84,9 @@ final class CaptchaType extends AbstractType
                 CaptchaFormTypeExtension::markHoneypotHandled($rootForm);
             }
 
-            $requestFallbackConsumed = $request !== null && $request->attributes->get(self::FALLBACK_CONSUMED_ATTRIBUTE) === true;
+            $mainRequest = $this->requestStack->getMainRequest();
+            $requestFallbackConsumed = ($request !== null && $request->attributes->get(self::FALLBACK_CONSUMED_ATTRIBUTE) === true)
+                || ($mainRequest !== null && $mainRequest->attributes->get(self::FALLBACK_CONSUMED_ATTRIBUTE) === true);
             $capturedToken = !$requestFallbackConsumed ? CaptchaFormTypeExtension::peekCapturedToken($rootForm, $this->tokenField) : null;
 
             $submittedToken = $event->getData();
@@ -177,6 +179,7 @@ final class CaptchaType extends AbstractType
 
             if ($error !== null) {
                 $form->addError(new FormError($error));
+                CaptchaFormTypeExtension::recordChildError($rootForm, $form, $error);
             }
 
             if ($request !== null) {
@@ -189,7 +192,7 @@ final class CaptchaType extends AbstractType
                     $targetRequest->attributes->set(self::CHECKED_ATTRIBUTE, $checked);
                 }
             }
-        });
+        }, 128);
     }
 
     public function buildView(FormView $view, FormInterface $form, array $options): void
@@ -441,6 +444,7 @@ final class CaptchaType extends AbstractType
         $resolver->setAllowedValues('turnstile_size', $allowEnum(['normal', 'compact', 'flexible']));
         $resolver->setNormalizer('turnstile_size', $normalizeEnum);
         $resolver->setAllowedValues('compound', [false]);
+        $resolver->setAllowedValues('inherit_data', [false]);
     }
 
     public function getBlockPrefix(): string
