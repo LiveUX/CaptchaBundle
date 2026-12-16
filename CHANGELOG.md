@@ -36,7 +36,7 @@ All notable changes to `liveux/captcha-bundle` will be documented in this file.
 - Memoize CSP worker script blocks and track host Twig override directories.
 - Skip non-array service tag attributes in `LiveUXProfilerHubPass`, and raise static analysis to PHPStan level 10.
 - Remove the unused `$allowedHostnames` argument of `DoctorCommand`. The command reads the hostnames from `TurnstileService`.
-- Cancel in-flight ALTCHA Web Worker solves and guard stale mount callbacks in the interactive `index.html` playground when controls remount the widget.
+- Cancel in-flight ALTCHA Web Worker solves, await active solves on form submit, preserve missing-token simulations in `auto` and `invisible` modes, and guard stale mount and copy-button callbacks in the interactive `index.html` playground.
 
 ### Documentation
 - Document all `CaptchaWidget` props (`tokenName`, `renderHoneypot`, `resetToken`, `serverError`) and extra `CaptchaType` options (`locale`, `widget_class`, `disabled`) in English and Turkish READMEs.

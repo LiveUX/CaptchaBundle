@@ -894,7 +894,7 @@
           <button type="button" data-tab="yaml">YAML Config</button>
         </div>
         <div class="code-box">
-          <button type="button" class="code-copy" id="copyCodeBtn">Copy</button>
+          <button type="button" class="code-copy" id="copyCodeBtn" data-i18n="copyBtn">Copy</button>
           <code id="codeOutput"></code>
         </div>
 
@@ -969,6 +969,7 @@
           alertScope: 'BLOCKED: Cryptographic HMAC scope mismatch (token bound to "login", rejected on "contact").',
           alertNeedToken: 'Solve ALTCHA first so there is a real token to test against.',
           alertDisabledPass: 'Passed (CAPTCHA disabled, honeypot clean).',
+          copyBtn: 'Copy',
           copied: 'Copied!',
         },
         tr: {
@@ -1023,6 +1024,7 @@
           alertScope: 'ENGELLENDİ: Kriptografik HMAC kapsam uyuşmazlığı ("login" token\'ı "contact" formunda reddedildi).',
           alertNeedToken: 'Test etmek için önce ALTCHA doğrulamasını bir kez çözün.',
           alertDisabledPass: 'Geçti (CAPTCHA kapalı, honeypot temiz).',
+          copyBtn: 'Kopyala',
           copied: 'Kopyalandı!',
         },
       };
@@ -1140,6 +1142,9 @@
               return b;
             });
             for (let start = 0; start <= max; start += batch) {
+              if (start > 0 && (start & 16383) === 0) {
+                self.postMessage({ progress: true });
+              }
               const end = Math.min(max, start + batch - 1);
               const promises = [];
               for (let n = start, slot = 0; n <= end; n++, slot++) {
@@ -1232,7 +1237,7 @@
               watchdog = setTimeout(() => finish(null), 1500);
               worker.onmessage = (e) => {
                 const msg = e.data || {};
-                if (msg.ready) {
+                if (msg.ready || msg.progress) {
                   if (watchdog !== null) clearTimeout(watchdog);
                   watchdog = setTimeout(() => finish(null), 15000);
                   return;
@@ -1388,12 +1393,14 @@
         iconIdle.className = 'liveux-captcha__icon liveux-captcha__icon--idle';
 
         const iconSpin = document.createElement('span');
+        iconSpin.hidden = true;
         iconSpin.className = 'liveux-captcha__icon liveux-captcha__icon--spin liveux-captcha__hidden';
-        iconSpin.innerHTML = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-6.219-8.56"/></svg>';
+        iconSpin.innerHTML = '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-6.219-8.56"/></svg>';
 
         const iconOk = document.createElement('span');
+        iconOk.hidden = true;
         iconOk.className = 'liveux-captcha__icon liveux-captcha__icon--ok liveux-captcha__hidden';
-        iconOk.innerHTML = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>';
+        iconOk.innerHTML = '<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>';
 
         const textWrap = document.createElement('span');
         textWrap.className = 'liveux-captcha__text';
@@ -1412,17 +1419,23 @@
 
         const badge = document.createElement('span');
         badge.className = 'liveux-captcha__badge';
-        badge.innerHTML = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/><path d="m9 12 2 2 4-4"/></svg><span>ALTCHA</span>';
+        badge.innerHTML = '<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/><path d="m9 12 2 2 4-4"/></svg><span>ALTCHA</span>';
 
         btn.append(main, badge);
         root.appendChild(btn);
 
         const setVisual = (visualState, labelText, statusText) => {
+          const hideIdle = visualState !== 'idle' && visualState !== 'error';
+          const hideSpin = visualState !== 'loading';
+          const hideOk = visualState !== 'verified';
           lbl.textContent = labelText;
           status.textContent = statusText;
-          iconIdle.classList.toggle('liveux-captcha__hidden', visualState !== 'idle' && visualState !== 'error');
-          iconSpin.classList.toggle('liveux-captcha__hidden', visualState !== 'loading');
-          iconOk.classList.toggle('liveux-captcha__hidden', visualState !== 'verified');
+          iconIdle.hidden = hideIdle;
+          iconIdle.classList.toggle('liveux-captcha__hidden', hideIdle);
+          iconSpin.hidden = hideSpin;
+          iconSpin.classList.toggle('liveux-captcha__hidden', hideSpin);
+          iconOk.hidden = hideOk;
+          iconOk.classList.toggle('liveux-captcha__hidden', hideOk);
           btn.setAttribute('aria-busy', visualState === 'loading' ? 'true' : 'false');
           btn.setAttribute('aria-pressed', visualState === 'verified' ? 'true' : 'false');
           root.classList.remove('liveux-captcha--loading', 'liveux-captcha--verified', 'liveux-captcha--error');
@@ -1432,47 +1445,56 @@
         const isCancelled = () => seq !== mountSeq || !root.isConnected;
 
         root._setVisual = setVisual;
-        root._solve = async () => {
-          if (isCancelled() || state.solving) return false;
-          if ($('captchaTokenInput').value !== '') return true;
+        root._solvePromise = null;
+        root._solve = () => {
+          if (isCancelled()) return Promise.resolve(false);
+          if (root._solvePromise) return root._solvePromise;
+          if ($('captchaTokenInput').value !== '') return Promise.resolve(true);
           state.solving = true;
-          setVisual('loading', t('altchaLoading'), t('altchaStatusLoading'));
-          const t0 = performance.now();
-          try {
-            const challengeData = await createSignedChallenge(state.difficulty, state.scopeEnabled ? 'login' : null);
-            if (isCancelled()) return false;
-            state.lastChallenge = challengeData;
-            const found = await solveChallengeInWorker(challengeData, isCancelled);
-            if (isCancelled()) return false;
-            const elapsed = performance.now() - t0;
-            if (found < 0) throw new Error('Unsolved');
-            const payloadObj = {
-              algorithm: challengeData.algorithm,
-              challenge: challengeData.challenge,
-              number: found,
-              salt: challengeData.salt,
-              signature: challengeData.signature,
-            };
-            const payloadB64 = btoa(JSON.stringify(payloadObj));
-            $('captchaTokenInput').value = payloadB64;
-            state.lastPayload = payloadB64;
-            $('metricTime').textContent = `${elapsed.toFixed(0)} ms`;
-            setVisual('verified', t('altchaVerified'), `${t('altchaStatusVerified')} (${found.toLocaleString()} hashes · ${elapsed.toFixed(0)} ms)`);
-            const preview = $('payloadPreview');
-            preview.style.display = 'block';
-            preview.textContent = `ALTCHA Token (decoded): number=${found}, salt=${challengeData.salt}, sig=${challengeData.signature.slice(0, 16)}...`;
-            return true;
-          } catch {
-            if (!isCancelled()) {
-              $('captchaTokenInput').value = '';
-              setVisual('error', t('altchaIdle'), t('altchaMissing'));
+          const solvePromise = (async () => {
+            setVisual('loading', t('altchaLoading'), t('altchaStatusLoading'));
+            const t0 = performance.now();
+            try {
+              const challengeData = await createSignedChallenge(state.difficulty, state.scopeEnabled ? 'login' : null);
+              if (isCancelled()) return false;
+              state.lastChallenge = challengeData;
+              const found = await solveChallengeInWorker(challengeData, isCancelled);
+              if (isCancelled()) return false;
+              const elapsed = performance.now() - t0;
+              if (found < 0) throw new Error('Unsolved');
+              const payloadObj = {
+                algorithm: challengeData.algorithm,
+                challenge: challengeData.challenge,
+                number: found,
+                salt: challengeData.salt,
+                signature: challengeData.signature,
+              };
+              const payloadB64 = btoa(JSON.stringify(payloadObj));
+              $('captchaTokenInput').value = payloadB64;
+              state.lastPayload = payloadB64;
+              $('metricTime').textContent = `${elapsed.toFixed(0)} ms`;
+              setVisual('verified', t('altchaVerified'), `${t('altchaStatusVerified')} (${found.toLocaleString()} hashes · ${elapsed.toFixed(0)} ms)`);
+              const preview = $('payloadPreview');
+              preview.style.display = 'block';
+              preview.textContent = `ALTCHA Token (decoded): number=${found}, salt=${challengeData.salt}, sig=${challengeData.signature.slice(0, 16)}...`;
+              return true;
+            } catch {
+              if (!isCancelled()) {
+                $('captchaTokenInput').value = '';
+                setVisual('error', t('altchaIdle'), t('altchaMissing'));
+              }
+              return false;
+            } finally {
+              if (root._solvePromise === solvePromise) {
+                root._solvePromise = null;
+              }
+              if (seq === mountSeq) {
+                state.solving = false;
+              }
             }
-            return false;
-          } finally {
-            if (seq === mountSeq) {
-              state.solving = false;
-            }
-          }
+          })();
+          root._solvePromise = solvePromise;
+          return solvePromise;
         };
 
         btn.addEventListener('click', () => { void root._solve(); });
@@ -1624,6 +1646,7 @@
       }
 
       async function handleVerifySubmit(overrideScope = 'login', overrideToken = null) {
+        const seq = mountSeq;
         const started = performance.now();
         const hpValue = $('liveux_hp_login').value;
 
@@ -1642,22 +1665,25 @@
         }
 
         let token = overrideToken !== null ? overrideToken : $('captchaTokenInput').value.trim();
-        if (token === '' && state.provider === 'altcha' && (state.mode === 'auto' || state.mode === 'invisible')) {
+        if (overrideToken === null && token === '' && state.provider === 'altcha') {
           const altchaRoot = $('altchaRoot');
-          if (altchaRoot && altchaRoot._solve) {
+          if (altchaRoot && (altchaRoot._solvePromise || state.mode === 'auto' || state.mode === 'invisible') && altchaRoot._solve) {
             await altchaRoot._solve();
+            if (seq !== mountSeq) return;
             token = $('captchaTokenInput').value.trim();
           }
         }
 
         if (token === '') {
           const dt = performance.now() - started;
-          const altchaRoot = $('altchaRoot');
-          if (altchaRoot && altchaRoot._setVisual) {
-            altchaRoot._setVisual('error', t('altchaIdle'), t('altchaMissing'));
+          if (overrideToken === null || $('captchaTokenInput').value.trim() === '') {
+            const altchaRoot = $('altchaRoot');
+            if (altchaRoot && altchaRoot._setVisual) {
+              altchaRoot._setVisual('error', t('altchaIdle'), t('altchaMissing'));
+            }
+            const tsRoot = $('turnstileRoot');
+            if (tsRoot) tsRoot.classList.add('liveux-captcha--error');
           }
-          const tsRoot = $('turnstileRoot');
-          if (tsRoot) tsRoot.classList.add('liveux-captcha--error');
           showAlert('err', t('alertMissing'));
           addLog(false, overrideScope, state.provider, 'token_missing', 'Client submit guard + server rejected empty token', dt);
           return;
@@ -1665,6 +1691,7 @@
 
         if (state.provider === 'altcha') {
           const result = await verifyAltchaPayload(token, overrideScope);
+          if (seq !== mountSeq) return;
           const dt = performance.now() - started;
           if (!result.ok) {
             const msg = result.reason === 'replay_blocked'
@@ -1791,11 +1818,19 @@
         updateBadgesAndCode();
       });
 
+      let copyCodeTimer = null;
+      let copyInstallTimer = null;
+      const INSTALL_CMD_LABEL = '$ composer require liveux/captcha-bundle';
+
       $('copyCodeBtn').addEventListener('click', async () => {
         try {
           await navigator.clipboard.writeText($('codeOutput').textContent);
+          if (copyCodeTimer !== null) clearTimeout(copyCodeTimer);
           $('copyCodeBtn').textContent = t('copied');
-          setTimeout(() => { $('copyCodeBtn').textContent = 'Copy'; }, 1400);
+          copyCodeTimer = setTimeout(() => {
+            copyCodeTimer = null;
+            $('copyCodeBtn').textContent = t('copyBtn');
+          }, 1400);
         } catch {}
       });
 
@@ -1803,9 +1838,13 @@
         try {
           await navigator.clipboard.writeText('composer require liveux/captcha-bundle');
           const span = $('copyInstallBtn').querySelector('span');
-          const orig = span.textContent;
+          if (!span) return;
+          if (copyInstallTimer !== null) clearTimeout(copyInstallTimer);
           span.textContent = t('copied');
-          setTimeout(() => { span.textContent = orig; }, 1400);
+          copyInstallTimer = setTimeout(() => {
+            copyInstallTimer = null;
+            span.textContent = INSTALL_CMD_LABEL;
+          }, 1400);
         } catch {}
       });
 
@@ -1832,7 +1871,6 @@
 
       // Security Attack Simulator Buttons
       $('simMissingBtn').addEventListener('click', () => {
-        $('captchaTokenInput').value = '';
         void handleVerifySubmit('login', '');
       });
 

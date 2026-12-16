@@ -1869,7 +1869,7 @@ test('Stimulus controller executes solveAltcha, #setToken, reset, and disconnect
     }
 });
 
-test('Interactive playground index.html cancels in-flight ALTCHA worker solves on remount without leaking stale tokens', () => {
+test('Interactive playground index.html cancels in-flight ALTCHA worker solves on remount and handles missing-token simulator, in-flight submits, and copy double-clicks', async () => {
     const playgroundPath = path.resolve(__dirname, '../../index.html');
     const playgroundHtml = fs.readFileSync(playgroundPath, 'utf8');
     const mountFnStart = playgroundHtml.indexOf('async function mountWidget()');
@@ -1881,4 +1881,237 @@ test('Interactive playground index.html cancels in-flight ALTCHA worker solves o
     const buildStart = playgroundHtml.indexOf('function buildAltchaDom(');
     const buildSection = playgroundHtml.slice(buildStart, mountFnStart);
     assert.match(buildSection, /seq\s*!==\s*mountSeq/, 'ALTCHA _solve() must guard against stale mountSeq writes after async awaits');
+
+    // Execute index.html script in a minimal DOM VM to verify runtime behavior
+    const scriptStart = playgroundHtml.indexOf('<script>');
+    const scriptEnd = playgroundHtml.lastIndexOf('</script>');
+    assert.ok(scriptStart > 0 && scriptEnd > scriptStart, 'Could not extract inline <script> from index.html');
+    const scriptBody = playgroundHtml.slice(scriptStart + '<script>'.length, scriptEnd);
+
+    const byId = new Map();
+    const pendingTimers = [];
+    const makePgEl = (tag = 'DIV', id = '') => {
+        let currentId = id;
+        const listeners = new Map();
+        const classes = new Set();
+        const children = [];
+        const el = {
+            tagName: tag.toUpperCase(),
+            value: '',
+            checked: true,
+            hidden: false,
+            textContent: '',
+            innerHTML: '',
+            className: '',
+            style: {},
+            dataset: {},
+            isConnected: true,
+            get id() {
+                return currentId;
+            },
+            set id(v) {
+                if (currentId && byId.get(currentId) === el) {
+                    byId.delete(currentId);
+                }
+                currentId = String(v || '');
+                if (currentId) {
+                    byId.set(currentId, el);
+                }
+            },
+            classList: {
+                add: (...n) => n.forEach((c) => classes.add(c)),
+                remove: (...n) => n.forEach((c) => classes.delete(c)),
+                toggle: (c, force) => {
+                    const add = force === undefined ? !classes.has(c) : Boolean(force);
+                    if (add) classes.add(c);
+                    else classes.delete(c);
+                    return add;
+                },
+                contains: (c) => classes.has(c),
+            },
+            setAttribute() {},
+            getAttribute: () => null,
+            addEventListener(type, fn) {
+                if (!listeners.has(type)) listeners.set(type, []);
+                listeners.get(type).push(fn);
+            },
+            async dispatch(type, ev = {}) {
+                for (const fn of listeners.get(type) || []) {
+                    await fn({ target: el, preventDefault() {}, ...ev });
+                }
+            },
+            appendChild(child) {
+                if (child) {
+                    child.isConnected = true;
+                    children.push(child);
+                }
+                return child;
+            },
+            append(...nodes) {
+                nodes.forEach((n) => el.appendChild(n));
+            },
+            prepend(child) {
+                if (child) {
+                    child.isConnected = true;
+                    children.unshift(child);
+                }
+            },
+            replaceChildren(...nodes) {
+                for (const old of children) {
+                    old.isConnected = false;
+                    if (old.id && byId.get(old.id) === old) {
+                        byId.delete(old.id);
+                    }
+                }
+                children.length = 0;
+                nodes.forEach((n) => el.appendChild(n));
+            },
+            remove() {
+                el.isConnected = false;
+            },
+            closest(sel) {
+                if (sel === 'button[data-mode]' && el.dataset.mode) return el;
+                if (sel === 'button[data-provider]' && el.dataset.provider) return el;
+                if (sel === 'button[data-tab]' && el.dataset.tab) return el;
+                return null;
+            },
+            querySelector(sel) {
+                if (sel === 'span') return children.find((c) => c.tagName === 'SPAN') || null;
+                if (sel === '.log-empty') return children.find((c) => c.className === 'log-empty') || null;
+                return null;
+            },
+            querySelectorAll() {
+                return [];
+            },
+        };
+        if (currentId) {
+            byId.set(currentId, el);
+        }
+        return el;
+    };
+
+    const installBtn = makePgEl('BUTTON', 'copyInstallBtn');
+    const installSpan = makePgEl('SPAN');
+    installSpan.textContent = '$ composer require liveux/captcha-bundle';
+    installBtn.appendChild(installSpan);
+    const copyCodeBtn = makePgEl('BUTTON', 'copyCodeBtn');
+    copyCodeBtn.textContent = 'Copy';
+    makePgEl('Select', 'difficultySelect').value = '5000';
+
+    const pgSandbox = {
+        window: {},
+        navigator: {
+            clipboard: {
+                writeText: async () => {},
+            },
+        },
+        document: {
+            documentElement: makePgEl('HTML'),
+            head: makePgEl('HEAD'),
+            getElementById: (id) => byId.get(id) || makePgEl('DIV', id),
+            createElement: (tag) => makePgEl(tag),
+            querySelectorAll: () => [],
+        },
+        crypto: crypto.webcrypto,
+        TextEncoder,
+        Uint8Array,
+        Array,
+        Set,
+        Math,
+        Number,
+        String,
+        Boolean,
+        Promise,
+        Error,
+        JSON,
+        btoa,
+        atob,
+        parseInt,
+        performance,
+        setTimeout: (fn, ms) => {
+            if (ms >= 1000) {
+                const handle = { fn, cleared: false };
+                pendingTimers.push(handle);
+                return handle;
+            }
+            return setTimeout(fn, ms);
+        },
+        clearTimeout: (h) => {
+            if (h && typeof h === 'object') {
+                h.cleared = true;
+            } else {
+                clearTimeout(h);
+            }
+        },
+    };
+
+    vm.runInNewContext(scriptBody, pgSandbox);
+    await new Promise((r) => setTimeout(r, 20));
+
+    // (a) Double-clicking copyInstallBtn within 1.4s must restore the original command once timers expire (never stick on "Copied!")
+    await installBtn.dispatch('click');
+    await installBtn.dispatch('click');
+    for (const t of pendingTimers.splice(0)) {
+        if (!t.cleared) t.fn();
+    }
+    assert.equal(installSpan.textContent, '$ composer require liveux/captcha-bundle', 'Rapid double-click on copyInstallBtn must not permanently overwrite label with "Copied!"');
+
+    // (b) Switching to mode="auto" starts an in-flight solve; submitting #demoForm immediately while solving must await the in-flight solve and PASS
+    const autoModeBtn = makePgEl('BUTTON');
+    autoModeBtn.dataset.mode = 'auto';
+    byId.get('difficultySelect').value = '5000';
+    await byId.get('difficultySelect').dispatch('change', { target: byId.get('difficultySelect') });
+    void byId.get('modeSeg').dispatch('click', { target: autoModeBtn });
+    const waitUntil = async (predicate, timeoutMs = 3000) => {
+        const deadline = Date.now() + timeoutMs;
+        while (!predicate() && Date.now() < deadline) {
+            await new Promise((r) => setTimeout(r, 5));
+        }
+    };
+
+    // Submit immediately on the very next tick while _solve() is still in flight
+    await Promise.resolve();
+    const inFlightSolve = byId.get('altchaRoot')?._solvePromise;
+    assert.ok(inFlightSolve, 'Auto mode must expose an in-flight _solvePromise immediately after mount');
+    await byId.get('demoForm').dispatch('submit');
+    await inFlightSolve;
+    await waitUntil(() => byId.get('metricPass')?.textContent === '1');
+    assert.equal(byId.get('metricPass')?.textContent, '1', 'Submitting #demoForm while an auto ALTCHA solve is in flight must await it and pass');
+    assert.equal(byId.get('metricFail')?.textContent, '0', 'Submitting #demoForm while an auto ALTCHA solve is in flight must not flash token_missing');
+
+    // (c) Clicking "Submit Without Verifying" (#simMissingBtn) in mode="auto" must simulate a missing-token attack and BLOCK (never auto-solve and pass)
+    await byId.get('simMissingBtn').dispatch('click');
+    await waitUntil(() => byId.get('metricFail')?.textContent === '1');
+    assert.equal(byId.get('metricFail')?.textContent, '1', '#simMissingBtn in auto mode must block with token_missing instead of auto-solving');
+    assert.equal(byId.get('metricPass')?.textContent, '1', '#simMissingBtn in auto mode must not increment Passed counter');
+
+    // (d) Remounting (e.g. switching provider to Disabled) while an awaited submit solve is in flight must abort stale handleVerifySubmit without logging a false failure
+    await byId.get('resetWidgetBtn').dispatch('click');
+    await Promise.resolve();
+    assert.ok(byId.get('altchaRoot')?._solvePromise, 'Resetting in auto mode starts a fresh solve');
+    void byId.get('demoForm').dispatch('submit');
+    const disabledProviderBtn = makePgEl('BUTTON');
+    disabledProviderBtn.dataset.provider = 'disabled';
+    await byId.get('providerSeg').dispatch('click', { target: disabledProviderBtn });
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(byId.get('metricFail')?.textContent, '1', 'Remounting to Disabled during an awaited submit must not leak a stale token_missing failure');
+
+    // (e) Clicking #simMissingBtn after Turnstile solves must simulate missing token without wiping the solved widget token for subsequent Sign In
+    pgSandbox.window.turnstile = {
+        render: (_box, opts) => {
+            opts.callback('live-turnstile-test-token-1234567890');
+            return 'pg-ts-1';
+        },
+        remove: () => {},
+    };
+    const tsProviderBtn = makePgEl('BUTTON');
+    tsProviderBtn.dataset.provider = 'turnstile';
+    await byId.get('providerSeg').dispatch('click', { target: tsProviderBtn });
+    await waitUntil(() => byId.get('captchaTokenInput')?.value === 'live-turnstile-test-token-1234567890');
+    await byId.get('simMissingBtn').dispatch('click');
+    await waitUntil(() => byId.get('metricFail')?.textContent === '2');
+    assert.equal(byId.get('captchaTokenInput')?.value, 'live-turnstile-test-token-1234567890', '#simMissingBtn must not wipe the live solved Turnstile token');
+    await byId.get('demoForm').dispatch('submit');
+    await waitUntil(() => byId.get('metricPass')?.textContent === '2');
+    assert.equal(byId.get('metricPass')?.textContent, '2', 'Real form submit after #simMissingBtn on solved Turnstile must succeed');
 });
