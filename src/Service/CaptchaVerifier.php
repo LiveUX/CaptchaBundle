@@ -157,11 +157,18 @@ final readonly class CaptchaVerifier
     {
         $honeypot = $this->extractHoneypotFromPayload($payload, $honeypotField, $activeTokenField);
         if ($honeypot === '') {
-            $bag = \in_array($request->getRealMethod(), ['GET', 'HEAD', 'OPTIONS', 'TRACE'], true)
-                ? $request->query
-                : $request->request;
-            if ($bag->count() > 0) {
-                return $this->extractHoneypotFromPayload($bag->all(), $honeypotField, $activeTokenField);
+            $realIsQuery = \in_array($request->getRealMethod(), ['GET', 'HEAD', 'OPTIONS', 'TRACE'], true);
+            $effectiveIsQuery = \in_array($request->getMethod(), ['GET', 'HEAD', 'OPTIONS', 'TRACE'], true);
+            $bags = $realIsQuery
+                ? [$request->query]
+                : ($effectiveIsQuery ? [$request->request, $request->query] : [$request->request]);
+            foreach ($bags as $bag) {
+                if ($bag->count() > 0) {
+                    $candidate = $this->extractHoneypotFromPayload($bag->all(), $honeypotField, $activeTokenField);
+                    if ($candidate !== '') {
+                        return $candidate;
+                    }
+                }
             }
         }
 
@@ -209,7 +216,8 @@ final readonly class CaptchaVerifier
     private function payloadOf(Request $request): array
     {
         $essence = self::contentTypeEssence($request);
-        $isQueryMethod = \in_array($request->getRealMethod(), ['GET', 'HEAD', 'OPTIONS', 'TRACE'], true);
+        $isQueryMethod = \in_array($request->getRealMethod(), ['GET', 'HEAD', 'OPTIONS', 'TRACE'], true)
+            || ($request->request->count() === 0 && \in_array($request->getMethod(), ['GET', 'HEAD'], true));
         if (!$this->isJsonRequest($request, $essence)) {
             return $isQueryMethod ? $request->query->all() : $request->request->all();
         }

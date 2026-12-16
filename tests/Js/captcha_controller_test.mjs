@@ -1867,6 +1867,180 @@ test('Stimulus controller executes solveAltcha, #setToken, reset, and disconnect
         ancCtrl.disconnect();
         sandbox.window.turnstile = undefined;
     }
+
+    // 13. Turbo 8 DOM morph / data-turbo-permanent recovery after turbo:before-cache + ShadowRoot activeElement + classic <form> inside LiveComponent value sync
+    let morphTsRenders = 0;
+    sandbox.window.turnstile = {
+        render: () => {
+            morphTsRenders += 1;
+            return `morph-ts-${morphTsRenders}`;
+        },
+        remove: () => {},
+    };
+    const morphTsRoot = createElementMock();
+    const morphTsBox = createElementMock();
+    morphTsBox.replaceChildren = () => {};
+    const morphTsToken = createElementMock();
+    const morphTsCtrl = new sandbox.CaptchaController(morphTsRoot);
+    morphTsCtrl.providerValue = 'turnstile';
+    morphTsCtrl.hasSiteKeyValue = true;
+    morphTsCtrl.siteKeyValue = '1x00000000000000000000AA';
+    morphTsCtrl.hasTurnstileBoxTarget = true;
+    morphTsCtrl.turnstileBoxTarget = morphTsBox;
+    morphTsCtrl.hasTokenInputTarget = true;
+    morphTsCtrl.tokenInputTarget = morphTsToken;
+    morphTsCtrl.connect();
+    try {
+        await new Promise((r) => setTimeout(r, 0));
+        assert.equal(morphTsRenders, 1);
+        documentListeners.get('turbo:before-cache')();
+        assert.equal(morphTsCtrl._widgetId, null);
+        assert.ok(documentListeners.has('turbo:morph'), 'Controller must listen for turbo:morph to recover kept-alive widgets after turbo:before-cache');
+        documentListeners.get('turbo:morph')();
+        await new Promise((r) => setTimeout(r, 0));
+        assert.equal(morphTsRenders, 2, 'turbo:morph after turbo:before-cache must remount Turnstile on kept-alive elements');
+        assert.equal(morphTsCtrl._widgetId, 'morph-ts-2');
+
+        // Turbo 8 POST -> 303 / <turbo-frame refresh="morph"> morphs without turbo:before-cache: Idiomorph restores loading placeholder and fires turbo:morph-element
+        let morphTsResetOnDetached = 0;
+        sandbox.window.turnstile.reset = () => {
+            morphTsResetOnDetached += 1;
+        };
+        const morphElListeners = new Map();
+        morphTsRoot.addEventListener = (type, fn) => morphElListeners.set(type, fn);
+        morphTsRoot.removeEventListener = (type) => morphElListeners.delete(type);
+        let boxHasLoadingPlaceholder = false;
+        morphTsBox.querySelector = (sel) => (boxHasLoadingPlaceholder && sel === '.liveux-captcha__turnstile-loading' ? {} : null);
+        morphTsBox.replaceChildren = () => {
+            boxHasLoadingPlaceholder = false;
+        };
+        morphTsCtrl.disconnect();
+        morphTsCtrl.connect();
+        await new Promise((r) => setTimeout(r, 0));
+        assert.equal(morphTsRenders, 3);
+        assert.ok(morphElListeners.has('turbo:morph-element'), 'Controller must listen for turbo:morph-element on this.element');
+
+        // Simulate Turbo 8 POST -> 303 morph (no turbo:before-cache, loading placeholder restored in turnstileBoxTarget)
+        boxHasLoadingPlaceholder = true;
+        morphTsToken.value = '';
+        morphElListeners.get('turbo:morph-element')({ target: morphTsRoot });
+        await new Promise((r) => setTimeout(r, 0));
+        assert.equal(morphTsRenders, 4, 'turbo:morph-element after POST -> 303 morph without turbo:before-cache must remount Turnstile');
+
+        // Simulate Turbo 8 POST -> 422 morph with resetNonceValueChanged + repeated serverErrorValue while Turnstile box holds loading placeholder
+        boxHasLoadingPlaceholder = true;
+        morphTsRoot.classList.remove('liveux-captcha--error');
+        morphTsCtrl.hasServerErrorValue = true;
+        morphTsCtrl.serverErrorValue = 'Invalid CAPTCHA';
+        morphTsCtrl.resetNonceValueChanged('nonce-422');
+        morphElListeners.get('turbo:morph-element')({ target: morphTsRoot });
+        await new Promise((r) => setTimeout(r, 0));
+        assert.equal(morphTsResetOnDetached, 0, 'reset() must not call turnstile.reset() when Idiomorph already detached the Turnstile iframe');
+        assert.equal(morphTsRenders, 5, 'POST -> 422 morph with detached Turnstile box must remount Turnstile');
+        assert.equal(morphTsRoot.classList.contains('liveux-captcha--error'), true, 'Remounting Turnstile after 422 morph must preserve active serverErrorValue state');
+    } finally {
+        morphTsCtrl.disconnect();
+        sandbox.window.turnstile = undefined;
+    }
+
+    // Turbo 8 POST -> 303 morph on ALTCHA mode="auto" without turbo:before-cache must re-arm focusin after Idiomorph clears tokenInputTarget.value
+    const morphAltchaFormListeners = new Map();
+    const morphAltchaForm = {
+        addEventListener: (type, fn) => morphAltchaFormListeners.set(type, fn),
+        removeEventListener: (type) => morphAltchaFormListeners.delete(type),
+        contains: () => false,
+    };
+    const morphAltchaElListeners = new Map();
+    const morphAltchaRoot = createElementMock();
+    morphAltchaRoot.addEventListener = (type, fn) => morphAltchaElListeners.set(type, fn);
+    morphAltchaRoot.removeEventListener = (type) => morphAltchaElListeners.delete(type);
+    const morphAltchaToken = createElementMock();
+    morphAltchaToken.form = morphAltchaForm;
+    const morphAltchaCtrl = new sandbox.CaptchaController(morphAltchaRoot);
+    morphAltchaCtrl.providerValue = 'altcha';
+    morphAltchaCtrl.modeValue = 'auto';
+    morphAltchaCtrl.hasChallengeUrlValue = false;
+    morphAltchaCtrl.hasChallengeValue = true;
+    morphAltchaCtrl.challengeValue = unboundCtrl.challengeValue;
+    morphAltchaCtrl.hasTokenInputTarget = true;
+    morphAltchaCtrl.tokenInputTarget = morphAltchaToken;
+    morphAltchaCtrl.connect();
+    try {
+        assert.equal(morphAltchaFormListeners.has('focusin'), true);
+        // First focus removes focusin and solves
+        morphAltchaFormListeners.get('focusin')();
+        assert.equal(morphAltchaFormListeners.has('focusin'), false);
+        await morphAltchaCtrl._solvePromise;
+        assert.ok(morphAltchaToken.value !== '');
+        // Simulate Turbo 8 POST -> 303 morph without turbo:before-cache
+        morphAltchaToken.value = '';
+        morphAltchaCtrl.challengeValueChanged();
+        morphAltchaElListeners.get('turbo:morph-element')({ target: morphAltchaRoot });
+        await new Promise((r) => setTimeout(r, 0));
+        assert.equal(morphAltchaFormListeners.has('focusin'), true, 'turbo:morph-element on auto ALTCHA must re-arm focusin after token is cleared');
+    } finally {
+        morphAltchaCtrl.disconnect();
+    }
+
+    // ShadowRoot activeElement detection in mode="auto"
+    const shadowFocusedInput = createElementMock();
+    const shadowHost = createElementMock();
+    const prevDocActive = sandbox.document.activeElement;
+    sandbox.document.activeElement = shadowHost;
+    const shadowForm = {
+        addEventListener: () => {},
+        removeEventListener: () => {},
+        contains: (el) => el === shadowFocusedInput,
+    };
+    const shadowWidgetRoot = createElementMock();
+    shadowWidgetRoot.getRootNode = () => ({ activeElement: shadowFocusedInput });
+    const shadowToken = createElementMock();
+    shadowToken.form = shadowForm;
+    const shadowCtrl = new sandbox.CaptchaController(shadowWidgetRoot);
+    shadowCtrl.providerValue = 'altcha';
+    shadowCtrl.modeValue = 'auto';
+    shadowCtrl.hasChallengeUrlValue = false;
+    shadowCtrl.hasChallengeValue = true;
+    shadowCtrl.challengeValue = unboundCtrl.challengeValue;
+    shadowCtrl.hasTokenInputTarget = true;
+    shadowCtrl.tokenInputTarget = shadowToken;
+    shadowCtrl.connect();
+    try {
+        assert.ok(shadowCtrl._solvePromise !== null || shadowToken.value !== '', 'Auto mode inside ShadowRoot must detect getRootNode().activeElement and solve immediately');
+        if (shadowCtrl._solvePromise) {
+            await shadowCtrl._solvePromise;
+        }
+        assert.ok(shadowToken.value !== '');
+    } finally {
+        shadowCtrl.disconnect();
+        sandbox.document.activeElement = prevDocActive;
+    }
+
+    // Unbound <twig:LiveUX:CaptchaWidget /> inside a classic <form> (no data-model) inside [data-controller="live"] must still sync HTML value attribute for Idiomorph
+    const classicLiveRoot = createElementMock();
+    classicLiveRoot.closest = (sel) => (sel.includes('live') ? liveContainerEl : null);
+    const classicLiveEvents = [];
+    const classicLiveToken = createElementMock();
+    classicLiveToken.name = '_captcha_token';
+    classicLiveToken.dataset = {};
+    classicLiveToken.form = liveFormNoModel;
+    classicLiveToken.dispatchEvent = (ev) => classicLiveEvents.push({ type: ev.type, bubbles: ev.bubbles });
+    const classicLiveCtrl = new sandbox.CaptchaController(classicLiveRoot);
+    classicLiveCtrl.providerValue = 'altcha';
+    classicLiveCtrl.modeValue = 'checkbox';
+    classicLiveCtrl.hasChallengeUrlValue = false;
+    classicLiveCtrl.hasChallengeValue = true;
+    classicLiveCtrl.challengeValue = unboundCtrl.challengeValue;
+    classicLiveCtrl.hasTokenInputTarget = true;
+    classicLiveCtrl.tokenInputTarget = classicLiveToken;
+    classicLiveCtrl.connect();
+    try {
+        assert.equal(await classicLiveCtrl.solveAltcha(), true);
+        assert.equal(classicLiveToken.getAttribute('value'), classicLiveToken.value, 'Unbound token input inside classic <form> inside LiveComponent must sync HTML value attribute for Idiomorph');
+        assert.equal(classicLiveEvents.every((e) => e.bubbles === true), true, 'Classic <form> without data-model keeps normal bubbling input/change events');
+    } finally {
+        classicLiveCtrl.disconnect();
+    }
 });
 
 test('Interactive playground index.html cancels in-flight ALTCHA worker solves on remount and handles missing-token simulator, in-flight submits, and copy double-clicks', async () => {

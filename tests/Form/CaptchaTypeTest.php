@@ -1386,6 +1386,39 @@ final class CaptchaTypeTest extends TestCase
             self::assertCount(1, $flowVgForm->getErrors(true));
         }
 
+        // 9k. Two programmatic unnamed root forms submitted in the same request with distinct valid tokens must both pass (while reusing a spent token still fails)
+        $batchReq = Request::create('/api/batch', 'POST');
+        $workerStack->push($batchReq);
+        try {
+            $batchTok1 = $this->solveChallenge($altcha->createChallenge(5000, 'profile'));
+            $batchTok2 = $this->solveChallenge($altcha->createChallenge(5000, 'profile'));
+            self::assertNotNull($batchTok1);
+            self::assertNotNull($batchTok2);
+
+            $batchForm1 = $workerFactory->createNamedBuilder('', FormType::class)
+                ->add('name', TextType::class)
+                ->add('captcha', CaptchaType::class, ['form_code' => 'profile'])
+                ->getForm();
+            $batchForm1->submit(['name' => 'Item 1', '_captcha_token' => $batchTok1]);
+            self::assertTrue($batchForm1->isValid());
+
+            $batchForm2 = $workerFactory->createNamedBuilder('', FormType::class)
+                ->add('name', TextType::class)
+                ->add('captcha', CaptchaType::class, ['form_code' => 'profile'])
+                ->getForm();
+            $batchForm2->submit(['name' => 'Item 2', '_captcha_token' => $batchTok2]);
+            self::assertTrue($batchForm2->isValid(), 'Second programmatic unnamed root form with its own distinct valid _captcha_token must succeed.');
+
+            $batchFormReplay = $workerFactory->createNamedBuilder('', FormType::class)
+                ->add('name', TextType::class)
+                ->add('captcha', CaptchaType::class, ['form_code' => 'profile'])
+                ->getForm();
+            $batchFormReplay->submit(['name' => 'Item 3', '_captcha_token' => $batchTok1]);
+            self::assertFalse($batchFormReplay->isValid(), 'Reusing a spent _captcha_token on another unnamed root form must still fail.');
+        } finally {
+            $workerStack->pop();
+        }
+
         // 10. Passing inherit_data=true or compound=true to CaptchaType fails fast at form build time
         try {
             $factory->createBuilder(CaptchaType::class, null, ['inherit_data' => true]);

@@ -223,6 +223,7 @@ final readonly class TurnstileService
 
         for ($attempt = 1;; ++$attempt) {
             $attemptTimeout = $attempt === 1 ? $timeout : min($timeout, 10.0);
+            $response = null;
             try {
                 $response = $this->httpClient->request('POST', self::VERIFY_URL, [
                     'headers' => ['Accept' => 'application/json'],
@@ -230,7 +231,17 @@ final readonly class TurnstileService
                     'timeout' => $attemptTimeout,
                     'max_duration' => $attemptTimeout,
                     'max_redirects' => 0,
-                    'on_progress' => static function (int $dlNow, int $dlSize): void {
+                    /*
+                     * @param array<string, mixed> $info
+                     */
+                    'on_progress' => static function (int $dlNow, int $dlSize, array $info = []): void {
+                        if (($info['canceled'] ?? false) === true) {
+                            return;
+                        }
+                        $httpCode = is_int($info['http_code'] ?? null) ? $info['http_code'] : 0;
+                        if ($httpCode >= 300) {
+                            return;
+                        }
                         if ($dlNow > self::MAX_RESPONSE_BYTES || $dlSize > self::MAX_RESPONSE_BYTES) {
                             throw new \OverflowException('Turnstile response exceeded maximum allowed size.');
                         }
@@ -246,11 +257,26 @@ final readonly class TurnstileService
 
                     continue;
                 }
-                $content = $status === 200 ? $response->getContent(false) : '';
+                if ($status !== 200) {
+                    $response->cancel();
 
-                return ['status' => $status, 'content' => $content];
+                    return ['status' => $status, 'content' => ''];
+                }
+
+                return ['status' => 200, 'content' => $response->getContent(false)];
             } catch (TransportExceptionInterface $e) {
                 if ($e->getPrevious() instanceof \OverflowException) {
+                    $errStatus = $response !== null && is_int($response->getInfo('http_code')) ? $response->getInfo('http_code') : 0;
+                    if (($errStatus === 408 || ($errStatus >= 500 && $errStatus !== 501 && $errStatus !== 505)) && $attempt < self::MAX_ATTEMPTS) {
+                        $this->logger?->info('Cloudflare Turnstile returned a transient error status; retrying with the same idempotency key.', [
+                            'status' => $errStatus,
+                        ]);
+
+                        continue;
+                    }
+                    if ($errStatus !== 0 && $errStatus !== 200) {
+                        return ['status' => $errStatus, 'content' => ''];
+                    }
                     $this->logger?->warning('Cloudflare Turnstile response aborted due to excessive size.');
 
                     return null;

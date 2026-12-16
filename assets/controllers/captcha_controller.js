@@ -135,6 +135,21 @@ function getParentElement(el) {
     return parent;
 }
 
+function getActiveElementFor(el) {
+    const getRoot = getUnclobberedMethod(el, 'getRootNode', typeof Node !== 'undefined' ? Node : null);
+    if (getRoot) {
+        try {
+            const root = getRoot.call(el);
+            if (root && root !== document && root.activeElement) {
+                return root.activeElement;
+            }
+        } catch {
+            // Fall back to document.activeElement
+        }
+    }
+    return getDocProp('activeElement');
+}
+
 function formHasDataModel(form) {
     if (!form) {
         return false;
@@ -606,6 +621,7 @@ export default class extends Controller {
 
     providerValueChanged() {
         if (this._disconnected === false) {
+            this._cachedForTurbo = false;
             this._mountGen = (this._mountGen || 0) + 1;
             this._mountingTurnstile = false;
             this._remountTurnstileQueued = false;
@@ -645,10 +661,17 @@ export default class extends Controller {
         this._lastInlineChallenge = this.hasChallengeValue ? this.challengeValue : '';
         this._inlineChallengeUsed = false;
         this._inlineChallengeSubmitted = false;
+        if (this._cachedForTurbo && this._disconnected === false && this._lastInlineChallenge !== '') {
+            this._cachedForTurbo = false;
+            if (this.#resolvedProvider() === 'altcha') {
+                this.#rearmAutoAltchaIfNeeded();
+            }
+        }
     }
 
     themeValueChanged(value) {
         if (this._disconnected === false) {
+            this._cachedForTurbo = false;
             if (this.element.dataset) {
                 this.element.dataset.liveuxTheme = this.#resolvedTheme(value);
             }
@@ -660,6 +683,7 @@ export default class extends Controller {
 
     siteKeyValueChanged() {
         if (this._disconnected === false && this.#resolvedProvider() === 'turnstile') {
+            this._cachedForTurbo = false;
             this.#setToken('');
             void this.#mountTurnstile();
         }
@@ -667,18 +691,21 @@ export default class extends Controller {
 
     localeValueChanged() {
         if (this._disconnected === false && this.#resolvedProvider() === 'turnstile') {
+            this._cachedForTurbo = false;
             void this.#mountTurnstile();
         }
     }
 
     turnstileSizeValueChanged() {
         if (this._disconnected === false && this.#resolvedProvider() === 'turnstile') {
+            this._cachedForTurbo = false;
             void this.#mountTurnstile();
         }
     }
 
     modeValueChanged(value) {
         if (this._disconnected === false) {
+            this._cachedForTurbo = false;
             const resolvedMode = this.#resolvedMode(value);
             if (this.element.classList?.contains('liveux-captcha')) {
                 for (const m of ['checkbox', 'compact', 'auto', 'invisible']) {
@@ -714,6 +741,7 @@ export default class extends Controller {
 
     serverErrorValueChanged(value) {
         if (this._disconnected === false) {
+            this._hasActiveServerError = Boolean(value);
             if (value) {
                 this.element.classList.add('liveux-captcha--error');
                 this.#showMessage(value);
@@ -741,6 +769,7 @@ export default class extends Controller {
         this._remountTurnstileQueued = false;
         this._turnstileFailed = false;
         this._preserveResetError = false;
+        this._hasActiveServerError = false;
         this._widgetId = null;
         this._solvePromise = null;
         this._activeWorker = null;
@@ -751,6 +780,7 @@ export default class extends Controller {
         this._inlineChallengeUsed = false;
         this._inlineChallengeSubmitted = false;
         this._unboundInLiveForm = false;
+        this._syncValueAttr = false;
         const elemProto = typeof Element !== 'undefined' ? Element : null;
         this._form = (this.hasTokenInputTarget && this.tokenInputTarget.form)
             || (getUnclobberedMethod(this.element, 'closest', elemProto)?.call(this.element, 'form') ?? null);
@@ -760,9 +790,12 @@ export default class extends Controller {
             if (liveStatus.hasModel === true || (formHasLiveModel && liveStatus.hasModel !== false)) {
                 // Bind solved tokens with norender so <form data-model="*"> and getDataModelValue()=null LiveComponent forms receive the token without extra AJAX re-renders.
                 this.tokenInputTarget.dataset.model = `norender|${this.tokenInputTarget.name}`;
-            } else if (formHasLiveModel && liveStatus.inLiveComponent) {
-                // Standalone <twig:LiveUX:CaptchaWidget /> without a matching LiveProp inside <form data-model="*">: avoid bubbling to LiveController.
-                this._unboundInLiveForm = true;
+            } else if (liveStatus.inLiveComponent) {
+                // Sync HTML value attribute for Idiomorph ExternalMutationTracker, and avoid bubbling unbound events when <form data-model="*"> is active.
+                this._syncValueAttr = true;
+                if (formHasLiveModel) {
+                    this._unboundInLiveForm = true;
+                }
             }
         }
         this._onReset = (event) => {
@@ -787,6 +820,80 @@ export default class extends Controller {
             this.reset();
         };
         this._onTurboBeforeCache = () => this.#resetForCache();
+        this._onTurboResume = () => {
+            if (this._disconnected) {
+                return;
+            }
+            const wasCached = this._cachedForTurbo;
+            this._cachedForTurbo = false;
+            const activeProvider = this.#resolvedProvider();
+            if (activeProvider === 'turnstile') {
+                if ((this._widgetId === null || !this.#turnstileBoxHasMountedWidget()) && !this._mountingTurnstile) {
+                    if (this._widgetId !== null) {
+                        const turnstile = getTurnstileApi();
+                        if (turnstile && typeof turnstile.remove === 'function') {
+                            try {
+                                turnstile.remove(this._widgetId);
+                            } catch {
+                                // ignore cleanup errors
+                            }
+                        }
+                        this._widgetId = null;
+                    }
+                    void this.#mountTurnstile();
+                }
+            } else if (wasCached && activeProvider === 'altcha') {
+                this.#rearmAutoAltchaIfNeeded();
+            }
+        };
+        this._onTurboMorphElement = (event) => {
+            if (this._disconnected || (event?.target && event.target !== this.element)) {
+                return;
+            }
+            this._cachedForTurbo = false;
+            this._pendingAutoSubmit = false;
+            this._turnstileFailed = false;
+            this.#abortInFlight();
+            this._solvePromise = null;
+            if (this.#resolvedProvider() === 'turnstile') {
+                if (this._widgetId !== null && !this.#turnstileBoxHasMountedWidget()) {
+                    const turnstile = getTurnstileApi();
+                    if (turnstile && typeof turnstile.remove === 'function') {
+                        try {
+                            turnstile.remove(this._widgetId);
+                        } catch {
+                            // ignore cleanup errors
+                        }
+                    }
+                    this._widgetId = null;
+                }
+                if (this._mountingTurnstile) {
+                    this._remountTurnstileQueued = true;
+                }
+            }
+            queueMicrotask(() => {
+                if (this._disconnected || this._cachedForTurbo) {
+                    return;
+                }
+                if (this.hasServerErrorValue && this.serverErrorValue) {
+                    this._hasActiveServerError = true;
+                    this.element.classList.add('liveux-captcha--error');
+                    this.#showMessage(this.serverErrorValue);
+                }
+                const activeProvider = this.#resolvedProvider();
+                if (activeProvider === 'turnstile') {
+                    if ((this._widgetId === null || !this.#turnstileBoxHasMountedWidget()) && !this._mountingTurnstile) {
+                        void this.#mountTurnstile();
+                    }
+                } else if (
+                    activeProvider === 'altcha'
+                    && this._solvePromise === null
+                    && (!this.hasTokenInputTarget || this.tokenInputTarget.value === '')
+                ) {
+                    this.#rearmAutoAltchaIfNeeded();
+                }
+            });
+        };
         this._onPageShow = (event) => {
             // Reset single-use tokens when restored from browser back-forward cache (bfcache).
             if (event?.persisted) {
@@ -835,6 +942,7 @@ export default class extends Controller {
                 return;
             }
             this._preserveResetError = false;
+            this._hasActiveServerError = false;
             this.#showMessage('');
             const provider = this.#resolvedProvider();
             const mode = this.#resolvedMode();
@@ -936,6 +1044,13 @@ export default class extends Controller {
         window.addEventListener('focus', this._onVisibilityChange);
         docCall('addEventListener', evtProto, 'visibilitychange', this._onVisibilityChange);
         docCall('addEventListener', evtProto, 'turbo:before-cache', this._onTurboBeforeCache);
+        docCall('addEventListener', evtProto, 'turbo:morph', this._onTurboResume);
+        docCall('addEventListener', evtProto, 'turbo:render', this._onTurboResume);
+        docCall('addEventListener', evtProto, 'turbo:load', this._onTurboResume);
+        const elAdd = getUnclobberedMethod(this.element, 'addEventListener', evtProto);
+        if (elAdd) {
+            elAdd.call(this.element, 'turbo:morph-element', this._onTurboMorphElement);
+        }
 
         if (this._form) {
             const formAdd = getUnclobberedMethod(this._form, 'addEventListener', evtProto);
@@ -946,7 +1061,6 @@ export default class extends Controller {
         }
 
         const provider = this.#resolvedProvider();
-        const mode = this.#resolvedMode();
         if (provider === 'turnstile') {
             this.#mountTurnstile();
         } else if (provider === 'altcha') {
@@ -970,17 +1084,11 @@ export default class extends Controller {
             ) {
                 this.#setAltchaState('idle', this.labelIdleValue, this.statusIdleValue);
             }
-            if ((mode === 'auto' || mode === 'invisible') && (!this.hasTokenInputTarget || this.tokenInputTarget.value === '')) {
-                const activeEl = getDocProp('activeElement');
-                if (this._form && (this.#isDisabled() || !(activeEl && nodeContains(this._form, activeEl)))) {
-                    getUnclobberedMethod(this._form, 'addEventListener', evtProto)?.call(this._form, 'focusin', this._onFormFocus);
-                } else {
-                    void this.solveAltcha();
-                }
-            }
+            this.#rearmAutoAltchaIfNeeded();
         }
 
         if (this.hasServerErrorValue && this.serverErrorValue) {
+            this._hasActiveServerError = true;
             this.element.classList.add('liveux-captcha--error');
             this.#showMessage(this.serverErrorValue);
         }
@@ -1001,9 +1109,21 @@ export default class extends Controller {
         if (docRm) {
             docRm.call(document, 'visibilitychange', this._onVisibilityChange);
             docRm.call(document, 'turbo:before-cache', this._onTurboBeforeCache);
+            docRm.call(document, 'turbo:morph', this._onTurboResume);
+            docRm.call(document, 'turbo:render', this._onTurboResume);
+            docRm.call(document, 'turbo:load', this._onTurboResume);
         } else if (typeof document.removeEventListener === 'function') {
             document.removeEventListener('visibilitychange', this._onVisibilityChange);
             document.removeEventListener('turbo:before-cache', this._onTurboBeforeCache);
+            document.removeEventListener('turbo:morph', this._onTurboResume);
+            document.removeEventListener('turbo:render', this._onTurboResume);
+            document.removeEventListener('turbo:load', this._onTurboResume);
+        }
+        const elRm = getUnclobberedMethod(this.element, 'removeEventListener', evtProto);
+        if (elRm) {
+            elRm.call(this.element, 'turbo:morph-element', this._onTurboMorphElement);
+        } else if (typeof this.element.removeEventListener === 'function') {
+            this.element.removeEventListener('turbo:morph-element', this._onTurboMorphElement);
         }
         if (this._form) {
             const formRm = getUnclobberedMethod(this._form, 'removeEventListener', evtProto);
@@ -1033,6 +1153,7 @@ export default class extends Controller {
         this._cachedForTurbo = false;
         this._pendingAutoSubmit = false;
         this._preserveResetError = false;
+        this._hasActiveServerError = false;
         this._turnstileFailed = false;
         this.#abortInFlight();
         this.#setToken('', true);
@@ -1046,7 +1167,8 @@ export default class extends Controller {
         const provider = this.#resolvedProvider();
         if (provider === 'turnstile') {
             const turnstile = getTurnstileApi();
-            if (this._widgetId !== null && turnstile && typeof turnstile.reset === 'function') {
+            const boxMounted = this.#turnstileBoxHasMountedWidget();
+            if (this._widgetId !== null && boxMounted && turnstile && typeof turnstile.reset === 'function') {
                 try {
                     turnstile.reset(this._widgetId);
                 } catch {
@@ -1055,8 +1177,18 @@ export default class extends Controller {
                         void this.#mountTurnstile();
                     }
                 }
-            } else if (!this._disconnected) {
-                void this.#mountTurnstile();
+            } else {
+                if (this._widgetId !== null && turnstile && typeof turnstile.remove === 'function') {
+                    try {
+                        turnstile.remove(this._widgetId);
+                    } catch {
+                        // ignore cleanup errors
+                    }
+                }
+                this._widgetId = null;
+                if (!this._disconnected) {
+                    void this.#mountTurnstile();
+                }
             }
         }
 
@@ -1072,9 +1204,12 @@ export default class extends Controller {
 
     #resetForCache() {
         this._cachedForTurbo = true;
+        this._mountGen = (this._mountGen || 0) + 1;
+        this._mountingTurnstile = false;
         this._pendingAutoSubmit = false;
         this._remountTurnstileQueued = false;
         this._preserveResetError = false;
+        this._hasActiveServerError = false;
         this._turnstileFailed = false;
         this.#abortInFlight();
         this.#setToken('');
@@ -1585,6 +1720,38 @@ export default class extends Controller {
         return /^[a-z]{2,3}$/.test(primary) ? primary : 'auto';
     }
 
+    #turnstileBoxHasMountedWidget() {
+        if (!this.hasTurnstileBoxTarget) {
+            return false;
+        }
+        const box = this.turnstileBoxTarget;
+        const elemProto = typeof Element !== 'undefined' ? Element : null;
+        const qs = getUnclobberedMethod(box, 'querySelector', elemProto);
+        if (qs && qs.call(box, '.liveux-captcha__turnstile-loading')) {
+            return false;
+        }
+        const children = getUnclobberedProp(box, 'children', elemProto);
+        if (children !== undefined && children !== null && typeof children.length === 'number' && children.length === 0) {
+            return false;
+        }
+        return true;
+    }
+
+    #rearmAutoAltchaIfNeeded() {
+        const mode = this.#resolvedMode();
+        if ((mode !== 'auto' && mode !== 'invisible') || (this.hasTokenInputTarget && this.tokenInputTarget.value !== '')) {
+            return;
+        }
+        const evtProto = typeof EventTarget !== 'undefined' ? EventTarget : null;
+        const activeEl = getActiveElementFor(this.element);
+        if (this._form && (this.#isDisabled() || !(activeEl && nodeContains(this._form, activeEl)))) {
+            getUnclobberedMethod(this._form, 'removeEventListener', evtProto)?.call(this._form, 'focusin', this._onFormFocus);
+            getUnclobberedMethod(this._form, 'addEventListener', evtProto)?.call(this._form, 'focusin', this._onFormFocus);
+        } else {
+            void this.solveAltcha();
+        }
+    }
+
     #isDisabled() {
         return Boolean(
             (this.hasTokenInputTarget && (this.tokenInputTarget.disabled || this.tokenInputTarget.matches?.(':disabled')))
@@ -1661,7 +1828,10 @@ export default class extends Controller {
             }
 
             this._turnstileFailed = false;
-            this.element.classList.remove('liveux-captcha--verified', 'liveux-captcha--error');
+            this.element.classList.remove('liveux-captcha--verified');
+            if (!this._preserveResetError && !this._hasActiveServerError) {
+                this.element.classList.remove('liveux-captcha--error');
+            }
             this.#setToken('');
             this.turnstileBoxTarget.replaceChildren();
             const cleanAction = this.formValue
@@ -1794,6 +1964,7 @@ export default class extends Controller {
         }
         if (token) {
             this._preserveResetError = false;
+            this._hasActiveServerError = false;
             this.element.classList.remove('liveux-captcha--error');
             this.#showMessage('');
         }
@@ -1801,7 +1972,7 @@ export default class extends Controller {
             return;
         }
         this.tokenInputTarget.value = token;
-        if (this._unboundInLiveForm) {
+        if (this._unboundInLiveForm || this._syncValueAttr) {
             this.tokenInputTarget.setAttribute?.('value', token);
         }
         const shouldBubble = !this._unboundInLiveForm;

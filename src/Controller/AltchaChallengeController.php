@@ -40,7 +40,7 @@ final readonly class AltchaChallengeController
 
     public function __invoke(Request $request): JsonResponse
     {
-        if (!$request->isMethod('GET')) {
+        if ($request->getRealMethod() !== 'GET' || !$request->isMethod('GET')) {
             return new JsonResponse(
                 ['error' => 'Method not allowed.'],
                 Response::HTTP_METHOD_NOT_ALLOWED,

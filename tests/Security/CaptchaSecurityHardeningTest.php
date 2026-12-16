@@ -2221,6 +2221,100 @@ final class CaptchaSecurityHardeningTest extends TestCase
         } catch (\InvalidArgumentException) {
             $this->addToAssertionCount(1);
         }
+
+        // 28. TurnstileService retries >16 KB 5xx/408 Cloudflare HTML error pages and cancels non-200 response streams
+        $oversized503Attempts = 0;
+        $resp403 = new MockResponse(str_repeat('x', 25000), [
+            'http_code' => 403,
+            'response_headers' => ['Content-Length: 25000'],
+        ]);
+        $retryTsClient = new MockHttpClient(static function () use (&$oversized503Attempts): MockResponse {
+            ++$oversized503Attempts;
+            if ($oversized503Attempts === 1) {
+                return new MockResponse(str_repeat('<html>503</html>', 1600), [
+                    'http_code' => 503,
+                    'response_headers' => ['Content-Length: 25600'],
+                ]);
+            }
+
+            return new MockResponse('{"success":true}', ['http_code' => 200]);
+        });
+        $retryTsService = new TurnstileService($retryTsClient);
+        self::assertTrue(
+            $retryTsService->verify('1x0000000000000000000000000000000AA', 'valid.turnstile.token'),
+            'TurnstileService must retry transient >16 KB 503 HTML error pages on attempt 1.',
+        );
+        self::assertSame(2, $oversized503Attempts);
+
+        $inner403Client = new MockHttpClient([$resp403]);
+        $issued403Response = null;
+        $tracking403Client = new class($inner403Client, $issued403Response) implements \Symfony\Contracts\HttpClient\HttpClientInterface {
+            public function __construct(
+                private readonly \Symfony\Contracts\HttpClient\HttpClientInterface $inner,
+                private ?\Symfony\Contracts\HttpClient\ResponseInterface &$captured,
+            ) {
+            }
+
+            /** @param array<string, mixed> $options */
+            public function request(string $method, string $url, array $options = []): \Symfony\Contracts\HttpClient\ResponseInterface
+            {
+                $this->captured = $this->inner->request($method, $url, $options);
+
+                return $this->captured;
+            }
+
+            public function stream(\Symfony\Contracts\HttpClient\ResponseInterface|iterable $responses, ?float $timeout = null): \Symfony\Contracts\HttpClient\ResponseStreamInterface
+            {
+                return $this->inner->stream($responses, $timeout);
+            }
+
+            /** @param array<string, mixed> $options */
+            public function withOptions(array $options): static
+            {
+                return $this;
+            }
+        };
+        $cancel403Service = new TurnstileService($tracking403Client);
+        self::assertFalse($cancel403Service->verify('1x0000000000000000000000000000000AA', 'valid.turnstile.token'));
+        self::assertNotNull($issued403Response);
+        self::assertTrue($issued403Response->getInfo('canceled') === true, 'Non-200 Turnstile responses must cancel the response stream.');
+
+        // 29. POST + X-HTTP-Method-Override: GET (Symfony 6.4/7.4) must return 405 on AltchaChallengeController and must not bypass query honeypots
+        $overrideGetReq = new Request(
+            ['form' => 'login', '_hp_website' => 'https://override-get-bot.example'],
+            [],
+            [],
+            [],
+            [],
+            ['REQUEST_METHOD' => 'POST', 'HTTP_X_HTTP_METHOD_OVERRIDE' => 'GET'],
+        );
+        if ($overrideGetReq->getMethod() !== 'GET') {
+            $overrideGetReq->setMethod('GET');
+            $overrideGetReq->getMethod();
+            $overrideGetReq->server->set('REQUEST_METHOD', 'POST');
+        }
+        $challengeEndpoint = new AltchaChallengeController(
+            $jsonAltcha,
+            new StaticCaptchaSettingsProvider(new CaptchaSettings(
+                provider: CaptchaProvider::ALTCHA,
+                altchaDifficulty: 5000,
+                enabledForms: ['login'],
+            )),
+        );
+        self::assertSame(
+            405,
+            $challengeEndpoint($overrideGetReq)->getStatusCode(),
+            'AltchaChallengeController must reject POST overridden to GET via X-HTTP-Method-Override.',
+        );
+        self::assertSame(
+            'https://override-get-bot.example',
+            $hpOnlyVerifier->extractHoneypotValue($overrideGetReq),
+            'CaptchaVerifier must inspect query honeypots when POST is overridden to GET.',
+        );
+        self::assertNotNull(
+            $hpOnlyVerifier->verifyRequest($overrideGetReq, 'login'),
+            'verifyRequest() must block filled query honeypot on POST overridden to GET.',
+        );
     }
 
     /**

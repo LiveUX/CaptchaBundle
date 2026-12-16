@@ -92,7 +92,7 @@ final class CaptchaType extends AbstractType
             $mainRequest = $this->requestStack->getMainRequest();
             $requestFallbackConsumed = ($request !== null && $request->attributes->get(self::FALLBACK_CONSUMED_ATTRIBUTE) === true)
                 || ($mainRequest !== null && $mainRequest->attributes->get(self::FALLBACK_CONSUMED_ATTRIBUTE) === true);
-            $capturedToken = !$requestFallbackConsumed ? CaptchaFormTypeExtension::peekCapturedToken($rootForm, $this->tokenField) : null;
+            $capturedToken = CaptchaFormTypeExtension::peekCapturedToken($rootForm, $this->tokenField);
 
             $submittedToken = $event->getData();
             if (!$form->isSynchronized()) {
