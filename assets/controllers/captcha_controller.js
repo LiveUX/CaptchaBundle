@@ -669,7 +669,19 @@ export default class extends Controller {
             }
         };
         this._onFormSubmit = (event) => {
-            if (event.defaultPrevented || this.#isDisabled()) {
+            const submitter = event?.submitter || null;
+            if (
+                event.defaultPrevented
+                || this.#isDisabled()
+                || Boolean(
+                    submitter
+                    && (
+                        submitter.formNoValidate === true
+                        || submitter.hasAttribute?.('formnovalidate')
+                        || submitter.hasAttribute?.('data-liveux-captcha-skip')
+                    )
+                )
+            ) {
                 return;
             }
             this._preserveResetError = false;
@@ -707,7 +719,6 @@ export default class extends Controller {
                 if (this._pendingAutoSubmit) {
                     return;
                 }
-                const submitter = event.submitter || null;
                 this._pendingAutoSubmit = true;
                 this.solveAltcha()
                     .then((ok) => {

@@ -1009,6 +1009,24 @@ final class CaptchaTypeTest extends TestCase
         $patchColData = $patchColForm->getData();
         self::assertSame([['title' => 'Existing Item 1']], $patchColData['items'] ?? null, 'Omitting CollectionType on PATCH (clearMissing=false) must preserve existing items.');
 
+        $postDeleteAllColForm = $collectionFactory->createNamedBuilder('order', FormType::class, [
+            'customer' => 'Alice',
+            'items' => [['title' => 'Item To Delete']],
+        ])
+            ->setMethod('POST')
+            ->add('customer', TextType::class)
+            ->add('items', \Symfony\Component\Form\Extension\Core\Type\CollectionType::class, [
+                'entry_type' => $collectionEntryType::class,
+                'allow_add' => true,
+                'allow_delete' => true,
+            ])
+            ->getForm();
+        $postDeleteAllColForm->submit(['customer' => 'Alice']);
+        self::assertTrue($postDeleteAllColForm->isValid(), 'Deleting all rows of CollectionType (allow_delete=true) on POST (clearMissing=true) must succeed when 0 rows remain.');
+        /** @var array<string, mixed> $postDeleteAllData */
+        $postDeleteAllData = $postDeleteAllColForm->getData();
+        self::assertSame([], $postDeleteAllData['items'] ?? null);
+
         // 9f. Removing a CaptchaType field configured with error_bubbling=true during SUBMIT must not attach a duplicate FormError on the root form
         $bubblingRemovedForm = $workerFactory->createNamedBuilder('contact', FormType::class)
             ->add('name', TextType::class)
@@ -1098,7 +1116,7 @@ final class CaptchaTypeTest extends TestCase
                     $fb->addStep('step1', FormType::class);
                     $fb->addStep('step2', $collectionEntryType::class);
                 }
-                $fb->add('navigator', $resolvedNavType, ['with_reset' => true]);
+                $fb->add('navigator', $resolvedNavType);
 
                 return $fb->getForm();
             };
@@ -1116,7 +1134,56 @@ final class CaptchaTypeTest extends TestCase
                 'navigator' => ['finish' => ''],
             ]);
             self::assertFalse($finishWizard->isValid(), 'FormFlow Finish button must still enforce CaptchaType.');
+
+            /** @var string $resetFlowTypeClass */
+            $resetFlowTypeClass = 'Symfony\\Component\\Form\\Flow\\Type\\ResetFlowType';
+            if (class_exists($resetFlowTypeClass)) {
+                /** @var class-string<\Symfony\Component\Form\FormTypeInterface> $resolvedResetType */
+                $resolvedResetType = $resetFlowTypeClass;
+                $nonFlowWithFlowBtn = $collectionFactory->createNamedBuilder('regular', FormType::class)
+                    ->add('reset_btn', $resolvedResetType)
+                    ->add('name', TextType::class)
+                    ->add('captcha', CaptchaType::class, ['form_code' => 'profile'])
+                    ->getForm();
+                $nonFlowWithFlowBtn->submit(['reset_btn' => '', 'name' => 'AttackerPayload', 'captcha' => '']);
+                self::assertFalse($nonFlowWithFlowBtn->isValid(), 'ButtonFlowType with clear_submission=true on a regular non-FormFlow FormType must not bypass CaptchaType.');
+            }
         }
+
+        // 9j. With ValidatorExtension-style options (constraints defined + validation_groups=false), unsynchronized scalar sub-form must mark root form invalid BEFORE priority-0 POST_SUBMIT / POST_VALIDATE listeners run
+        $validatorLikeExtension = new class extends \Symfony\Component\Form\AbstractTypeExtension {
+            public static function getExtendedTypes(): iterable
+            {
+                return [FormType::class];
+            }
+
+            public function configureOptions(\Symfony\Component\OptionsResolver\OptionsResolver $resolver): void
+            {
+                $resolver->setDefaults([
+                    'constraints' => [],
+                    'validation_groups' => null,
+                ]);
+            }
+        };
+        $validatorLikeFactory = Forms::createFormFactoryBuilder()
+            ->addExtension(new PreloadedExtension(
+                [new CaptchaType($verifier, $workerStack)],
+                [FormType::class => [$validatorLikeExtension, new CaptchaFormTypeExtension(null, $workerStack, null, null, $verifier)]],
+            ))
+            ->getFormFactory();
+        $seenValidDuringPostValidate = null;
+        $vgFalseSecSub = $validatorLikeFactory->createNamedBuilder('security', FormType::class)
+            ->add('captcha', CaptchaType::class, ['form_code' => 'profile']);
+        $vgFalseRoot = $validatorLikeFactory->createNamedBuilder('account', FormType::class, null, ['validation_groups' => false])
+            ->add('plainPassword', TextType::class)
+            ->add($vgFalseSecSub)
+            ->addEventListener(\Symfony\Component\Form\FormEvents::POST_SUBMIT, static function (\Symfony\Component\Form\FormEvent $e) use (&$seenValidDuringPostValidate): void {
+                $seenValidDuringPostValidate = $e->getForm()->getRoot()->isValid();
+            }, 0)
+            ->getForm();
+        $vgFalseRoot->submit(['plainPassword' => 'attacker-pw', 'security' => 'scalar-bypass']);
+        self::assertFalse($seenValidDuringPostValidate, 'Root form with validation_groups=false and unsynchronized CaptchaType sub-form must be invalid before priority-0 POST_SUBMIT / POST_VALIDATE runs.');
+        self::assertCount(1, $vgFalseRoot->getErrors(true));
 
         // 10. Passing inherit_data=true or compound=true to CaptchaType fails fast at form build time
         try {

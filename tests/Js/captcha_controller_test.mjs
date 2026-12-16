@@ -909,6 +909,28 @@ test('Stimulus controller executes solveAltcha, #setToken, reset, and disconnect
         assert.equal(w1._inlineChallengeSubmitted, false, 'Sibling CAPTCHA blocking submit must not mark Widget 1 inline challenge as spent');
 
         // Once Widget 2 also has a token, submitting sharedForm marks Widget 1 inline challenge as spent
+        w2Token.value = '';
+        const formNoValidateEvent = {
+            defaultPrevented: false,
+            submitter: {
+                formNoValidate: true,
+                hasAttribute: (attr) => attr === 'formnovalidate',
+            },
+            preventDefault() {
+                this.defaultPrevented = true;
+            },
+            stopImmediatePropagation() {
+                this._stopped = true;
+            },
+        };
+        for (const fn of multiSubmitListeners) {
+            if (formNoValidateEvent._stopped) break;
+            fn(formNoValidateEvent);
+        }
+        await new Promise((r) => queueMicrotask(r));
+        assert.equal(formNoValidateEvent.defaultPrevented, false, 'formnovalidate submitter (e.g. FormFlow Previous/Reset button) must not be blocked client-side');
+        assert.equal(w1._inlineChallengeSubmitted, false, 'formnovalidate navigation submit must not mark inline challenge as spent');
+
         w2Token.value = 'solved-w2';
         const okEvent = {
             defaultPrevented: false,

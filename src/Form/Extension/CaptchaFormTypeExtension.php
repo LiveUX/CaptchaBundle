@@ -187,7 +187,7 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
                 }
             }
 
-            if (self::isClearSubmissionFlowClick($form->getRoot())) {
+            if (!self::isClearMissingFalse($form) || self::isClearSubmissionFlowClick($form->getRoot())) {
                 if ($patched) {
                     $event->setData($data);
                 }
@@ -229,22 +229,19 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
             }
 
             $state = self::rootStateMap()[$form] ?? null;
-            if ($state === null) {
-                return;
-            }
-
-            $hasCaptcha = $state['hadCaptchaAtPreSubmit']
+            $hasCaptcha = ($state !== null && (
+                $state['hadCaptchaAtPreSubmit']
                 || $state['hadCaptchaMounted']
                 || $state['honeypotHandled']
                 || $state['auxTokenConsumed']
                 || $state['spentTokens'] !== []
                 || $state['childErrors'] !== []
-                || self::hasEnabledCaptchaDescendant($form, true);
+            )) || self::hasEnabledCaptchaDescendant($form, true);
             if (!$hasCaptcha) {
                 return;
             }
 
-            if ($state['deferredStrip']) {
+            if ($state !== null && $state['deferredStrip']) {
                 self::stripDeferredExtraData($form, [$tokenField, 'cf-turnstile-response', $honeypotField]);
             }
 
@@ -255,28 +252,37 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
                 return;
             }
 
-            foreach ($state['childErrors'] as $recorded) {
-                $holderForm = $recorded['holder']->get();
-                if ($holderForm === null || !self::isAttachedToRoot($holderForm, $form)) {
-                    $form->addError(new FormError($recorded['message']));
+            if ($state !== null) {
+                foreach ($state['childErrors'] as $recorded) {
+                    $holderForm = $recorded['holder']->get();
+                    if ($holderForm === null || !self::isAttachedToRoot($holderForm, $form)) {
+                        $form->addError(new FormError($recorded['message']));
+                    }
+                }
+
+                if ($form->isSynchronized() && $state['honeypot'] !== '' && !$state['honeypotHandled']) {
+                    self::markHoneypotHandled($form);
+                    $honeypotEnabled = true;
+                    if ($captchaVerifier !== null) {
+                        try {
+                            $honeypotEnabled = $captchaVerifier->getSettings()->honeypotEnabled;
+                        } catch (\Throwable) {
+                            $honeypotEnabled = true;
+                        }
+                    }
+                    if ($honeypotEnabled) {
+                        $message = $captchaVerifier !== null
+                            ? ($captchaVerifier->verify('', 'default', $requestStack?->getCurrentRequest()?->getClientIp(), $state['honeypot']) ?? 'Security verification failed. Please refresh the page and try again.')
+                            : 'Security verification failed. Please refresh the page and try again.';
+                        $form->addError(new FormError($message));
+                    }
                 }
             }
 
-            if ($form->isSynchronized() && $state['honeypot'] !== '' && !$state['honeypotHandled']) {
-                self::markHoneypotHandled($form);
-                $honeypotEnabled = true;
-                if ($captchaVerifier !== null) {
-                    try {
-                        $honeypotEnabled = $captchaVerifier->getSettings()->honeypotEnabled;
-                    } catch (\Throwable) {
-                        $honeypotEnabled = true;
-                    }
-                }
-                if ($honeypotEnabled) {
-                    $message = $captchaVerifier !== null
-                        ? ($captchaVerifier->verify('', 'default', $requestStack?->getCurrentRequest()?->getClientIp(), $state['honeypot']) ?? 'Security verification failed. Please refresh the page and try again.')
-                        : 'Security verification failed. Please refresh the page and try again.';
-                    $form->addError(new FormError($message));
+            if ($form->getConfig()->hasOption('constraints')) {
+                $vg = $form->getConfig()->getOption('validation_groups');
+                if (($vg === false || $vg === []) && count($form->getErrors(true)) === 0 && self::hasUnsynchronizedCaptchaBranch($form)) {
+                    $form->addError(new FormError('Invalid form submission.'));
                 }
             }
         }, 64);
@@ -397,7 +403,9 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
      */
     public static function isClearSubmissionFlowClick(FormInterface $rootForm): bool
     {
-        if (!method_exists($rootForm, 'getClickedButton')) {
+        /** @var string $formFlowInterface */
+        $formFlowInterface = 'Symfony\\Component\\Form\\Flow\\FormFlowInterface';
+        if (!is_a($rootForm, $formFlowInterface) || !method_exists($rootForm, 'getClickedButton')) {
             return false;
         }
         $button = $rootForm->getClickedButton();
@@ -408,6 +416,19 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
             && is_a($button, $buttonFlowInterface)
             && method_exists($button, 'isClearSubmission')
             && $button->isClearSubmission() === true;
+    }
+
+    private static function isClearMissingFalse(FormInterface $form): bool
+    {
+        foreach (debug_backtrace(\DEBUG_BACKTRACE_PROVIDE_OBJECT, 16) as $frame) {
+            if (($frame['object'] ?? null) === $form && $frame['function'] === 'submit') {
+                $args = $frame['args'] ?? [];
+
+                return array_key_exists(1, $args) && $args[1] === false;
+            }
+        }
+
+        return strtoupper($form->getConfig()->getMethod()) === 'PATCH';
     }
 
     /**
