@@ -8,6 +8,7 @@ use LiveUX\CaptchaBundle\EventSubscriber\LiveComponentRenderSubscriber;
 use LiveUX\CaptchaBundle\Form\CaptchaType;
 use LiveUX\CaptchaBundle\Service\CaptchaVerifier;
 use Symfony\Component\Form\AbstractTypeExtension;
+use Symfony\Component\Form\Extension\Core\Type\CollectionType;
 use Symfony\Component\Form\Extension\Core\Type\FormType;
 use Symfony\Component\Form\Form;
 use Symfony\Component\Form\FormBuilderInterface;
@@ -36,9 +37,10 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
      *     tokenField: string,
      *     auxTokenConsumed: bool,
      *     hadCaptchaAtPreSubmit: bool,
+     *     hadCaptchaMounted: bool,
      *     deferredStrip: bool,
      *     spentTokens: array<string, true>,
-     *     childErrors: list<array{child: \WeakReference<FormInterface>, message: string}>,
+     *     childErrors: list<array{holder: \WeakReference<FormInterface>, message: string}>,
      * }>
      */
     private static ?\WeakMap $capturedRootState = null;
@@ -78,12 +80,24 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
         $tokenField = $this->tokenField;
         $honeypotField = $this->honeypotField;
 
+        // Record initial CaptchaType presence before priority-0 user PRE_SUBMIT listeners run (e.g. a draft button removing CaptchaType).
+        $builder->addEventListener(FormEvents::PRE_SUBMIT, static function (FormEvent $event): void {
+            $form = $event->getForm();
+            if (!$form->isRoot()) {
+                return;
+            }
+            $map = self::rootStateMap();
+            unset($map[$form]);
+            if (self::hasEnabledCaptchaDescendant($form, true)) {
+                $entry = self::defaultRootStateEntry();
+                $entry['hadCaptchaAtPreSubmit'] = true;
+                $map[$form] = $entry;
+            }
+        }, 256);
+
         // Run at priority -256 so dynamic CaptchaType fields added by user PRE_SUBMIT listeners (priority 0) are also enforced on PATCH.
         $builder->addEventListener(FormEvents::PRE_SUBMIT, static function (FormEvent $event) use ($serverParams, $tokenField, $honeypotField): void {
             $form = $event->getForm();
-            if ($form->isRoot()) {
-                unset(self::rootStateMap()[$form]);
-            }
             $data = $event->getData();
             if (
                 $data === null
@@ -103,7 +117,9 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
             $patched = false;
 
             if ($isArray && $form->isRoot()) {
-                $hasCaptchaNow = self::hasEnabledCaptchaDescendant($form, true);
+                $existingEntry = self::rootStateMap()[$form] ?? null;
+                $hadInitially = $existingEntry !== null && $existingEntry['hadCaptchaAtPreSubmit'];
+                $hasCaptchaNow = $hadInitially || self::hasEnabledCaptchaDescendant($form, true);
                 $capturedHoneypot = '';
                 $hasPrimaryAux = false;
                 $primaryAux = '';
@@ -153,7 +169,7 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
                     $auxToken = $turnstileAux;
                 }
 
-                if ($capturedHoneypot !== '' || $hasAuxToken || (!$hasCaptchaNow && $foundAuxKey)) {
+                if ($hadInitially || $capturedHoneypot !== '' || $hasAuxToken || (!$hasCaptchaNow && $foundAuxKey)) {
                     self::rootStateMap()[$form] = [
                         'honeypot' => $capturedHoneypot,
                         'honeypotField' => $honeypotField,
@@ -163,11 +179,20 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
                         'tokenField' => $tokenField,
                         'auxTokenConsumed' => false,
                         'hadCaptchaAtPreSubmit' => $hasCaptchaNow,
+                        'hadCaptchaMounted' => $hasCaptchaNow,
                         'deferredStrip' => !$hasCaptchaNow && $foundAuxKey,
                         'spentTokens' => [],
                         'childErrors' => [],
                     ];
                 }
+            }
+
+            if (self::isClearSubmissionFlowClick($form->getRoot())) {
+                if ($patched) {
+                    $event->setData($data);
+                }
+
+                return;
             }
 
             foreach ($form->all() as $name => $child) {
@@ -183,7 +208,7 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
                 } elseif ($child->getConfig()->getCompound() && self::hasEnabledCaptchaDescendant($child)) {
                     $data = $isArray ? $data : [];
                     $isArray = true;
-                    $data[$name] = [];
+                    $data[$name] = self::missingCompoundPlaceholder($child);
                     $patched = true;
                 }
             }
@@ -203,16 +228,16 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
                 return;
             }
 
-            if (LiveComponentRenderSubscriber::isRenderOnlySubmit($requestStack?->getCurrentRequest())) {
-                return;
-            }
-
             $state = self::rootStateMap()[$form] ?? null;
             if ($state === null) {
                 return;
             }
 
             $hasCaptcha = $state['hadCaptchaAtPreSubmit']
+                || $state['hadCaptchaMounted']
+                || $state['honeypotHandled']
+                || $state['auxTokenConsumed']
+                || $state['spentTokens'] !== []
                 || $state['childErrors'] !== []
                 || self::hasEnabledCaptchaDescendant($form, true);
             if (!$hasCaptcha) {
@@ -223,9 +248,16 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
                 self::stripDeferredExtraData($form, [$tokenField, 'cf-turnstile-response', $honeypotField]);
             }
 
+            if (
+                LiveComponentRenderSubscriber::isRenderOnlySubmit($requestStack?->getCurrentRequest())
+                || self::isClearSubmissionFlowClick($form)
+            ) {
+                return;
+            }
+
             foreach ($state['childErrors'] as $recorded) {
-                $childForm = $recorded['child']->get();
-                if ($childForm === null || !self::isAttachedToRoot($childForm, $form)) {
+                $holderForm = $recorded['holder']->get();
+                if ($holderForm === null || !self::isAttachedToRoot($holderForm, $form)) {
                     $form->addError(new FormError($recorded['message']));
                 }
             }
@@ -249,22 +281,25 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
             }
         }, 64);
 
-        // Without symfony/validator (or with validation_groups=false), submitting a scalar string to a compound form
-        // triggers TransformationFailedException before child fields run POST_SUBMIT, leaving isValid() true with 0 errors.
+        // Run after ValidationListener (0) and TransformationFailureListener (-1024) so validation_groups=false forms with ValidatorExtension
+        // still fail closed on scalar-to-compound submissions without duplicating translated transformation errors.
         $builder->addEventListener(FormEvents::POST_SUBMIT, static function (FormEvent $event) use ($requestStack): void {
             $form = $event->getForm();
-            if (!$form->isSubmitted() || $form->isDisabled() || $form->isSynchronized()) {
+            if (!$form->isSubmitted() || $form->isDisabled() || !$form->isRoot()) {
                 return;
             }
 
-            if (LiveComponentRenderSubscriber::isRenderOnlySubmit($requestStack?->getCurrentRequest())) {
+            if (
+                LiveComponentRenderSubscriber::isRenderOnlySubmit($requestStack?->getCurrentRequest())
+                || self::isClearSubmissionFlowClick($form)
+            ) {
                 return;
             }
 
-            if (self::hasEnabledCaptchaDescendant($form, true) && count($form->getErrors()) === 0) {
+            if (count($form->getErrors(true)) === 0 && self::hasUnsynchronizedCaptchaBranch($form)) {
                 $form->addError(new FormError('Invalid form submission.'));
             }
-        }, -256);
+        }, -1025);
     }
 
     /**
@@ -347,15 +382,50 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
     /**
      * @internal
      */
+    public static function markCaptchaMountedOnRoot(FormInterface $rootForm): void
+    {
+        $map = self::rootStateMap();
+        if (isset($map[$rootForm])) {
+            $entry = $map[$rootForm];
+            $entry['hadCaptchaMounted'] = true;
+            $map[$rootForm] = $entry;
+        }
+    }
+
+    /**
+     * @internal
+     */
+    public static function isClearSubmissionFlowClick(FormInterface $rootForm): bool
+    {
+        if (!method_exists($rootForm, 'getClickedButton')) {
+            return false;
+        }
+        $button = $rootForm->getClickedButton();
+        /** @var string $buttonFlowInterface */
+        $buttonFlowInterface = 'Symfony\\Component\\Form\\Flow\\ButtonFlowInterface';
+
+        return is_object($button)
+            && is_a($button, $buttonFlowInterface)
+            && method_exists($button, 'isClearSubmission')
+            && $button->isClearSubmission() === true;
+    }
+
+    /**
+     * @internal
+     */
     public static function recordChildError(FormInterface $rootForm, FormInterface $childForm, string $message): void
     {
-        if ($childForm === $rootForm) {
+        $holder = $childForm;
+        while ($holder->getParent() !== null && $holder->getConfig()->getErrorBubbling()) {
+            $holder = $holder->getParent();
+        }
+        if ($holder === $rootForm) {
             return;
         }
         $map = self::rootStateMap();
         $entry = $map[$rootForm] ?? self::defaultRootStateEntry();
         $entry['childErrors'][] = [
-            'child' => \WeakReference::create($childForm),
+            'holder' => \WeakReference::create($holder),
             'message' => $message,
         ];
         $map[$rootForm] = $entry;
@@ -371,9 +441,10 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
      *     tokenField: string,
      *     auxTokenConsumed: bool,
      *     hadCaptchaAtPreSubmit: bool,
+     *     hadCaptchaMounted: bool,
      *     deferredStrip: bool,
      *     spentTokens: array<string, true>,
-     *     childErrors: list<array{child: \WeakReference<FormInterface>, message: string}>,
+     *     childErrors: list<array{holder: \WeakReference<FormInterface>, message: string}>,
      * }
      */
     private static function defaultRootStateEntry(): array
@@ -387,6 +458,7 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
             'tokenField' => '',
             'auxTokenConsumed' => false,
             'hadCaptchaAtPreSubmit' => false,
+            'hadCaptchaMounted' => false,
             'deferredStrip' => false,
             'spentTokens' => [],
             'childErrors' => [],
@@ -403,9 +475,10 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
      *     tokenField: string,
      *     auxTokenConsumed: bool,
      *     hadCaptchaAtPreSubmit: bool,
+     *     hadCaptchaMounted: bool,
      *     deferredStrip: bool,
      *     spentTokens: array<string, true>,
-     *     childErrors: list<array{child: \WeakReference<FormInterface>, message: string}>,
+     *     childErrors: list<array{holder: \WeakReference<FormInterface>, message: string}>,
      * }>
      */
     private static function rootStateMap(): \WeakMap
@@ -421,9 +494,10 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
              *     tokenField: string,
              *     auxTokenConsumed: bool,
              *     hadCaptchaAtPreSubmit: bool,
+             *     hadCaptchaMounted: bool,
              *     deferredStrip: bool,
              *     spentTokens: array<string, true>,
-             *     childErrors: list<array{child: \WeakReference<FormInterface>, message: string}>,
+             *     childErrors: list<array{holder: \WeakReference<FormInterface>, message: string}>,
              * }> $map
              */
             $map = new \WeakMap();
@@ -431,6 +505,41 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
         }
 
         return self::$capturedRootState;
+    }
+
+    /**
+     * @return array<int|string, array<never, never>|string>
+     */
+    private static function missingCompoundPlaceholder(FormInterface $child): array
+    {
+        $innerType = $child->getConfig()->getType()->getInnerType();
+        if (!($innerType instanceof CollectionType || $child->getConfig()->hasOption('allow_delete'))) {
+            return [];
+        }
+
+        $placeholder = [];
+        foreach ($child->all() as $entryKey => $entryChild) {
+            $placeholder[$entryKey] = $entryChild->getConfig()->getCompound() ? [] : '';
+        }
+
+        return $placeholder;
+    }
+
+    private static function hasUnsynchronizedCaptchaBranch(FormInterface $form): bool
+    {
+        if ($form->isDisabled()) {
+            return false;
+        }
+        if (!$form->isSynchronized() && self::hasEnabledCaptchaDescendant($form, true)) {
+            return true;
+        }
+        foreach ($form->all() as $child) {
+            if ($child->getConfig()->getCompound() && self::hasUnsynchronizedCaptchaBranch($child)) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private static function isAttachedToRoot(FormInterface $child, FormInterface $root): bool

@@ -66,15 +66,20 @@ final class CaptchaType extends AbstractType
                 return;
             }
 
+            $rootForm = $form->getRoot();
+            CaptchaFormTypeExtension::markCaptchaMountedOnRoot($rootForm);
+
             $request = $this->requestStack->getCurrentRequest();
 
             // LiveComponent submits the form to re-render it: on the default action and in submitFormOnRender() after other actions.
             // Verifying there would use up the single-use token before the LiveAction that saves the form runs.
-            if (LiveComponentRenderSubscriber::isRenderOnlySubmit($request)) {
+            // Symfony FormFlow clear_submission buttons (Previous / Reset) also discard submitted fields without advancing the step.
+            if (
+                LiveComponentRenderSubscriber::isRenderOnlySubmit($request)
+                || CaptchaFormTypeExtension::isClearSubmissionFlowClick($rootForm)
+            ) {
                 return;
             }
-
-            $rootForm = $form->getRoot();
             $requestHoneypot = $request !== null
                 ? $this->captchaVerifier->extractHoneypotValue($request, $this->honeypotField, $this->tokenField)
                 : '';
@@ -229,7 +234,8 @@ final class CaptchaType extends AbstractType
         $mainChecked = $this->requestStack->getMainRequest()?->attributes->get(self::CHECKED_ATTRIBUTE);
         $submittedDirectly = $form->isSubmitted()
             && !$isDisabled
-            && !LiveComponentRenderSubscriber::isRenderOnlySubmit($currentRequest);
+            && !LiveComponentRenderSubscriber::isRenderOnlySubmit($currentRequest)
+            && !CaptchaFormTypeExtension::isClearSubmissionFlowClick($rootForm);
         $view->vars['captcha_token_used'] = $submittedDirectly
             || (is_array($currentChecked) && isset($currentChecked[$key]))
             || (is_array($mainChecked) && isset($mainChecked[$key]));

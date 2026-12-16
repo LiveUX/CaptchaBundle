@@ -990,6 +990,134 @@ final class CaptchaTypeTest extends TestCase
         $tsStack->pop();
         $tsStack->pop();
 
+        // 9e. PATCH (clearMissing=false) on a form with a pre-populated CollectionType (allow_delete=true) omitting the collection must NOT delete existing items or bypass CaptchaType
+        $patchColForm = $collectionFactory->createNamedBuilder('order', FormType::class, [
+            'customer' => 'Alice',
+            'items' => [['title' => 'Existing Item 1']],
+        ])
+            ->setMethod('PATCH')
+            ->add('customer', TextType::class)
+            ->add('items', \Symfony\Component\Form\Extension\Core\Type\CollectionType::class, [
+                'entry_type' => $collectionEntryType::class,
+                'allow_add' => true,
+                'allow_delete' => true,
+            ])
+            ->getForm();
+        $patchColForm->submit(['customer' => 'Attacker'], false);
+        self::assertFalse($patchColForm->isValid(), 'Omitting pre-populated CollectionType (allow_delete=true) on PATCH must not bypass CaptchaType.');
+        /** @var array<string, mixed> $patchColData */
+        $patchColData = $patchColForm->getData();
+        self::assertSame([['title' => 'Existing Item 1']], $patchColData['items'] ?? null, 'Omitting CollectionType on PATCH (clearMissing=false) must preserve existing items.');
+
+        // 9f. Removing a CaptchaType field configured with error_bubbling=true during SUBMIT must not attach a duplicate FormError on the root form
+        $bubblingRemovedForm = $workerFactory->createNamedBuilder('contact', FormType::class)
+            ->add('name', TextType::class)
+            ->add('captcha', CaptchaType::class, ['form_code' => 'profile', 'error_bubbling' => true])
+            ->addEventListener(\Symfony\Component\Form\FormEvents::SUBMIT, static function (\Symfony\Component\Form\FormEvent $e): void {
+                $e->getForm()->remove('captcha');
+            })
+            ->getForm();
+        $bubblingRemovedForm->submit(['name' => 'Bot', 'captcha' => '']);
+        self::assertFalse($bubblingRemovedForm->isValid());
+        self::assertCount(1, $bubblingRemovedForm->getErrors(true), 'error_bubbling=true CaptchaType removed in SUBMIT must not duplicate its FormError.');
+
+        // 9g. Submitting a scalar to a compound child sub-form containing CaptchaType must produce exactly 1 error (no duplicate with TransformationFailureListener)
+        $unsyncSubBuilder = $workerFactory->createNamedBuilder('billing', FormType::class)
+            ->add('address', TextType::class)
+            ->add('captcha', CaptchaType::class, ['form_code' => 'profile']);
+        $unsyncParentForm = $workerFactory->createNamedBuilder('checkout', FormType::class)
+            ->add('name', TextType::class)
+            ->add($unsyncSubBuilder)
+            ->getForm();
+        $unsyncParentForm->submit(['name' => 'Jane', 'billing' => 'not-an-array']);
+        self::assertFalse($unsyncParentForm->isValid());
+        self::assertCount(1, $unsyncParentForm->getErrors(true), 'Unsynchronized compound sub-form must not receive duplicate transformation errors.');
+
+        // 9h. Deferred extraData stripping covers CollectionType(prototype=false, delete_empty=true), user PRE_SUBMIT removing CaptchaType, and LiveComponent render-only submits
+        $deleteEmptyToken = $this->solveChallenge($altcha->createChallenge(5000, 'profile'));
+        self::assertNotNull($deleteEmptyToken);
+        $deleteEmptyForm = $collectionFactory->createNamedBuilder('', FormType::class)
+            ->add('items', \Symfony\Component\Form\Extension\Core\Type\CollectionType::class, [
+                'entry_type' => $collectionEntryType::class,
+                'allow_add' => true,
+                'allow_delete' => true,
+                'prototype' => false,
+                'delete_empty' => static fn (mixed $v): bool => !is_array($v) || !is_string($v['title'] ?? null) || trim($v['title']) === '',
+            ])
+            ->getForm();
+        $deleteEmptyForm->submit([
+            'items' => [0 => ['title' => '', 'captcha' => '']],
+            '_captcha_token' => $deleteEmptyToken,
+            '_hp_website' => '',
+        ]);
+        self::assertTrue($deleteEmptyForm->isValid());
+        self::assertSame([], $deleteEmptyForm->getExtraData(), 'delete_empty removing CollectionType entry after verification must still strip auxiliary extraData.');
+
+        $draftForm = $workerFactory->createNamedBuilder('', FormType::class)
+            ->add('name', TextType::class)
+            ->add('captcha', CaptchaType::class, ['form_code' => 'profile'])
+            ->addEventListener(\Symfony\Component\Form\FormEvents::PRE_SUBMIT, static function (\Symfony\Component\Form\FormEvent $e): void {
+                $e->getForm()->remove('captcha');
+            })
+            ->getForm();
+        $draftForm->submit(['name' => 'Draft', '_hp_website' => '', 'cf-turnstile-response' => 'unused']);
+        self::assertSame([], $draftForm->getExtraData(), 'Unnamed root form whose priority-0 PRE_SUBMIT removes CaptchaType must still strip auxiliary extraData.');
+
+        $liveRenderReq = Request::create('/_components/MyForm', 'POST');
+        $liveRenderReq->attributes->set('_component_default_action', true);
+        $workerStack->push($liveRenderReq);
+        $liveDeferredForm = $collectionFactory->createNamedBuilder('', FormType::class)
+            ->add('items', \Symfony\Component\Form\Extension\Core\Type\CollectionType::class, [
+                'entry_type' => $collectionEntryType::class,
+                'allow_add' => true,
+                'prototype' => false,
+            ])
+            ->getForm();
+        $liveDeferredForm->submit([
+            'items' => [0 => ['title' => 'Row', 'captcha' => '']],
+            '_hp_website' => '',
+        ]);
+        self::assertSame([], $liveDeferredForm->getExtraData(), 'LiveComponent render-only submit with deferredStrip must still clean extraData.');
+        $workerStack->pop();
+
+        // 9i. Symfony 7.3+ FormFlow "Previous" / "Reset" buttons (clear_submission=true) skip CaptchaType verification while "Finish" / "Next" still enforces it
+        /** @var string $flowTypeClass */
+        $flowTypeClass = 'Symfony\\Component\\Form\\Flow\\Type\\FormFlowType';
+        /** @var string $navigatorTypeClass */
+        $navigatorTypeClass = 'Symfony\\Component\\Form\\Flow\\Type\\NavigatorFlowType';
+        if (class_exists($flowTypeClass) && class_exists($navigatorTypeClass)) {
+            $buildWizard = static function () use ($collectionFactory, $flowTypeClass, $navigatorTypeClass, $collectionEntryType): \Symfony\Component\Form\FormInterface {
+                /** @var class-string<\Symfony\Component\Form\FormTypeInterface> $resolvedFlowType */
+                $resolvedFlowType = $flowTypeClass;
+                /** @var class-string<\Symfony\Component\Form\FormTypeInterface> $resolvedNavType */
+                $resolvedNavType = $navigatorTypeClass;
+                $fb = $collectionFactory->createNamedBuilder('wizard', $resolvedFlowType, ['currentStep' => 'step2'], [
+                    'step_property_path' => '[currentStep]',
+                ]);
+                if (method_exists($fb, 'addStep')) {
+                    $fb->addStep('step1', FormType::class);
+                    $fb->addStep('step2', $collectionEntryType::class);
+                }
+                $fb->add('navigator', $resolvedNavType, ['with_reset' => true]);
+
+                return $fb->getForm();
+            };
+
+            $prevWizard = $buildWizard();
+            $prevWizard->submit([
+                'step2' => ['title' => 'Draft', 'captcha' => ''],
+                'navigator' => ['previous' => ''],
+            ]);
+            self::assertTrue($prevWizard->isValid(), 'FormFlow Previous button (clear_submission=true) must not be blocked by CaptchaType.');
+
+            $finishWizard = $buildWizard();
+            $finishWizard->submit([
+                'step2' => ['title' => 'Final', 'captcha' => ''],
+                'navigator' => ['finish' => ''],
+            ]);
+            self::assertFalse($finishWizard->isValid(), 'FormFlow Finish button must still enforce CaptchaType.');
+        }
+
         // 10. Passing inherit_data=true or compound=true to CaptchaType fails fast at form build time
         try {
             $factory->createBuilder(CaptchaType::class, null, ['inherit_data' => true]);
