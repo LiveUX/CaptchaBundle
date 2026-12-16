@@ -28,6 +28,125 @@ function getTurnstileApi() {
     return api && typeof api.render === 'function' ? api : null;
 }
 
+function getUnclobberedMethod(target, methodName, NativeProto = null) {
+    if (!target) {
+        return null;
+    }
+    if (NativeProto && NativeProto.prototype && typeof NativeProto.prototype[methodName] === 'function' && target instanceof NativeProto) {
+        return NativeProto.prototype[methodName];
+    }
+    const protoFn = Object.getPrototypeOf(target)?.[methodName];
+    if (typeof protoFn === 'function') {
+        return protoFn;
+    }
+    return typeof target[methodName] === 'function' ? target[methodName] : null;
+}
+
+function getDocProp(propName) {
+    if (typeof Document !== 'undefined' && Document.prototype && document instanceof Document) {
+        const getter = Object.getOwnPropertyDescriptor(Document.prototype, propName)?.get;
+        if (typeof getter === 'function') {
+            return getter.call(document);
+        }
+    }
+    return document[propName];
+}
+
+function docCall(methodName, NativeProto, ...args) {
+    const fn = getUnclobberedMethod(document, methodName, NativeProto);
+    return fn ? fn.apply(document, args) : null;
+}
+
+function nodeContains(container, child) {
+    if (!container || !child) {
+        return false;
+    }
+    const fn = getUnclobberedMethod(container, 'contains', typeof Node !== 'undefined' ? Node : null);
+    if (!fn) {
+        return false;
+    }
+    if (typeof Node !== 'undefined' && container instanceof Node && !(child instanceof Node)) {
+        return false;
+    }
+    return Boolean(fn.call(container, child));
+}
+
+function getUnclobberedProp(target, propName, NativeProto = null) {
+    if (!target) {
+        return undefined;
+    }
+    if (NativeProto && NativeProto.prototype && target instanceof NativeProto) {
+        const getter = Object.getOwnPropertyDescriptor(NativeProto.prototype, propName)?.get;
+        if (typeof getter === 'function') {
+            return getter.call(target);
+        }
+    }
+    const proto = Object.getPrototypeOf(target);
+    const protoDesc = proto ? Object.getOwnPropertyDescriptor(proto, propName) : undefined;
+    if (typeof protoDesc?.get === 'function') {
+        return protoDesc.get.call(target);
+    }
+    return target[propName];
+}
+
+function getSafeDataset(el) {
+    let ds = getUnclobberedProp(el, 'dataset', typeof HTMLElement !== 'undefined' ? HTMLElement : null);
+    if (ds && (typeof ds.nodeType === 'number' || typeof ds.item === 'function')) {
+        ds = Object.getPrototypeOf(el)?.dataset;
+    }
+    if (
+        !ds
+        || typeof ds !== 'object'
+        || typeof ds.nodeType === 'number'
+        || typeof ds.item === 'function'
+        || (typeof Node !== 'undefined' && ds instanceof Node)
+        || (typeof HTMLCollection !== 'undefined' && ds instanceof HTMLCollection)
+        || (typeof NodeList !== 'undefined' && ds instanceof NodeList)
+    ) {
+        return null;
+    }
+    return ds;
+}
+
+function elementHasClass(el, className) {
+    let cl = getUnclobberedProp(el, 'classList', typeof Element !== 'undefined' ? Element : null);
+    if (cl && (typeof cl.nodeType === 'number' || typeof cl.item === 'function')) {
+        cl = Object.getPrototypeOf(el)?.classList;
+    }
+    if (
+        !cl
+        || typeof cl !== 'object'
+        || typeof cl.nodeType === 'number'
+        || typeof cl.item === 'function'
+        || (typeof Node !== 'undefined' && cl instanceof Node)
+        || typeof cl.contains !== 'function'
+        || (typeof Node !== 'undefined' && Node.prototype?.contains && cl.contains === Node.prototype.contains)
+    ) {
+        return false;
+    }
+    return Boolean(cl.contains(className));
+}
+
+function getParentElement(el) {
+    const parent = getUnclobberedProp(el, 'parentElement', typeof Node !== 'undefined' ? Node : null);
+    if (!parent || parent === el || nodeContains(el, parent)) {
+        return null;
+    }
+    return parent;
+}
+
+function formHasDataModel(form) {
+    if (!form) {
+        return false;
+    }
+    const hasAttrFn = getUnclobberedMethod(form, 'hasAttribute', typeof Element !== 'undefined' ? Element : null);
+    if (hasAttrFn) {
+        return Boolean(hasAttrFn.call(form, 'data-model'));
+    }
+    const ds = getSafeDataset(form);
+    return Boolean(ds && 'model' in ds);
+}
+
 function loadTurnstileScript() {
     const existingApi = getTurnstileApi();
     if (existingApi) {
@@ -71,18 +190,23 @@ function loadTurnstileScript() {
                 clearTimeout(timer);
             }
             window.__liveuxCaptchaTurnstilePromise = null;
-            if (scriptEl && scriptEl.parentNode) {
-                scriptEl.parentNode.removeChild(scriptEl);
+            const scriptParent = getUnclobberedProp(scriptEl, 'parentNode', typeof Node !== 'undefined' ? Node : null);
+            if (scriptParent) {
+                getUnclobberedMethod(scriptParent, 'removeChild', typeof Node !== 'undefined' ? Node : null)?.call(scriptParent, scriptEl);
             }
             reject(new Error('Failed to load Turnstile script.'));
         };
 
         try {
-            targetScript = document.querySelector(`script[src="${TURNSTILE_SCRIPT_SRC}"]`);
-            if (targetScript && targetScript.dataset?.liveuxTurnstile !== 'loading') {
+            const docProto = typeof Document !== 'undefined' ? Document : null;
+            const nodeProto = typeof Node !== 'undefined' ? Node : null;
+            const elemProto = typeof Element !== 'undefined' ? Element : null;
+            targetScript = docCall('querySelector', docProto, `script[src="${TURNSTILE_SCRIPT_SRC}"]`);
+            if (targetScript && getSafeDataset(targetScript)?.liveuxTurnstile !== 'loading') {
                 // A pre-existing script tag without window.turnstile has already failed before this lazy controller loaded; replace it immediately instead of waiting 15s.
-                if (targetScript.parentNode) {
-                    targetScript.parentNode.removeChild(targetScript);
+                const staleParent = getUnclobberedProp(targetScript, 'parentNode', nodeProto);
+                if (staleParent) {
+                    getUnclobberedMethod(staleParent, 'removeChild', nodeProto)?.call(staleParent, targetScript);
                 }
                 targetScript = null;
             }
@@ -90,12 +214,17 @@ function loadTurnstileScript() {
             timer = setTimeout(() => finishReject(targetScript), 15000);
 
             if (targetScript) {
-                targetScript.addEventListener('load', finishResolve, { once: true });
-                targetScript.addEventListener('error', () => finishReject(targetScript), { once: true });
+                const evtProto = typeof EventTarget !== 'undefined' ? EventTarget : null;
+                getUnclobberedMethod(targetScript, 'addEventListener', evtProto)?.call(targetScript, 'load', finishResolve, { once: true });
+                getUnclobberedMethod(targetScript, 'addEventListener', evtProto)?.call(targetScript, 'error', () => finishReject(targetScript), { once: true });
                 return;
             }
 
-            const script = document.createElement('script');
+            const script = docCall('createElement', docProto, 'script');
+            if (!script) {
+                finishReject(null);
+                return;
+            }
             targetScript = script;
             script.src = TURNSTILE_SCRIPT_SRC;
             script.async = true;
@@ -104,30 +233,47 @@ function loadTurnstileScript() {
                 script.dataset.liveuxTurnstile = 'loading';
             }
             let cspNonce = '';
-            if (document.scripts) {
-                for (const existingScript of document.scripts) {
-                    if (existingScript.nonce) {
+            const rawScripts = docCall('querySelectorAll', docProto, 'script') || getDocProp('scripts');
+            if (rawScripts && typeof rawScripts[Symbol.iterator] === 'function') {
+                for (const existingScript of rawScripts) {
+                    if (
+                        existingScript
+                        && (!existingScript.tagName || String(existingScript.tagName).toUpperCase() === 'SCRIPT')
+                        && typeof existingScript.nonce === 'string'
+                        && existingScript.nonce !== ''
+                    ) {
                         cspNonce = existingScript.nonce;
                         break;
                     }
                 }
             }
             if (!cspNonce) {
-                cspNonce = document.querySelector('script[nonce]')?.nonce
-                    || document.querySelector('meta[name="csp-nonce"], meta[property="csp-nonce"]')?.getAttribute('content')
-                    || '';
+                const nonceScript = docCall('querySelector', docProto, 'script[nonce]');
+                const scriptNonce = (nonceScript && typeof nonceScript.nonce === 'string' && nonceScript.nonce !== '')
+                    ? nonceScript.nonce
+                    : (getUnclobberedMethod(nonceScript, 'getAttribute', elemProto)?.call(nonceScript, 'nonce') || '');
+                const metaEl = !scriptNonce ? docCall('querySelector', docProto, 'meta[name="csp-nonce"], meta[property="csp-nonce"]') : null;
+                const metaNonce = getUnclobberedMethod(metaEl, 'getAttribute', elemProto)?.call(metaEl, 'content') || '';
+                cspNonce = (typeof scriptNonce === 'string' && scriptNonce !== '')
+                    ? scriptNonce
+                    : (typeof metaNonce === 'string' ? metaNonce : '');
             }
             if (cspNonce) {
                 script.nonce = cspNonce;
             }
             script.onload = finishResolve;
             script.onerror = () => finishReject(script);
-            const parent = document.head || document.documentElement;
-            if (!parent) {
+            const rawHead = docCall('querySelector', docProto, 'head') || getDocProp('head');
+            const safeHead = rawHead && (!rawHead.tagName || String(rawHead.tagName).toUpperCase() === 'HEAD') ? rawHead : null;
+            const rawDocEl = docCall('querySelector', docProto, 'html') || getDocProp('documentElement');
+            const safeDocEl = rawDocEl && (!rawDocEl.tagName || String(rawDocEl.tagName).toUpperCase() === 'HTML') ? rawDocEl : null;
+            const parent = safeHead || safeDocEl;
+            const appendFn = getUnclobberedMethod(parent, 'appendChild', nodeProto);
+            if (!parent || !appendFn) {
                 finishReject(script);
                 return;
             }
-            parent.appendChild(script);
+            appendFn.call(parent, script);
         } catch {
             finishReject(targetScript);
         }
@@ -605,8 +751,10 @@ export default class extends Controller {
         this._inlineChallengeUsed = false;
         this._inlineChallengeSubmitted = false;
         this._unboundInLiveForm = false;
-        this._form = (this.hasTokenInputTarget && this.tokenInputTarget.form) || this.element.closest('form');
-        const formHasLiveModel = Boolean(this._form && this._form.dataset && 'model' in this._form.dataset);
+        const elemProto = typeof Element !== 'undefined' ? Element : null;
+        this._form = (this.hasTokenInputTarget && this.tokenInputTarget.form)
+            || (getUnclobberedMethod(this.element, 'closest', elemProto)?.call(this.element, 'form') ?? null);
+        const formHasLiveModel = formHasDataModel(this._form);
         if (this.hasTokenInputTarget && this.tokenInputTarget.dataset && !this.tokenInputTarget.dataset.model && this.tokenInputTarget.name) {
             const liveStatus = this.#liveComponentModelStatus(this.tokenInputTarget.name);
             if (liveStatus.hasModel === true || (formHasLiveModel && liveStatus.hasModel !== false)) {
@@ -629,10 +777,9 @@ export default class extends Controller {
                     target
                     && target !== window
                     && target !== document
-                    && typeof target.contains === 'function'
-                    && !target.contains(this.element)
-                    && !this.element.contains?.(target)
-                    && !(this._form && typeof this._form.contains === 'function' && this._form.contains(target))
+                    && !nodeContains(target, this.element)
+                    && !nodeContains(this.element, target)
+                    && !nodeContains(this._form, target)
                 ) {
                     return;
                 }
@@ -648,7 +795,7 @@ export default class extends Controller {
         };
         this._onVisibilityChange = () => {
             // Timers pause while a tab or laptop sleeps; reset immediately if a solved ALTCHA token expired meanwhile.
-            if (document.visibilityState !== 'hidden' && this.#isSolvedTokenExpired()) {
+            if (getDocProp('visibilityState') !== 'hidden' && this.#isSolvedTokenExpired()) {
                 this.reset();
             }
         };
@@ -663,7 +810,10 @@ export default class extends Controller {
             if (this.#isDisabled()) {
                 return;
             }
-            this._form?.removeEventListener('focusin', this._onFormFocus);
+            if (this._form) {
+                getUnclobberedMethod(this._form, 'removeEventListener', typeof EventTarget !== 'undefined' ? EventTarget : null)
+                    ?.call(this._form, 'focusin', this._onFormFocus);
+            }
             if (!this.hasTokenInputTarget || this.tokenInputTarget.value === '') {
                 void this.solveAltcha();
             }
@@ -677,8 +827,8 @@ export default class extends Controller {
                     submitter
                     && (
                         submitter.formNoValidate === true
-                        || submitter.hasAttribute?.('formnovalidate')
-                        || submitter.hasAttribute?.('data-liveux-captcha-skip')
+                        || Boolean(getUnclobberedMethod(submitter, 'hasAttribute', elemProto)?.call(submitter, 'formnovalidate'))
+                        || Boolean(getUnclobberedMethod(submitter, 'hasAttribute', elemProto)?.call(submitter, 'data-liveux-captcha-skip'))
                     )
                 )
             ) {
@@ -726,25 +876,28 @@ export default class extends Controller {
                             const validSubmitter = submitter
                                 && submitter.isConnected
                                 && !submitter.disabled
-                                && !submitter.matches?.(':disabled')
+                                && !getUnclobberedMethod(submitter, 'matches', elemProto)?.call(submitter, ':disabled')
                                 && submitter.form === this._form
                                 && (submitter.type === 'submit' || submitter.type === 'image')
                                 ? submitter
                                 : undefined;
-                            if (typeof this._form.requestSubmit === 'function') {
+                            const formProto = typeof HTMLFormElement !== 'undefined' ? HTMLFormElement : null;
+                            const reqSubmitFn = getUnclobberedMethod(this._form, 'requestSubmit', formProto);
+                            const submitFn = getUnclobberedMethod(this._form, 'submit', formProto);
+                            if (reqSubmitFn) {
                                 // requestSubmit() runs HTML5 constraint validation first and only fires submit if valid.
                                 try {
-                                    this._form.requestSubmit(validSubmitter);
+                                    reqSubmitFn.call(this._form, validSubmitter);
                                 } catch {
                                     if (validSubmitter !== undefined) {
-                                        this._form.requestSubmit();
+                                        reqSubmitFn.call(this._form);
                                     }
                                 }
-                            } else {
+                            } else if (submitFn) {
                                 if (this._inlineChallengeUsed) {
                                     this._inlineChallengeSubmitted = true;
                                 }
-                                this._form.submit();
+                                submitFn.call(this._form);
                             }
                         } else if (!ok && !this._disconnected && this.hasAltchaButtonTarget) {
                             this.altchaButtonTarget.focus();
@@ -776,16 +929,20 @@ export default class extends Controller {
             }
         };
 
+        const evtProto = typeof EventTarget !== 'undefined' ? EventTarget : null;
         window.addEventListener('liveux:captcha:reset', this._onReset);
         window.addEventListener('captcha:reset', this._onReset);
         window.addEventListener('pageshow', this._onPageShow);
         window.addEventListener('focus', this._onVisibilityChange);
-        document.addEventListener('visibilitychange', this._onVisibilityChange);
-        document.addEventListener('turbo:before-cache', this._onTurboBeforeCache);
+        docCall('addEventListener', evtProto, 'visibilitychange', this._onVisibilityChange);
+        docCall('addEventListener', evtProto, 'turbo:before-cache', this._onTurboBeforeCache);
 
         if (this._form) {
-            this._form.addEventListener('submit', this._onFormSubmit, { capture: true });
-            this._form.addEventListener('reset', this._onFormReset);
+            const formAdd = getUnclobberedMethod(this._form, 'addEventListener', evtProto);
+            if (formAdd) {
+                formAdd.call(this._form, 'submit', this._onFormSubmit, { capture: true });
+                formAdd.call(this._form, 'reset', this._onFormReset);
+            }
         }
 
         const provider = this.#resolvedProvider();
@@ -814,8 +971,9 @@ export default class extends Controller {
                 this.#setAltchaState('idle', this.labelIdleValue, this.statusIdleValue);
             }
             if ((mode === 'auto' || mode === 'invisible') && (!this.hasTokenInputTarget || this.tokenInputTarget.value === '')) {
-                if (this._form && (this.#isDisabled() || !(document.activeElement && this._form.contains(document.activeElement)))) {
-                    this._form.addEventListener('focusin', this._onFormFocus);
+                const activeEl = getDocProp('activeElement');
+                if (this._form && (this.#isDisabled() || !(activeEl && nodeContains(this._form, activeEl)))) {
+                    getUnclobberedMethod(this._form, 'addEventListener', evtProto)?.call(this._form, 'focusin', this._onFormFocus);
                 } else {
                     void this.solveAltcha();
                 }
@@ -834,16 +992,30 @@ export default class extends Controller {
         this._pendingAutoSubmit = false;
         this._remountTurnstileQueued = false;
         this.#abortInFlight();
+        const evtProto = typeof EventTarget !== 'undefined' ? EventTarget : null;
         window.removeEventListener('liveux:captcha:reset', this._onReset);
         window.removeEventListener('captcha:reset', this._onReset);
         window.removeEventListener('pageshow', this._onPageShow);
         window.removeEventListener('focus', this._onVisibilityChange);
-        document.removeEventListener('visibilitychange', this._onVisibilityChange);
-        document.removeEventListener('turbo:before-cache', this._onTurboBeforeCache);
+        const docRm = getUnclobberedMethod(document, 'removeEventListener', evtProto);
+        if (docRm) {
+            docRm.call(document, 'visibilitychange', this._onVisibilityChange);
+            docRm.call(document, 'turbo:before-cache', this._onTurboBeforeCache);
+        } else if (typeof document.removeEventListener === 'function') {
+            document.removeEventListener('visibilitychange', this._onVisibilityChange);
+            document.removeEventListener('turbo:before-cache', this._onTurboBeforeCache);
+        }
         if (this._form) {
-            this._form.removeEventListener('focusin', this._onFormFocus);
-            this._form.removeEventListener('submit', this._onFormSubmit, { capture: true });
-            this._form.removeEventListener('reset', this._onFormReset);
+            const formRm = getUnclobberedMethod(this._form, 'removeEventListener', evtProto);
+            if (formRm) {
+                formRm.call(this._form, 'focusin', this._onFormFocus);
+                formRm.call(this._form, 'submit', this._onFormSubmit, { capture: true });
+                formRm.call(this._form, 'reset', this._onFormReset);
+            } else if (typeof this._form.removeEventListener === 'function') {
+                this._form.removeEventListener('focusin', this._onFormFocus);
+                this._form.removeEventListener('submit', this._onFormSubmit, { capture: true });
+                this._form.removeEventListener('reset', this._onFormReset);
+            }
             this._form = null;
         }
         const turnstile = getTurnstileApi();
@@ -1327,52 +1499,71 @@ export default class extends Controller {
         return ['normal', 'compact', 'flexible'].includes(clean) ? clean : 'normal';
     }
 
+    #extractElementTheme(el) {
+        if (!el) {
+            return null;
+        }
+        const getAttr = getUnclobberedMethod(el, 'getAttribute', typeof Element !== 'undefined' ? Element : null);
+        for (const attr of ['data-liveux-theme', 'data-bs-theme', 'data-theme']) {
+            const raw = (getAttr ? getAttr.call(el, attr) : '') || '';
+            const clean = String(raw).trim().toLowerCase();
+            if (clean === 'light' || clean === 'dark') {
+                return clean;
+            }
+        }
+        const ds = getSafeDataset(el);
+        if (ds) {
+            for (const key of ['liveuxTheme', 'bsTheme', 'theme']) {
+                const clean = String(ds[key] || '').trim().toLowerCase();
+                if (clean === 'light' || clean === 'dark') {
+                    return clean;
+                }
+            }
+        }
+        if (elementHasClass(el, 'dark')) {
+            return 'dark';
+        }
+        if (elementHasClass(el, 'light')) {
+            return 'light';
+        }
+        return null;
+    }
+
     #resolveTurnstileTheme() {
         const configured = this.#resolvedTheme();
         if (configured !== 'auto') {
             return configured;
         }
-        for (let cur = this.element; cur; cur = cur.parentElement) {
-            const attrTheme = (cur.getAttribute?.('data-bs-theme') || cur.getAttribute?.('data-theme') || '').trim().toLowerCase();
-            if (attrTheme === 'light' || attrTheme === 'dark') {
-                return attrTheme;
-            }
-            if (cur.classList?.contains('dark')) {
-                return 'dark';
-            }
-            if (cur.classList?.contains('light')) {
-                return 'light';
+        const visited = new Set();
+        for (let cur = this.element; cur && !visited.has(cur); cur = getParentElement(cur)) {
+            visited.add(cur);
+            const explicit = this.#extractElementTheme(cur);
+            if (explicit) {
+                return explicit;
             }
         }
-        const themedAncestor = this.element.closest?.('[data-bs-theme], [data-theme], .dark, .light');
-        if (themedAncestor) {
-            const explicitTheme = (themedAncestor.getAttribute?.('data-bs-theme') || themedAncestor.getAttribute?.('data-theme') || '').trim().toLowerCase();
-            if (explicitTheme === 'light' || themedAncestor.classList?.contains('light')) {
-                return 'light';
-            }
-            if (explicitTheme === 'dark' || themedAncestor.classList?.contains('dark')) {
-                return 'dark';
-            }
+        const closestFn = getUnclobberedMethod(this.element, 'closest', typeof Element !== 'undefined' ? Element : null);
+        const themedAncestor = closestFn
+            ? (
+                closestFn.call(
+                    this.element,
+                    '[data-liveux-theme="dark"], [data-liveux-theme="light"], [data-bs-theme="dark"], [data-bs-theme="light"], [data-theme="dark"], [data-theme="light"], .dark, .light',
+                )
+                || closestFn.call(this.element, '[data-liveux-theme], [data-bs-theme], [data-theme], .dark, .light')
+            )
+            : null;
+        const ancestorTheme = this.#extractElementTheme(themedAncestor);
+        if (ancestorTheme) {
+            return ancestorTheme;
         }
-        if (this.element.closest?.('.dark, [data-bs-theme="dark"], [data-theme="dark"]')) {
+        if (closestFn?.call(this.element, '.dark, [data-liveux-theme="dark"], [data-bs-theme="dark"], [data-theme="dark"]')) {
             return 'dark';
         }
-        const root = document.documentElement;
-        if (
-            root?.classList?.contains('dark')
-            || root?.dataset?.bsTheme === 'dark'
-            || root?.dataset?.theme === 'dark'
-        ) {
-            return 'dark';
-        }
-        if (
-            root?.classList?.contains('light')
-            || root?.dataset?.bsTheme === 'light'
-            || root?.dataset?.theme === 'light'
-        ) {
+        if (closestFn?.call(this.element, '.light, [data-liveux-theme="light"], [data-bs-theme="light"], [data-theme="light"]')) {
             return 'light';
         }
-        return 'auto';
+        const rootTheme = this.#extractElementTheme(getDocProp('documentElement'));
+        return rootTheme || 'auto';
     }
 
     #resolveTurnstileLanguage() {
@@ -1416,7 +1607,10 @@ export default class extends Controller {
         this.element.classList.add('liveux-captcha--error');
         this.#setToken('');
         this.#showMessage('');
-        const p = document.createElement('p');
+        const p = docCall('createElement', typeof Document !== 'undefined' ? Document : null, 'p');
+        if (!p) {
+            return;
+        }
         p.className = 'liveux-captcha__turnstile-error';
         p.textContent = this.turnstileErrorValue;
         this.turnstileBoxTarget.replaceChildren(p);
@@ -1521,7 +1715,7 @@ export default class extends Controller {
             }
             if (
                 (this.hasTokenInputTarget && Boolean(this.tokenInputTarget.dataset?.model))
-                || Boolean(this._form?.dataset && 'model' in this._form.dataset)
+                || formHasDataModel(this._form)
             ) {
                 // LiveComponent <form data-model="*"> does not ignore inputs inside [data-live-ignore]; omit Turnstile's extra cf-turnstile-response input.
                 renderOptions['response-field'] = false;
@@ -1547,14 +1741,17 @@ export default class extends Controller {
     }
 
     #liveComponentModelStatus(rawName) {
-        const liveEl = this.element.closest?.('[data-controller~="live"]') || null;
+        const elemProto = typeof Element !== 'undefined' ? Element : null;
+        const closestFn = getUnclobberedMethod(this.element, 'closest', elemProto);
+        const liveEl = (closestFn ? closestFn.call(this.element, '[data-controller~="live"]') : null) || null;
         if (!liveEl) {
             return { inLiveComponent: false, hasModel: null };
         }
         const modelName = (!rawName.includes('[') && !rawName.includes(']'))
             ? rawName
             : rawName.replace(/\[]$/, '').split('[').map((s) => s.replace(']', '')).join('.');
-        const store = liveEl.__component?.valueStore;
+        const comp = liveEl.__component;
+        const store = (comp && typeof comp === 'object' && typeof comp.nodeType !== 'number') ? comp.valueStore : null;
         if (store && typeof store.has === 'function') {
             try {
                 return { inLiveComponent: true, hasModel: Boolean(store.has(modelName)) };
@@ -1562,7 +1759,11 @@ export default class extends Controller {
                 // Fall back to data-live-props-value attribute inspection
             }
         }
-        const rawProps = liveEl.getAttribute?.('data-live-props-value') || liveEl.dataset?.livePropsValue || '';
+        const getAttrFn = getUnclobberedMethod(liveEl, 'getAttribute', elemProto);
+        const attrProps = getAttrFn ? getAttrFn.call(liveEl, 'data-live-props-value') : '';
+        const rawProps = (typeof attrProps === 'string' && attrProps !== '' ? attrProps : '')
+            || getSafeDataset(liveEl)?.livePropsValue
+            || '';
         if (!rawProps) {
             return { inLiveComponent: true, hasModel: null };
         }

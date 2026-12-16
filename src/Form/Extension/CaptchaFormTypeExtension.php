@@ -279,11 +279,8 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
                 }
             }
 
-            if ($form->getConfig()->hasOption('constraints')) {
-                $vg = $form->getConfig()->getOption('validation_groups');
-                if (($vg === false || $vg === []) && count($form->getErrors(true)) === 0 && self::hasUnsynchronizedCaptchaBranch($form)) {
-                    $form->addError(new FormError('Invalid form submission.'));
-                }
+            if (count($form->getErrors(true)) === 0 && self::hasSkippedUnsynchronizedCaptchaSubform($form)) {
+                $form->addError(new FormError('Invalid form submission.'));
             }
         }, 64);
 
@@ -544,6 +541,96 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
         }
 
         return $placeholder;
+    }
+
+    private static function hasSkippedUnsynchronizedCaptchaSubform(FormInterface $rootForm): bool
+    {
+        if (!$rootForm->getConfig()->hasOption('constraints') || !$rootForm->isSynchronized()) {
+            return false;
+        }
+
+        return self::hasSkippedUnsynchronizedCaptchaInSynchronizedNode($rootForm);
+    }
+
+    private static function hasSkippedUnsynchronizedCaptchaInSynchronizedNode(FormInterface $node, bool $inheritedEmptyGroups = false): bool
+    {
+        if (!self::hasUnsynchronizedCaptchaBranch($node)) {
+            return false;
+        }
+
+        $mode = self::classifyEffectiveValidationGroups($node, $inheritedEmptyGroups);
+        if ($mode === 'skip_children') {
+            return true;
+        }
+
+        $childInheritsEmpty = $mode === 'skip_grandchildren';
+        foreach ($node->all() as $child) {
+            if ($child->isDisabled() || !$child->getConfig()->getCompound() || !$child->isSynchronized()) {
+                continue;
+            }
+            if (self::hasSkippedUnsynchronizedCaptchaInSynchronizedNode($child, $childInheritsEmpty)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * @return 'descend'|'skip_children'|'skip_grandchildren'
+     */
+    private static function classifyEffectiveValidationGroups(FormInterface $node, bool $inheritedEmptyGroups): string
+    {
+        $clickedButton = method_exists($node, 'getClickedButton') ? $node->getClickedButton() : null;
+        if ($clickedButton instanceof FormInterface && $clickedButton->getConfig()->hasOption('validation_groups')) {
+            $btnGroups = $clickedButton->getConfig()->getOption('validation_groups');
+            if ($btnGroups !== null) {
+                return self::classifyResolvedValidationGroups($btnGroups, $node);
+            }
+        }
+
+        if ($node->getConfig()->hasOption('validation_groups')) {
+            $vg = $node->getConfig()->getOption('validation_groups');
+            if ($vg !== null) {
+                return self::classifyResolvedValidationGroups($vg, $node);
+            }
+        }
+
+        return $inheritedEmptyGroups ? 'skip_children' : 'descend';
+    }
+
+    /**
+     * @return 'descend'|'skip_children'|'skip_grandchildren'
+     */
+    private static function classifyResolvedValidationGroups(mixed $groups, FormInterface $node): string
+    {
+        if ($groups === false) {
+            return 'skip_children';
+        }
+        if (!is_string($groups) && is_callable($groups)) {
+            $resolved = $groups($node);
+            if ($resolved === false) {
+                return 'descend';
+            }
+            $groups = $resolved;
+        }
+        if (is_object($groups)) {
+            if (!property_exists($groups, 'groups') || !is_array($groups->groups)) {
+                return 'descend';
+            }
+            if ($groups->groups === []) {
+                return 'skip_children';
+            }
+            foreach ($groups->groups as $step) {
+                if (((array) $step) !== []) {
+                    return 'descend';
+                }
+            }
+
+            return 'skip_grandchildren';
+        }
+
+        return ((array) $groups) === [] ? 'skip_children' : 'descend';
     }
 
     private static function hasUnsynchronizedCaptchaBranch(FormInterface $form): bool

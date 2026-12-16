@@ -1150,8 +1150,25 @@ final class CaptchaTypeTest extends TestCase
             }
         }
 
-        // 9j. With ValidatorExtension-style options (constraints defined + validation_groups=false), unsynchronized scalar sub-form must mark root form invalid BEFORE priority-0 POST_SUBMIT / POST_VALIDATE listeners run
-        $validatorLikeExtension = new class extends \Symfony\Component\Form\AbstractTypeExtension {
+        // 9j. With ValidatorExtension-style options (constraints defined + validation_groups skipping children via root, SubmitType button, closure, empty GroupSequence, or intermediate sub-form), unsynchronized scalar sub-form must mark root form invalid BEFORE priority-0 POST_SUBMIT / POST_VALIDATE listeners run without duplicating FormValidator errors
+        $normalizeValidationGroups = static function (\Symfony\Component\OptionsResolver\Options $options, mixed $groups): mixed {
+            if ($groups === false) {
+                return [];
+            }
+            if (!$groups) {
+                return null;
+            }
+            if (is_callable($groups) || is_object($groups)) {
+                return $groups;
+            }
+
+            return (array) $groups;
+        };
+        $validatorLikeExtension = new class($normalizeValidationGroups) extends \Symfony\Component\Form\AbstractTypeExtension {
+            public function __construct(private readonly \Closure $normalizer)
+            {
+            }
+
             public static function getExtendedTypes(): iterable
             {
                 return [FormType::class];
@@ -1163,12 +1180,34 @@ final class CaptchaTypeTest extends TestCase
                     'constraints' => [],
                     'validation_groups' => null,
                 ]);
+                $resolver->setNormalizer('validation_groups', $this->normalizer);
+            }
+        };
+        $submitValidatorLikeExtension = new class($normalizeValidationGroups) extends \Symfony\Component\Form\AbstractTypeExtension {
+            public function __construct(private readonly \Closure $normalizer)
+            {
+            }
+
+            public static function getExtendedTypes(): iterable
+            {
+                return [\Symfony\Component\Form\Extension\Core\Type\SubmitType::class];
+            }
+
+            public function configureOptions(\Symfony\Component\OptionsResolver\OptionsResolver $resolver): void
+            {
+                $resolver->setDefaults([
+                    'validation_groups' => null,
+                ]);
+                $resolver->setNormalizer('validation_groups', $this->normalizer);
             }
         };
         $validatorLikeFactory = Forms::createFormFactoryBuilder()
             ->addExtension(new PreloadedExtension(
                 [new CaptchaType($verifier, $workerStack)],
-                [FormType::class => [$validatorLikeExtension, new CaptchaFormTypeExtension(null, $workerStack, null, null, $verifier)]],
+                [
+                    FormType::class => [$validatorLikeExtension, new CaptchaFormTypeExtension(null, $workerStack, null, null, $verifier)],
+                    \Symfony\Component\Form\Extension\Core\Type\SubmitType::class => [$submitValidatorLikeExtension],
+                ],
             ))
             ->getFormFactory();
         $seenValidDuringPostValidate = null;
@@ -1184,6 +1223,168 @@ final class CaptchaTypeTest extends TestCase
         $vgFalseRoot->submit(['plainPassword' => 'attacker-pw', 'security' => 'scalar-bypass']);
         self::assertFalse($seenValidDuringPostValidate, 'Root form with validation_groups=false and unsynchronized CaptchaType sub-form must be invalid before priority-0 POST_SUBMIT / POST_VALIDATE runs.');
         self::assertCount(1, $vgFalseRoot->getErrors(true));
+
+        // Case A: Unsynchronized root form itself with validation_groups=false must let FormValidator at priority 0 report its single error without duplicating it at priority 64
+        $vgFalseUnsyncRoot = $validatorLikeFactory->createNamedBuilder('account', FormType::class, null, ['validation_groups' => false])
+            ->add('plainPassword', TextType::class)
+            ->add('captcha', CaptchaType::class, ['form_code' => 'profile'])
+            ->addEventListener(\Symfony\Component\Form\FormEvents::POST_SUBMIT, static function (\Symfony\Component\Form\FormEvent $e): void {
+                if (!$e->getForm()->isSynchronized()) {
+                    $e->getForm()->addError(new \Symfony\Component\Form\FormError('This value is not valid.'));
+                }
+            }, 0)
+            ->getForm();
+        $vgFalseUnsyncRoot->submit('scalar-bypass');
+        self::assertFalse($vgFalseUnsyncRoot->isValid());
+        self::assertCount(1, $vgFalseUnsyncRoot->getErrors(true), 'Unsynchronized root form with validation_groups=false must not duplicate FormValidator transformation error.');
+
+        // Case B: Clicked SubmitType button with validation_groups=false must still mark root invalid before priority-0 POST_SUBMIT / POST_VALIDATE when CaptchaType sub-form is unsynchronized
+        $seenValidOnBtnSkip = null;
+        $btnSkipSecSub = $validatorLikeFactory->createNamedBuilder('security', FormType::class)
+            ->add('captcha', CaptchaType::class, ['form_code' => 'profile']);
+        $btnSkipRoot = $validatorLikeFactory->createNamedBuilder('account', FormType::class)
+            ->add('plainPassword', TextType::class)
+            ->add('saveDraft', \Symfony\Component\Form\Extension\Core\Type\SubmitType::class, ['validation_groups' => false])
+            ->add($btnSkipSecSub)
+            ->addEventListener(\Symfony\Component\Form\FormEvents::POST_SUBMIT, static function (\Symfony\Component\Form\FormEvent $e) use (&$seenValidOnBtnSkip): void {
+                $seenValidOnBtnSkip = $e->getForm()->getRoot()->isValid();
+            }, 0)
+            ->getForm();
+        $btnSkipRoot->submit(['plainPassword' => 'attacker-pw', 'saveDraft' => '', 'security' => 'scalar-bypass']);
+        self::assertFalse($seenValidOnBtnSkip, 'Clicked SubmitType with validation_groups=false must mark root invalid before priority-0 POST_SUBMIT / POST_VALIDATE when CaptchaType sub-form is unsynchronized.');
+        self::assertCount(1, $btnSkipRoot->getErrors(true));
+
+        // Case C: Closure validation_groups returning [] (or empty GroupSequence) marks root invalid at priority 64, whereas closure returning literal false lets FormValidator report child transformation error at priority 0 without duplication
+        $seenValidOnClosureEmpty = null;
+        $closureEmptySecSub = $validatorLikeFactory->createNamedBuilder('security', FormType::class)
+            ->add('captcha', CaptchaType::class, ['form_code' => 'profile']);
+        $closureEmptyRoot = $validatorLikeFactory->createNamedBuilder('account', FormType::class, null, [
+            'validation_groups' => static fn (): array => [],
+        ])
+            ->add('plainPassword', TextType::class)
+            ->add($closureEmptySecSub)
+            ->addEventListener(\Symfony\Component\Form\FormEvents::POST_SUBMIT, static function (\Symfony\Component\Form\FormEvent $e) use (&$seenValidOnClosureEmpty): void {
+                $seenValidOnClosureEmpty = $e->getForm()->getRoot()->isValid();
+            }, 0)
+            ->getForm();
+        $closureEmptyRoot->submit(['plainPassword' => 'attacker-pw', 'security' => 'scalar-bypass']);
+        self::assertFalse($seenValidOnClosureEmpty, 'Closure validation_groups returning [] must mark root invalid before priority-0 POST_SUBMIT / POST_VALIDATE runs.');
+        self::assertCount(1, $closureEmptyRoot->getErrors(true));
+
+        $closureFalseSecSub = $validatorLikeFactory->createNamedBuilder('security', FormType::class)
+            ->add('captcha', CaptchaType::class, ['form_code' => 'profile']);
+        $closureFalseRoot = $validatorLikeFactory->createNamedBuilder('account', FormType::class, null, [
+            'validation_groups' => static fn (): bool => false,
+        ])
+            ->add('plainPassword', TextType::class)
+            ->add($closureFalseSecSub)
+            ->addEventListener(\Symfony\Component\Form\FormEvents::POST_SUBMIT, static function (\Symfony\Component\Form\FormEvent $e): void {
+                $sec = $e->getForm()->get('security');
+                if (!$sec->isSynchronized()) {
+                    $sec->addError(new \Symfony\Component\Form\FormError('This value is not valid.'));
+                }
+            }, 0)
+            ->getForm();
+        $closureFalseRoot->submit(['plainPassword' => 'attacker-pw', 'security' => 'scalar-bypass']);
+        self::assertFalse($closureFalseRoot->isValid());
+        self::assertCount(1, $closureFalseRoot->getErrors(true), 'Closure validation_groups returning literal false must not duplicate FormValidator child transformation error.');
+
+        $seenValidOnEmptySeq = null;
+        $emptySeqObj = new class {
+            /** @var list<string> */
+            public array $groups = [];
+        };
+        $emptySeqSecSub = $validatorLikeFactory->createNamedBuilder('security', FormType::class)
+            ->add('captcha', CaptchaType::class, ['form_code' => 'profile']);
+        $emptySeqRoot = $validatorLikeFactory->createNamedBuilder('account', FormType::class, null, [
+            'validation_groups' => $emptySeqObj,
+        ])
+            ->add('plainPassword', TextType::class)
+            ->add($emptySeqSecSub)
+            ->addEventListener(\Symfony\Component\Form\FormEvents::POST_SUBMIT, static function (\Symfony\Component\Form\FormEvent $e) use (&$seenValidOnEmptySeq): void {
+                $seenValidOnEmptySeq = $e->getForm()->getRoot()->isValid();
+            }, 0)
+            ->getForm();
+        $emptySeqRoot->submit(['plainPassword' => 'attacker-pw', 'security' => 'scalar-bypass']);
+        self::assertFalse($seenValidOnEmptySeq, 'Empty GroupSequence validation_groups must mark root invalid before priority-0 POST_SUBMIT / POST_VALIDATE runs.');
+        self::assertCount(1, $emptySeqRoot->getErrors(true));
+
+        // Case D: Intermediate synchronized sub-form with validation_groups=false wrapping an inner unsynchronized CaptchaType sub-form must mark root invalid before priority-0 POST_SUBMIT / POST_VALIDATE
+        $seenValidOnMidSkip = null;
+        $midInnerSecSub = $validatorLikeFactory->createNamedBuilder('security', FormType::class)
+            ->add('captcha', CaptchaType::class, ['form_code' => 'profile']);
+        $midSkipSub = $validatorLikeFactory->createNamedBuilder('section', FormType::class, null, ['validation_groups' => false])
+            ->add($midInnerSecSub);
+        $midSkipRoot = $validatorLikeFactory->createNamedBuilder('account', FormType::class)
+            ->add('plainPassword', TextType::class)
+            ->add($midSkipSub)
+            ->addEventListener(\Symfony\Component\Form\FormEvents::POST_SUBMIT, static function (\Symfony\Component\Form\FormEvent $e) use (&$seenValidOnMidSkip): void {
+                $seenValidOnMidSkip = $e->getForm()->getRoot()->isValid();
+            }, 0)
+            ->getForm();
+        $midSkipRoot->submit(['plainPassword' => 'attacker-pw', 'section' => ['security' => 'scalar-bypass']]);
+        self::assertFalse($seenValidOnMidSkip, 'Intermediate sub-form with validation_groups=false wrapping unsynchronized CaptchaType sub-form must mark root invalid before priority-0 POST_SUBMIT / POST_VALIDATE.');
+        self::assertCount(1, $midSkipRoot->getErrors(true));
+
+        // Case E: Root validation_groups closure checking $f->isRoot() (mirroring FormValidator::$resolvedGroups inheritance) must not be re-invoked on child sub-forms or duplicate errors
+        $rootOnlyClosureInnerSec = $validatorLikeFactory->createNamedBuilder('security', FormType::class)
+            ->add('captcha', CaptchaType::class, ['form_code' => 'profile']);
+        $rootOnlyClosureMid = $validatorLikeFactory->createNamedBuilder('section', FormType::class)
+            ->add($rootOnlyClosureInnerSec);
+        $rootOnlyClosureRoot = $validatorLikeFactory->createNamedBuilder('account', FormType::class, null, [
+            'validation_groups' => static fn (\Symfony\Component\Form\FormInterface $f): array => $f->isRoot() ? ['Default'] : [],
+        ])
+            ->add($rootOnlyClosureMid)
+            ->addEventListener(\Symfony\Component\Form\FormEvents::POST_SUBMIT, static function (\Symfony\Component\Form\FormEvent $e): void {
+                $sec = $e->getForm()->get('section')->get('security');
+                if (!$sec->isSynchronized()) {
+                    $sec->addError(new \Symfony\Component\Form\FormError('This value is not valid.'));
+                }
+            }, 0)
+            ->getForm();
+        $rootOnlyClosureRoot->submit(['section' => ['security' => 'scalar-bypass']]);
+        self::assertFalse($rootOnlyClosureRoot->isValid());
+        self::assertCount(1, $rootOnlyClosureRoot->getErrors(true), 'Root validation_groups closure must not be re-invoked on child sub-forms.');
+
+        // Case F: FormFlowType default validation_groups closure typed fn(FormFlowInterface $flow) must not crash with TypeError when a step contains an unsynchronized CaptchaType sub-form
+        if (class_exists($flowTypeClass) && class_exists($navigatorTypeClass)) {
+            $flowStepType = new class extends \Symfony\Component\Form\AbstractType {
+                public function buildForm(\Symfony\Component\Form\FormBuilderInterface $builder, array $options): void
+                {
+                    $sec = $builder->create('security', FormType::class)
+                        ->add('captcha', CaptchaType::class, ['form_code' => 'profile']);
+                    $builder->add('title', TextType::class)->add($sec);
+                }
+            };
+            $flowValidatorFactory = Forms::createFormFactoryBuilder()
+                ->addExtension(new PreloadedExtension(
+                    [new CaptchaType($verifier, $workerStack), $flowStepType],
+                    [
+                        FormType::class => [$validatorLikeExtension, new CaptchaFormTypeExtension(null, $workerStack, null, null, $verifier)],
+                        \Symfony\Component\Form\Extension\Core\Type\SubmitType::class => [$submitValidatorLikeExtension],
+                    ],
+                ))
+                ->getFormFactory();
+            /** @var class-string<\Symfony\Component\Form\FormTypeInterface> $resolvedFlowTypeForVg */
+            $resolvedFlowTypeForVg = $flowTypeClass;
+            /** @var class-string<\Symfony\Component\Form\FormTypeInterface> $resolvedNavTypeForVg */
+            $resolvedNavTypeForVg = $navigatorTypeClass;
+            $flowVgBuilder = $flowValidatorFactory->createNamedBuilder('wizard', $resolvedFlowTypeForVg, ['currentStep' => 'step2'], [
+                'step_property_path' => '[currentStep]',
+            ]);
+            if (method_exists($flowVgBuilder, 'addStep')) {
+                $flowVgBuilder->addStep('step1', FormType::class);
+                $flowVgBuilder->addStep('step2', $flowStepType::class);
+            }
+            $flowVgBuilder->add('navigator', $resolvedNavTypeForVg);
+            $flowVgForm = $flowVgBuilder->getForm();
+            $flowVgForm->submit([
+                'step2' => ['title' => 'Attack', 'security' => 'scalar-bypass'],
+                'navigator' => ['finish' => ''],
+            ]);
+            self::assertFalse($flowVgForm->isValid());
+            self::assertCount(1, $flowVgForm->getErrors(true));
+        }
 
         // 10. Passing inherit_data=true or compound=true to CaptchaType fails fast at form build time
         try {

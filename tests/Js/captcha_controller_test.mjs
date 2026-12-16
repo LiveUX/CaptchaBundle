@@ -87,7 +87,9 @@ test('CSS exposes compact error message, Turnstile state borders, and reduced-mo
     assert.match(cssCode, /\.liveux-captcha__message\[hidden\]/);
     assert.match(cssCode, /\.liveux-captcha__icon\[hidden\]/);
     assert.match(cssCode, /\.liveux-captcha:where\(/);
-    assert.match(cssCode, /\[data-bs-theme="dark"\] \[data-bs-theme="light"\] \[data-liveux-theme="auto"\]/);
+    assert.match(cssCode, /--_liveux-inh-bg:/);
+    assert.match(cssCode, /:where\(\[data-liveux-theme="dark"\]\)/);
+    assert.match(cssCode, /:where\(\[data-liveux-theme="light"\]\)/);
     assert.match(cssCode, /--_liveux-fb-bg:/);
     assert.match(cssCode, /font-family:\s*inherit;/);
     assert.match(cssCode, /text-align:\s*start;/);
@@ -1618,6 +1620,252 @@ test('Stimulus controller executes solveAltcha, #setToken, reset, and disconnect
         assert.equal(boundEvents.every((e) => e.bubbles === true), true, 'Bound LiveComponent token input must bubble input/change to LiveController');
     } finally {
         boundCtrl.disconnect();
+    }
+
+    // 12. HTMLFormElement & Document [LegacyOverrideBuiltIns] DOM clobbering + nested data-liveux-theme / multi-attribute theme resolution
+    const clobberedFormListeners = new Map();
+    let clobberedFormSubmits = 0;
+    const siblingInForm = createElementMock();
+    const formProto = {
+        hasAttribute(name) {
+            return name === 'data-model';
+        },
+        contains(node) {
+            return node === siblingInForm;
+        },
+        addEventListener(type, fn) {
+            clobberedFormListeners.set(type, fn);
+        },
+        removeEventListener(type) {
+            clobberedFormListeners.delete(type);
+        },
+        requestSubmit() {
+            clobberedFormSubmits += 1;
+        },
+        submit() {
+            clobberedFormSubmits += 1;
+        },
+    };
+    const clobberedForm = Object.create(formProto);
+    clobberedForm.contains = { nodeType: 1, tagName: 'INPUT', name: 'contains' };
+    clobberedForm.dataset = { nodeType: 1, tagName: 'INPUT', name: 'dataset' };
+    clobberedForm.hasAttribute = { nodeType: 1, tagName: 'INPUT', name: 'hasAttribute' };
+    clobberedForm.addEventListener = { nodeType: 1, tagName: 'INPUT', name: 'addEventListener' };
+    clobberedForm.removeEventListener = { nodeType: 1, tagName: 'INPUT', name: 'removeEventListener' };
+    clobberedForm.requestSubmit = { nodeType: 1, tagName: 'INPUT', name: 'requestSubmit' };
+    clobberedForm.submit = { nodeType: 1, tagName: 'BUTTON', name: 'submit' };
+
+    const prevActiveEl = sandbox.document.activeElement;
+    sandbox.document.activeElement = createElementMock();
+    const cfRoot = createElementMock();
+    cfRoot.closest = (sel) => (sel.includes('live') ? liveContainerEl : null);
+    const cfEvents = [];
+    const cfToken = createElementMock();
+    cfToken.name = '_captcha_token';
+    cfToken.dataset = {};
+    cfToken.form = clobberedForm;
+    cfToken.dispatchEvent = (ev) => cfEvents.push({ type: ev.type, bubbles: ev.bubbles });
+    const cfCtrl = new sandbox.CaptchaController(cfRoot);
+    cfCtrl.providerValue = 'altcha';
+    cfCtrl.modeValue = 'auto';
+    cfCtrl.hasChallengeUrlValue = false;
+    cfCtrl.hasChallengeValue = true;
+    cfCtrl.challengeValue = unboundCtrl.challengeValue;
+    cfCtrl.hasTokenInputTarget = true;
+    cfCtrl.tokenInputTarget = cfToken;
+    cfCtrl.hasServerErrorValue = true;
+    cfCtrl.serverErrorValue = 'Initial error';
+    cfCtrl.connect();
+    try {
+        assert.equal(clobberedFormListeners.has('focusin'), true, 'connect() must not throw when form.contains / form.addEventListener are shadowed by named inputs');
+        assert.equal(cfRoot.classList.contains('liveux-captcha--error'), true, 'connect() must complete and render serverErrorValue despite shadowed form methods');
+        assert.equal(await cfCtrl.solveAltcha(), true);
+        assert.equal(cfEvents.every((e) => e.bubbles === false), true, 'formHasDataModel must detect data-model even when form.dataset is shadowed by <input name="dataset">');
+        windowListeners.get('liveux:captcha:reset')({ target: siblingInForm });
+        assert.equal(cfToken.value, '', 'Scoped reset from sibling inside form must work even when form.contains is shadowed');
+        clobberedFormListeners.get('submit')({
+            defaultPrevented: false,
+            preventDefault() {
+                this.defaultPrevented = true;
+            },
+            stopImmediatePropagation() {},
+            submitter: null,
+        });
+        await cfCtrl._solvePromise;
+        await new Promise((r) => setTimeout(r, 0));
+        assert.equal(clobberedFormSubmits, 1, 'Auto-submit must invoke prototype requestSubmit/submit even when form.requestSubmit and form.submit are shadowed');
+    } finally {
+        cfCtrl.disconnect();
+        sandbox.document.activeElement = prevActiveEl;
+    }
+
+    // Document DOM clobbering (<img name="scripts">, <form name="scripts"><input name="nonce">, <form name="head"><input name="appendChild">) + nested theme checks
+    let docFallbackScript = null;
+    let renderedThemeOpts = null;
+    const prevHead = sandbox.document.head;
+    const prevDocEl = sandbox.document.documentElement;
+    const prevQuerySelector = sandbox.document.querySelector;
+    sandbox.window.turnstile = undefined;
+    sandbox.window.__liveuxCaptchaTurnstilePromise = null;
+    sandbox.document.scripts = [{ tagName: 'FORM', nonce: { nodeType: 1, tagName: 'INPUT' } }];
+    sandbox.document.head = { nodeType: 1, tagName: 'FORM', appendChild: { nodeType: 1, tagName: 'INPUT' } };
+    sandbox.document.querySelector = (sel) => {
+        if (sel.includes('meta[name="csp-nonce"]')) {
+            return { getAttribute: (k) => (k === 'content' ? 'safe-meta-nonce' : null) };
+        }
+        return null;
+    };
+    sandbox.document.documentElement = {
+        tagName: 'HTML',
+        classList: createClassList(),
+        dataset: {},
+        appendChild: (script) => {
+            docFallbackScript = script;
+            sandbox.window.turnstile = {
+                render: (_el, opts) => {
+                    renderedThemeOpts = opts;
+                    return 'doc-clobber-id';
+                },
+                remove: () => {},
+            };
+            if (typeof script.onload === 'function') {
+                script.onload();
+            }
+        },
+    };
+    const outerDark = createElementMock();
+    outerDark.classList.add('dark');
+    const midLight = createElementMock();
+    midLight.classList.add('light');
+    midLight.parentElement = outerDark;
+    const innerLiveuxDark = createElementMock();
+    innerLiveuxDark.setAttribute('data-bs-theme', 'auto');
+    innerLiveuxDark.setAttribute('data-liveux-theme', 'dark');
+    innerLiveuxDark.parentElement = midLight;
+    const docClobberRoot = createElementMock();
+    docClobberRoot.setAttribute('data-liveux-theme', 'auto');
+    docClobberRoot.parentElement = innerLiveuxDark;
+    const docClobberBox = createElementMock();
+    docClobberBox.replaceChildren = () => {};
+    const docClobberToken = createElementMock();
+    docClobberToken.dataset = {};
+    docClobberToken.form = clobberedForm;
+    const docClobberCtrl = new sandbox.CaptchaController(docClobberRoot);
+    docClobberCtrl.providerValue = 'turnstile';
+    docClobberCtrl.themeValue = 'auto';
+    docClobberCtrl.hasSiteKeyValue = true;
+    docClobberCtrl.siteKeyValue = '1x00000000000000000000AA';
+    docClobberCtrl.hasTurnstileBoxTarget = true;
+    docClobberCtrl.turnstileBoxTarget = docClobberBox;
+    docClobberCtrl.hasTokenInputTarget = true;
+    docClobberCtrl.tokenInputTarget = docClobberToken;
+    docClobberCtrl.connect();
+    try {
+        await new Promise((r) => setTimeout(r, 0));
+        assert.ok(docFallbackScript !== null, 'Turnstile loader must bypass clobbered document.head / document.scripts');
+        assert.equal(docFallbackScript.nonce, 'safe-meta-nonce', 'Clobbered form.nonce must not poison CSP script.nonce');
+        assert.equal(renderedThemeOpts?.theme, 'dark', 'Nested data-liveux-theme="dark" (with data-bs-theme="auto" on same element) inside .dark > .light must resolve to dark');
+        assert.equal(renderedThemeOpts?.['response-field'], false, 'Turnstile must omit response-field inside LiveComponent form even when form.dataset is clobbered');
+    } finally {
+        docClobberCtrl.disconnect();
+        delete sandbox.document.scripts;
+        sandbox.document.head = prevHead;
+        sandbox.document.documentElement = prevDocEl;
+        sandbox.document.querySelector = prevQuerySelector;
+        sandbox.window.turnstile = undefined;
+        sandbox.window.__liveuxCaptchaTurnstilePromise = null;
+    }
+
+    // Ancestor <form> DOM clobbering: <input name="parentElement"> (infinite loop), <input name="classList"> (Node.prototype.contains TypeError / RadioNodeList), and <form data-controller="live"><input name="getAttribute">
+    const ancOuterDark = createElementMock();
+    ancOuterDark.classList.add('dark');
+    const ancFormClassList = createClassList();
+    const ancFormProto = {
+        get parentElement() {
+            return ancOuterDark;
+        },
+        get classList() {
+            return ancFormClassList;
+        },
+        get dataset() {
+            return { livePropsValue: JSON.stringify({ contact: { captcha: '' } }) };
+        },
+        getAttribute(name) {
+            return name === 'data-live-props-value' ? JSON.stringify({ contact: { captcha: '' } }) : null;
+        },
+        hasAttribute(name) {
+            return name === 'data-model';
+        },
+        addEventListener() {},
+        removeEventListener() {},
+        contains() {
+            return false;
+        },
+    };
+    const ancClobberedForm = Object.create(ancFormProto);
+    let parentHopCount = 0;
+    const parentElemInput = {
+        nodeType: 1,
+        tagName: 'INPUT',
+        get parentElement() {
+            parentHopCount += 1;
+            if (parentHopCount > 16) {
+                throw new RangeError('Infinite parentElement oscillation on <form><input name="parentElement">');
+            }
+            return ancClobberedForm;
+        },
+    };
+    Object.defineProperties(ancClobberedForm, {
+        parentElement: { value: parentElemInput, configurable: true },
+        classList: {
+            value: {
+                nodeType: 1,
+                tagName: 'INPUT',
+                contains() {
+                    throw new TypeError("Failed to execute 'contains' on 'Node': parameter 1 is not of type 'Node'.");
+                },
+            },
+            configurable: true,
+        },
+        dataset: { value: { item: () => null, length: 2 }, configurable: true },
+        getAttribute: { value: { nodeType: 1, tagName: 'INPUT', name: 'getAttribute' }, configurable: true },
+    });
+
+    let ancTurnstileOpts = null;
+    sandbox.window.turnstile = {
+        render: (_el, opts) => {
+            ancTurnstileOpts = opts;
+            return 'anc-form-clobber-id';
+        },
+        remove: () => {},
+    };
+    const ancWidgetRoot = createElementMock();
+    ancWidgetRoot.parentElement = ancClobberedForm;
+    ancWidgetRoot.closest = (sel) => (sel.includes('live') || sel === 'form' ? ancClobberedForm : null);
+    const ancBox = createElementMock();
+    ancBox.replaceChildren = () => {};
+    const ancToken = createElementMock();
+    ancToken.name = 'contact[captcha]';
+    ancToken.dataset = {};
+    ancToken.form = ancClobberedForm;
+    const ancCtrl = new sandbox.CaptchaController(ancWidgetRoot);
+    ancCtrl.providerValue = 'turnstile';
+    ancCtrl.themeValue = 'auto';
+    ancCtrl.hasSiteKeyValue = true;
+    ancCtrl.siteKeyValue = '1x00000000000000000000AA';
+    ancCtrl.hasTurnstileBoxTarget = true;
+    ancCtrl.turnstileBoxTarget = ancBox;
+    ancCtrl.hasTokenInputTarget = true;
+    ancCtrl.tokenInputTarget = ancToken;
+    ancCtrl.connect();
+    try {
+        await new Promise((r) => setTimeout(r, 0));
+        assert.equal(ancToken.dataset.model, 'norender|contact[captcha]', 'Root <form data-controller="live"> with <input name="getAttribute"> must not crash connect() and must read data-live-props-value');
+        assert.equal(ancTurnstileOpts?.theme, 'dark', '<form><input name="parentElement"><input name="classList"> must not hang or throw and must resolve outer .dark theme');
+        assert.equal(parentHopCount, 0, 'parentElement traversal must bypass shadowed own property on <form>');
+    } finally {
+        ancCtrl.disconnect();
+        sandbox.window.turnstile = undefined;
     }
 });
 

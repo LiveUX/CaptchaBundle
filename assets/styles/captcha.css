@@ -8,15 +8,15 @@
 }
 
 .liveux-captcha {
-    --_liveux-fb-bg: #f8fafc;
-    --_liveux-fb-bg-hover: #f1f5f9;
-    --_liveux-fb-surface: #ffffff;
-    --_liveux-fb-border: #cbd5e1;
-    --_liveux-fb-checkbox-border: #94a3b8;
-    --_liveux-fb-text: #0f172a;
-    --_liveux-fb-muted: #64748b;
-    --_liveux-fb-accent: #2563eb;
-    --_liveux-fb-error: #dc2626;
+    --_liveux-fb-bg: var(--_liveux-inh-bg, #f8fafc);
+    --_liveux-fb-bg-hover: var(--_liveux-inh-bg-hover, #f1f5f9);
+    --_liveux-fb-surface: var(--_liveux-inh-surface, #ffffff);
+    --_liveux-fb-border: var(--_liveux-inh-border, #cbd5e1);
+    --_liveux-fb-checkbox-border: var(--_liveux-inh-checkbox-border, #94a3b8);
+    --_liveux-fb-text: var(--_liveux-inh-text, #0f172a);
+    --_liveux-fb-muted: var(--_liveux-inh-muted, #64748b);
+    --_liveux-fb-accent: var(--_liveux-inh-accent, #2563eb);
+    --_liveux-fb-error: var(--_liveux-inh-error, #dc2626);
 
     --liveux-captcha-bg: var(--_liveux-fb-bg);
     --liveux-captcha-bg-hover: var(--_liveux-fb-bg-hover);
@@ -47,32 +47,118 @@
     box-sizing: border-box;
 }
 
-/* Automatic dark mode (:where keeps specificity at 0,1,0 so skin overrides below continue to win while inheriting dark fallbacks) */
+/* Automatic & arbitrarily nested theme inheritance (:where keeps specificity at 0,0,0 / 0,1,0 so nearest themed ancestor always wins via CSS variable inheritance) */
 @media (prefers-color-scheme: dark) {
-    .liveux-captcha:where([data-liveux-theme="auto"]):not(
-        :where([data-bs-theme="light"] *, [data-theme="light"] *, .light *, [data-bs-theme="light"], [data-theme="light"], .light)
-    ) {
-        --_liveux-fb-bg: #1e293b;
-        --_liveux-fb-bg-hover: #273449;
-        --_liveux-fb-surface: #0f172a;
-        --_liveux-fb-border: #334155;
-        --_liveux-fb-checkbox-border: #64748b;
-        --_liveux-fb-text: #f8fafc;
-        --_liveux-fb-muted: #94a3b8;
-        --_liveux-fb-accent: #60a5fa;
-        --_liveux-fb-error: #f87171;
+    :where(:root) {
+        --_liveux-inh-bg: #1e293b;
+        --_liveux-inh-bg-hover: #273449;
+        --_liveux-inh-surface: #0f172a;
+        --_liveux-inh-border: #334155;
+        --_liveux-inh-checkbox-border: #64748b;
+        --_liveux-inh-text: #f8fafc;
+        --_liveux-inh-muted: #94a3b8;
+        --_liveux-inh-accent: #60a5fa;
+        --_liveux-inh-error: #f87171;
     }
 }
 
-.liveux-captcha:where(
-    .dark [data-liveux-theme="auto"],
-    .dark[data-liveux-theme="auto"],
-    [data-bs-theme="dark"] [data-liveux-theme="auto"],
-    [data-bs-theme="dark"][data-liveux-theme="auto"],
-    [data-theme="dark"] [data-liveux-theme="auto"],
-    [data-theme="dark"][data-liveux-theme="auto"],
-    [data-liveux-theme="dark"]
-) {
+:where(.light) {
+    --_liveux-inh-bg: #f8fafc;
+    --_liveux-inh-bg-hover: #f1f5f9;
+    --_liveux-inh-surface: #ffffff;
+    --_liveux-inh-border: #cbd5e1;
+    --_liveux-inh-checkbox-border: #94a3b8;
+    --_liveux-inh-text: #0f172a;
+    --_liveux-inh-muted: #64748b;
+    --_liveux-inh-accent: #2563eb;
+    --_liveux-inh-error: #dc2626;
+}
+
+:where(.dark) {
+    --_liveux-inh-bg: #1e293b;
+    --_liveux-inh-bg-hover: #273449;
+    --_liveux-inh-surface: #0f172a;
+    --_liveux-inh-border: #334155;
+    --_liveux-inh-checkbox-border: #64748b;
+    --_liveux-inh-text: #f8fafc;
+    --_liveux-inh-muted: #94a3b8;
+    --_liveux-inh-accent: #60a5fa;
+    --_liveux-inh-error: #f87171;
+}
+
+:where([data-theme="light"]) {
+    --_liveux-inh-bg: #f8fafc;
+    --_liveux-inh-bg-hover: #f1f5f9;
+    --_liveux-inh-surface: #ffffff;
+    --_liveux-inh-border: #cbd5e1;
+    --_liveux-inh-checkbox-border: #94a3b8;
+    --_liveux-inh-text: #0f172a;
+    --_liveux-inh-muted: #64748b;
+    --_liveux-inh-accent: #2563eb;
+    --_liveux-inh-error: #dc2626;
+}
+
+:where([data-theme="dark"]) {
+    --_liveux-inh-bg: #1e293b;
+    --_liveux-inh-bg-hover: #273449;
+    --_liveux-inh-surface: #0f172a;
+    --_liveux-inh-border: #334155;
+    --_liveux-inh-checkbox-border: #64748b;
+    --_liveux-inh-text: #f8fafc;
+    --_liveux-inh-muted: #94a3b8;
+    --_liveux-inh-accent: #60a5fa;
+    --_liveux-inh-error: #f87171;
+}
+
+:where([data-bs-theme="light"]) {
+    --_liveux-inh-bg: #f8fafc;
+    --_liveux-inh-bg-hover: #f1f5f9;
+    --_liveux-inh-surface: #ffffff;
+    --_liveux-inh-border: #cbd5e1;
+    --_liveux-inh-checkbox-border: #94a3b8;
+    --_liveux-inh-text: #0f172a;
+    --_liveux-inh-muted: #64748b;
+    --_liveux-inh-accent: #2563eb;
+    --_liveux-inh-error: #dc2626;
+}
+
+:where([data-bs-theme="dark"]) {
+    --_liveux-inh-bg: #1e293b;
+    --_liveux-inh-bg-hover: #273449;
+    --_liveux-inh-surface: #0f172a;
+    --_liveux-inh-border: #334155;
+    --_liveux-inh-checkbox-border: #64748b;
+    --_liveux-inh-text: #f8fafc;
+    --_liveux-inh-muted: #94a3b8;
+    --_liveux-inh-accent: #60a5fa;
+    --_liveux-inh-error: #f87171;
+}
+
+:where([data-liveux-theme="light"]) {
+    --_liveux-inh-bg: #f8fafc;
+    --_liveux-inh-bg-hover: #f1f5f9;
+    --_liveux-inh-surface: #ffffff;
+    --_liveux-inh-border: #cbd5e1;
+    --_liveux-inh-checkbox-border: #94a3b8;
+    --_liveux-inh-text: #0f172a;
+    --_liveux-inh-muted: #64748b;
+    --_liveux-inh-accent: #2563eb;
+    --_liveux-inh-error: #dc2626;
+}
+
+:where([data-liveux-theme="dark"]) {
+    --_liveux-inh-bg: #1e293b;
+    --_liveux-inh-bg-hover: #273449;
+    --_liveux-inh-surface: #0f172a;
+    --_liveux-inh-border: #334155;
+    --_liveux-inh-checkbox-border: #64748b;
+    --_liveux-inh-text: #f8fafc;
+    --_liveux-inh-muted: #94a3b8;
+    --_liveux-inh-accent: #60a5fa;
+    --_liveux-inh-error: #f87171;
+}
+
+.liveux-captcha:where([data-liveux-theme="dark"]) {
     --_liveux-fb-bg: #1e293b;
     --_liveux-fb-bg-hover: #273449;
     --_liveux-fb-surface: #0f172a;
@@ -84,13 +170,7 @@
     --_liveux-fb-error: #f87171;
 }
 
-.liveux-captcha:where(
-    .dark .light [data-liveux-theme="auto"],
-    [data-bs-theme="dark"] [data-bs-theme="light"] [data-liveux-theme="auto"],
-    [data-theme="dark"] [data-theme="light"] [data-liveux-theme="auto"],
-    :is(.dark, [data-bs-theme="dark"], [data-theme="dark"]) :is(.light, [data-bs-theme="light"], [data-theme="light"]) [data-liveux-theme="auto"],
-    [data-liveux-theme="light"]
-) {
+.liveux-captcha:where([data-liveux-theme="light"]) {
     --_liveux-fb-bg: #f8fafc;
     --_liveux-fb-bg-hover: #f1f5f9;
     --_liveux-fb-surface: #ffffff;
