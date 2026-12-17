@@ -104,6 +104,8 @@ test('CSS exposes compact error message, Turnstile state borders, and reduced-mo
     assert.match(cssCode, /@supports \(background: color-mix\(/);
     assert.match(cssCode, /@media \(prefers-reduced-motion: reduce\)/);
     assert.match(cssCode, /@media \(forced-colors: active\)/);
+    // skin="unstyled" omits .liveux-captcha on root: visual .liveux-captcha__* rules must be scoped under :where(.liveux-captcha) so unstyled buttons/icons are never stripped or rendered white-on-white
+    assert.equal(/(?:^|\n)\s*\.liveux-captcha__(?!honeypot\[hidden\]|message\[hidden\]|icon\[hidden\]|hidden\b)/.test(cssCode), false, 'Visual .liveux-captcha__* rules must be scoped under .liveux-captcha / :where(.liveux-captcha) so skin="unstyled" is genuinely unstyled');
 });
 
 test('assets/package.json satisfies both Symfony AssetMapper and Webpack Encore stimulus-bridge contracts', () => {
@@ -2239,14 +2241,17 @@ test('Stimulus controller executes solveAltcha, #setToken, reset, and disconnect
         assert.ok(preSolvedToken !== '');
         assert.equal(lazyValueMap.get('contact.captcha'), '', 'Before live:connect, LiveController has not attached input listeners yet');
 
-        // Now lazy LiveController connects: _onLiveConnect must forward pre-solved token to LiveController
+        // Now lazy LiveController initializes: SetValueOntoModelFieldsPlugin overwrites lazyToken.value = "" BEFORE live:connect dispatches
+        lazyToken.value = '';
         lazyLiveHostEl.__component = lazyLiveComp;
         lazyLiveElListeners.get('live:connect')({ target: lazyLiveHostEl, detail: { component: lazyLiveComp } });
-        assert.ok(lazyInputDispatches >= 1, 'live:connect must re-notify #setToken so lazy LiveController receives pre-solved token');
+        assert.ok(lazyInputDispatches >= 1, 'live:connect must recover pre-solved token after SetValueOntoModelFieldsPlugin clears tokenInput.value');
+        assert.equal(lazyToken.value, preSolvedToken);
         assert.equal(lazyValueMap.get('contact.captcha'), preSolvedToken);
 
-        // Simulate Idiomorph re-render stripping JS-added dataset.model (because dataset.model was added before ExternalMutationTracker started) and resetting value="", while valueStore still holds preSolvedToken
+        // Simulate Idiomorph re-render stripping JS-added dataset.model AND liveux-captcha--verified (both added before ExternalMutationTracker started) and resetting value="", while valueStore still holds preSolvedToken
         delete lazyToken.dataset.model;
+        lazyCaptchaRoot.classList.remove('liveux-captcha--verified');
         lazyToken.value = '';
         for (const fn of lazyLiveHooks.get('render:finished') || []) {
             fn(lazyLiveComp);
@@ -2254,9 +2259,192 @@ test('Stimulus controller executes solveAltcha, #setToken, reset, and disconnect
         await new Promise((r) => setTimeout(r, 0));
         assert.equal(lazyToken.dataset.model, 'norender|contact[captcha]', 'render:finished must restore stripped dataset.model while ExternalMutationTracker is active');
         assert.equal(lazyToken.value, preSolvedToken, 'render:finished must restore solved token from valueStore instead of resetting verified widget');
-        assert.equal(lazyCaptchaRoot.classList.contains('liveux-captcha--verified'), true, 'Verified widget must remain verified when valueStore still holds the token');
+        assert.equal(lazyCaptchaRoot.classList.contains('liveux-captcha--verified'), true, 'Verified widget must restore liveux-captcha--verified when valueStore still holds the token');
     } finally {
         lazyCtrl.disconnect();
+    }
+
+    // Unbound <twig:LiveUX:CaptchaWidget /> inside <form data-model="on(change)|*"> solved before LiveController connects must preserve its pre-solved token across sibling re-renders
+    const unboundDataModelForm = {
+        getAttribute: (k) => (k === 'data-model' ? 'on(change)|*' : null),
+        hasAttribute: (k) => k === 'data-model',
+        dataset: { model: 'on(change)|*' },
+        addEventListener: () => {},
+        removeEventListener: () => {},
+        contains: () => true,
+    };
+    const unboundPreRoot = createElementMock();
+    unboundPreRoot.closest = (sel) => (sel.includes('live') ? lazyLiveHostEl : null);
+    const unboundPreToken = createElementMock();
+    unboundPreToken.name = '_captcha_token';
+    unboundPreToken.dataset = {};
+    unboundPreToken.form = unboundDataModelForm;
+    const unboundPreCtrl = new sandbox.CaptchaController(unboundPreRoot);
+    unboundPreCtrl.providerValue = 'altcha';
+    unboundPreCtrl.modeValue = 'checkbox';
+    unboundPreCtrl.hasChallengeUrlValue = false;
+    unboundPreCtrl.hasChallengeValue = true;
+    unboundPreCtrl.challengeValue = unboundCtrl.challengeValue;
+    unboundPreCtrl.hasTokenInputTarget = true;
+    unboundPreCtrl.tokenInputTarget = unboundPreToken;
+    lazyLiveHostEl.__component = undefined;
+    unboundPreCtrl.connect();
+    try {
+        assert.equal(unboundPreCtrl._syncValueAttr, true);
+        assert.equal(unboundPreCtrl._unboundInLiveForm, true);
+        assert.equal(await unboundPreCtrl.solveAltcha(), true);
+        const unboundSolved = unboundPreToken.value;
+        assert.ok(unboundSolved !== '');
+
+        lazyLiveHostEl.__component = lazyLiveComp;
+        lazyLiveElListeners.get('live:connect')({ target: lazyLiveHostEl, detail: { component: lazyLiveComp } });
+
+        // Simulate Idiomorph wiping unbound input value & verified class because solve happened before ExternalMutationTracker.start()
+        unboundPreToken.value = '';
+        unboundPreRoot.classList.remove('liveux-captcha--verified');
+        for (const fn of lazyLiveHooks.get('render:finished') || []) {
+            fn(lazyLiveComp);
+        }
+        await new Promise((r) => setTimeout(r, 0));
+        assert.equal(unboundPreToken.value, unboundSolved, 'Unbound widget inside <form data-model="*"> must preserve pre-connect solved token on re-render');
+        assert.equal(unboundPreToken.getAttribute('value'), unboundSolved);
+        assert.equal(unboundPreRoot.classList.contains('liveux-captcha--verified'), true);
+    } finally {
+        unboundPreCtrl.disconnect();
+    }
+
+    // Dynamic switch to provider="disabled" (or unrecognized provider) must NOT block <form> submission in _onFormSubmit
+    const disabledFormListeners = new Map();
+    const disabledFormEl = {
+        addEventListener: (type, fn) => disabledFormListeners.set(type, fn),
+        removeEventListener: (type) => disabledFormListeners.delete(type),
+        contains: () => true,
+    };
+    const disabledProviderRoot = createElementMock();
+    const disabledProviderToken = createElementMock();
+    disabledProviderToken.form = disabledFormEl;
+    const disabledProviderCtrl = new sandbox.CaptchaController(disabledProviderRoot);
+    disabledProviderCtrl.providerValue = 'altcha';
+    disabledProviderCtrl.modeValue = 'checkbox';
+    disabledProviderCtrl.hasChallengeUrlValue = false;
+    disabledProviderCtrl.hasChallengeValue = true;
+    disabledProviderCtrl.challengeValue = unboundCtrl.challengeValue;
+    disabledProviderCtrl.hasTokenInputTarget = true;
+    disabledProviderCtrl.tokenInputTarget = disabledProviderToken;
+    disabledProviderCtrl.connect();
+    try {
+        disabledProviderCtrl.providerValue = 'disabled';
+        disabledProviderCtrl.providerValueChanged();
+        let preventedWhenDisabled = false;
+        disabledFormListeners.get('submit')({
+            defaultPrevented: false,
+            preventDefault: () => {
+                preventedWhenDisabled = true;
+            },
+            stopImmediatePropagation: () => {},
+        });
+        assert.equal(preventedWhenDisabled, false, '_onFormSubmit must allow form submission when providerValue is "disabled"');
+    } finally {
+        disabledProviderCtrl.disconnect();
+    }
+
+    // 16. Idiomorph DOM attribute-order race (resetNonceValueChanged followed by challengeValueChanged in one MutationObserver batch), cancelled _pendingAutoSubmit focus/submit guard, and reset()/modeValueChanged() under <fieldset disabled>
+    const raceSalt2 = `fedcba9876543210fedcba98?expires=${Math.floor(Date.now() / 1000) + 600}&s=1&`;
+    const raceNumber2 = 7;
+    const raceChallenge2 = crypto.createHash('sha256').update(raceSalt2 + raceNumber2, 'utf8').digest('hex');
+    const inlineChallenge2 = JSON.stringify({
+        algorithm: 'SHA-256',
+        challenge: raceChallenge2,
+        maxnumber: 50,
+        salt: raceSalt2,
+        signature: 'b'.repeat(64),
+    });
+    let raceBtnFocused = 0;
+    let raceReqSubmits = 0;
+    let raceFieldsetDisabled = false;
+    const raceFormListeners = new Map();
+    const raceFormEl = {
+        addEventListener: (type, fn) => raceFormListeners.set(type, fn),
+        removeEventListener: (type) => raceFormListeners.delete(type),
+        contains: () => false,
+        requestSubmit: () => {
+            raceReqSubmits += 1;
+        },
+    };
+    const raceRootEl = createElementMock();
+    let raceAttrRemoved = false;
+    raceRootEl.removeAttribute = (attr) => {
+        if (attr === 'data-liveux--captcha-challenge-value') {
+            raceAttrRemoved = true;
+        }
+    };
+    const raceBtnEl = createElementMock();
+    raceBtnEl.focus = () => {
+        raceBtnFocused += 1;
+    };
+    raceBtnEl.matches = (sel) => sel === ':disabled' && raceFieldsetDisabled;
+    const raceTokenEl = createElementMock();
+    raceTokenEl.form = raceFormEl;
+    raceTokenEl.matches = (sel) => sel === ':disabled' && raceFieldsetDisabled;
+    const morphOrderCtrl = new sandbox.CaptchaController(raceRootEl);
+    morphOrderCtrl.providerValue = 'altcha';
+    morphOrderCtrl.modeValue = 'auto';
+    morphOrderCtrl.hasChallengeUrlValue = false;
+    morphOrderCtrl.hasChallengeValue = true;
+    morphOrderCtrl.challengeValue = unboundCtrl.challengeValue;
+    morphOrderCtrl.hasAltchaButtonTarget = true;
+    morphOrderCtrl.altchaButtonTarget = raceBtnEl;
+    morphOrderCtrl.hasTokenInputTarget = true;
+    morphOrderCtrl.tokenInputTarget = raceTokenEl;
+    morphOrderCtrl.connect();
+    try {
+        // Simulate Idiomorph morphing DOM attributes in template order: challengeValue is already inlineChallenge2 in DOM when resetNonceValueChanged fires, followed immediately by challengeValueChanged()
+        morphOrderCtrl.challengeValue = inlineChallenge2;
+        morphOrderCtrl.resetNonceValueChanged('nonce-order-2');
+        morphOrderCtrl.challengeValueChanged();
+        assert.equal(morphOrderCtrl._inlineChallengeUsed, true, 'challengeValueChanged() must not reset _inlineChallengeUsed=false after resetNonceValueChanged() already started solving that exact inline challenge');
+        await morphOrderCtrl._solvePromise;
+        assert.ok(raceTokenEl.value !== '');
+
+        // Submitting that solved challenge2 and firing turbo:before-cache must strip data-liveux--captcha-challenge-value because _inlineChallengeUsed stayed true
+        raceFormListeners.get('submit')({
+            defaultPrevented: false,
+            preventDefault: () => {},
+            stopImmediatePropagation: () => {},
+        });
+        await Promise.resolve();
+        documentListeners.get('turbo:before-cache')();
+        assert.equal(raceAttrRemoved, true, 'Spent inline challenge2 must be stripped on turbo:before-cache even when challengeValueChanged ran after resetNonceValueChanged');
+
+        // Restore fresh challenge and test reset() cancelling an in-flight _onFormSubmit auto-submit: must NOT focus altchaButtonTarget or call requestSubmit()
+        morphOrderCtrl.challengeValue = inlineChallenge2;
+        morphOrderCtrl.challengeValueChanged();
+        raceTokenEl.value = '';
+        raceBtnFocused = 0;
+        raceReqSubmits = 0;
+        raceFormListeners.get('submit')({
+            defaultPrevented: false,
+            preventDefault: () => {},
+            stopImmediatePropagation: () => {},
+        });
+        assert.equal(morphOrderCtrl._pendingAutoSubmit, true);
+        morphOrderCtrl.reset(); // Aborts in-flight solve while _pendingAutoSubmit was true
+        await new Promise((r) => setTimeout(r, 20));
+        assert.equal(raceBtnFocused, 0, 'Cancelling in-flight auto-submit via reset() must not steal focus onto altchaButtonTarget');
+        assert.equal(raceReqSubmits, 0, 'Cancelling in-flight auto-submit via reset() must not call form.requestSubmit()');
+
+        // Calling reset() while <fieldset disabled> is active must re-arm focusin so re-enabling fieldset and focusing auto-solves
+        await morphOrderCtrl._solvePromise;
+        raceFieldsetDisabled = true;
+        raceFormListeners.delete('focusin');
+        morphOrderCtrl.reset();
+        assert.equal(raceFormListeners.has('focusin'), true, 'reset() while <fieldset disabled> is active must re-arm focusin listener');
+        raceFieldsetDisabled = false;
+        raceFormListeners.get('focusin')();
+        await morphOrderCtrl._solvePromise;
+        assert.ok(raceTokenEl.value !== '', 'Re-enabling <fieldset> and focusing after disabled reset() must auto-solve ALTCHA');
+    } finally {
+        morphOrderCtrl.disconnect();
     }
 
     // 15. External HTML5 form="..." (Symfony Form form_attr) widget rendered outside <form id="form_checkout"> resolves _form via getElementById fallback and auto-solves on external sibling <input form="form_checkout"> focusin
@@ -2361,6 +2549,161 @@ test('Stimulus controller executes solveAltcha, #setToken, reset, and disconnect
         assert.equal(outerFormListeners.has('submit'), false, 'Unrelated ancestor outer <form> must not have its submit blocked');
     } finally {
         disassocCtrl.disconnect();
+    }
+
+    // LiveComponent root <div data-controller="live" data-model="on(change)|*"> (without data-model on <form>):
+    // (a) Unbound ALTCHA widget must set _unboundInLiveForm=true, dispatch non-bubbling events, and restore silently on render:finished.
+    // (b) Unbound Turnstile widget must pass response-field=false to turnstile.render().
+    // (c) Expired storedLiveToken on render:finished must reset instead of resurrecting an expired token.
+    const rootModelHooks = new Map();
+    const rootModelComp = {
+        on: (hook, cb) => {
+            if (!rootModelHooks.has(hook)) rootModelHooks.set(hook, new Set());
+            rootModelHooks.get(hook).add(cb);
+        },
+        off: (hook, cb) => rootModelHooks.get(hook)?.delete(cb),
+    };
+    const rootModelLiveEl = createElementMock();
+    rootModelLiveEl.setAttribute('data-controller', 'live');
+    rootModelLiveEl.setAttribute('data-model', 'on(change)|*');
+    rootModelLiveEl.setAttribute('data-live-props-value', JSON.stringify({ email: '' }));
+    rootModelLiveEl.__component = rootModelComp;
+    const plainInnerForm = {
+        tagName: 'FORM',
+        parentElement: rootModelLiveEl,
+        hasAttribute: () => false,
+        getAttribute: () => null,
+        dataset: {},
+        addEventListener: () => {},
+        removeEventListener: () => {},
+        contains: () => true,
+    };
+    const rootModelWidget = createElementMock();
+    rootModelWidget.parentElement = plainInnerForm;
+    rootModelWidget.closest = (sel) => {
+        if (sel === 'form') return plainInnerForm;
+        if (String(sel).includes('live')) return rootModelLiveEl;
+        return null;
+    };
+    const rootModelToken = createElementMock();
+    rootModelToken.name = '_captcha_token';
+    rootModelToken.dataset = {};
+    rootModelToken.parentElement = rootModelWidget;
+    rootModelToken.form = plainInnerForm;
+    const dispatchedBubbles = [];
+    rootModelToken.dispatchEvent = (ev) => {
+        dispatchedBubbles.push(Boolean(ev.bubbles));
+        return true;
+    };
+    const rootModelCtrl = new sandbox.CaptchaController(rootModelWidget);
+    rootModelCtrl.providerValue = 'altcha';
+    rootModelCtrl.modeValue = 'checkbox';
+    rootModelCtrl.hasChallengeUrlValue = false;
+    rootModelCtrl.hasChallengeValue = true;
+    rootModelCtrl.challengeValue = unboundCtrl.challengeValue;
+    rootModelCtrl.hasTokenInputTarget = true;
+    rootModelCtrl.tokenInputTarget = rootModelToken;
+    rootModelCtrl.connect();
+    try {
+        assert.equal(rootModelCtrl._unboundInLiveForm, true, 'Ancestor <div data-controller="live" data-model="*"> must mark unbound widget as _unboundInLiveForm');
+        assert.equal(await rootModelCtrl.solveAltcha(), true);
+        assert.ok(dispatchedBubbles.length >= 2 && dispatchedBubbles.every((b) => b === false), 'Unbound widget inside ancestor [data-model="*"] must dispatch non-bubbling events');
+        const solvedVal = rootModelToken.value;
+        dispatchedBubbles.length = 0;
+        rootModelToken.value = '';
+        for (const cb of rootModelHooks.get('render:finished') || []) cb();
+        await new Promise((r) => setTimeout(r, 0));
+        assert.equal(rootModelToken.value, solvedVal, 'Unbound widget inside ancestor [data-model="*"] must restore token on render:finished');
+        assert.equal(dispatchedBubbles.length, 0, 'render:finished token restoration must not re-dispatch input/change events');
+    } finally {
+        rootModelCtrl.disconnect();
+    }
+
+    let rootModelTurnstileOpts = null;
+    const prevTurnstileObj = sandbox.window.turnstile;
+    sandbox.window.turnstile = {
+        render: (_el, opts) => {
+            rootModelTurnstileOpts = opts;
+            return 'wid-root-model';
+        },
+        remove: () => {},
+        reset: () => {},
+    };
+    const tsRootModelWidget = createElementMock();
+    tsRootModelWidget.parentElement = plainInnerForm;
+    tsRootModelWidget.closest = rootModelWidget.closest;
+    const tsRootModelToken = createElementMock();
+    tsRootModelToken.name = '_captcha_token';
+    tsRootModelToken.dataset = {};
+    tsRootModelToken.parentElement = tsRootModelWidget;
+    tsRootModelToken.form = plainInnerForm;
+    const tsRootModelBox = createElementMock();
+    tsRootModelBox.replaceChildren = () => {};
+    const tsRootModelCtrl = new sandbox.CaptchaController(tsRootModelWidget);
+    tsRootModelCtrl.providerValue = 'turnstile';
+    tsRootModelCtrl.modeValue = 'checkbox';
+    tsRootModelCtrl.hasSiteKeyValue = true;
+    tsRootModelCtrl.siteKeyValue = '1x00000000000000000000AA';
+    tsRootModelCtrl.hasTokenInputTarget = true;
+    tsRootModelCtrl.tokenInputTarget = tsRootModelToken;
+    tsRootModelCtrl.hasTurnstileBoxTarget = true;
+    tsRootModelCtrl.turnstileBoxTarget = tsRootModelBox;
+    tsRootModelCtrl.connect();
+    try {
+        await new Promise((r) => setTimeout(r, 0));
+        assert.equal(rootModelTurnstileOpts?.['response-field'], false, 'Turnstile inside ancestor <div data-controller="live" data-model="*"> must disable cf-turnstile-response');
+    } finally {
+        tsRootModelCtrl.disconnect();
+        sandbox.window.turnstile = prevTurnstileObj;
+    }
+
+    const expLiveHooks = new Map();
+    const expStore = new Map([['contact.captcha', 'stale-expired-token']]);
+    const expLiveEl = createElementMock();
+    expLiveEl.setAttribute('data-controller', 'live');
+    expLiveEl.setAttribute('data-live-props-value', JSON.stringify({ contact: { captcha: '' } }));
+    expLiveEl.__component = {
+        valueStore: {
+            has: (k) => expStore.has(k),
+            get: (k) => expStore.get(k),
+        },
+        on: (hook, cb) => {
+            if (!expLiveHooks.has(hook)) expLiveHooks.set(hook, new Set());
+            expLiveHooks.get(hook).add(cb);
+        },
+        off: (hook, cb) => expLiveHooks.get(hook)?.delete(cb),
+    };
+    const expWidget = createElementMock();
+    expWidget.parentElement = expLiveEl;
+    expWidget.closest = (sel) => (String(sel).includes('live') ? expLiveEl : null);
+    const expToken = createElementMock();
+    expToken.name = 'contact[captcha]';
+    expToken.dataset = {};
+    expToken.parentElement = expWidget;
+    expToken.dispatchEvent = () => {
+        expStore.set('contact.captcha', expToken.value);
+        return true;
+    };
+    const expCtrl = new sandbox.CaptchaController(expWidget);
+    expCtrl.providerValue = 'altcha';
+    expCtrl.modeValue = 'checkbox';
+    expCtrl.hasChallengeUrlValue = false;
+    expCtrl.hasChallengeValue = true;
+    expCtrl.challengeValue = unboundCtrl.challengeValue;
+    expCtrl.hasTokenInputTarget = true;
+    expCtrl.tokenInputTarget = expToken;
+    expCtrl.connect();
+    try {
+        assert.equal(await expCtrl.solveAltcha(), true);
+        assert.ok(expStore.get('contact.captcha') !== '');
+        expCtrl._tokenExpiresAt = Math.floor(Date.now() / 1000) - 5;
+        expToken.value = '';
+        for (const cb of expLiveHooks.get('render:finished') || []) cb();
+        await new Promise((r) => setTimeout(r, 0));
+        assert.equal(expToken.value, '', 'Expired storedLiveToken must be reset on render:finished rather than restored');
+        assert.equal(expWidget.classList.contains('liveux-captcha--verified'), false);
+    } finally {
+        expCtrl.disconnect();
     }
 });
 
