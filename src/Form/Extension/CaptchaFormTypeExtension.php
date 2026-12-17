@@ -341,12 +341,17 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
             if ($captchaVerifier !== null) {
                 $requestHoneypot = $captchaVerifier->extractHoneypotValue($currentRequest, $honeypotField, $tokenField);
             } else {
-                $bag = in_array($currentRequest->getRealMethod(), ['GET', 'HEAD', 'OPTIONS', 'TRACE'], true)
-                    ? $currentRequest->query->all()
-                    : $currentRequest->request->all();
-                $raw = $bag[$honeypotField] ?? null;
-                if ($raw !== null && $raw !== '') {
-                    $requestHoneypot = is_string($raw) ? $raw : '__non_string_honeypot__';
+                $realIsQuery = in_array($currentRequest->getRealMethod(), ['GET', 'HEAD', 'OPTIONS', 'TRACE'], true);
+                $effectiveIsQuery = in_array($currentRequest->getMethod(), ['GET', 'HEAD', 'OPTIONS', 'TRACE'], true);
+                $bags = $realIsQuery
+                    ? [$currentRequest->query]
+                    : ($effectiveIsQuery ? [$currentRequest->request, $currentRequest->query] : [$currentRequest->request]);
+                foreach ($bags as $bag) {
+                    $raw = $bag->all()[$honeypotField] ?? null;
+                    if ($raw !== null && $raw !== '') {
+                        $requestHoneypot = is_string($raw) ? $raw : '__non_string_honeypot__';
+                        break;
+                    }
                 }
             }
         }

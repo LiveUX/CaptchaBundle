@@ -2780,6 +2780,78 @@ test('Stimulus controller executes solveAltcha, #setToken, reset, and disconnect
         });
         assert.equal(await streamCtrl.solveAltcha(), true, 'Valid multi-chunk JSON stream without Content-Length must solve cleanly');
         assert.ok(streamToken.value !== '');
+
+        // Stalled reader.cancel() (never-resolving promise) on > 16 KB stream must still reject immediately without hanging,
+        // non-digit Content-Length (e.g. "0x10") must be rejected per RFC 9110, and locked response.body (APM wrapper) must fall back to text()/json()
+        streamCtrl.reset();
+        let abortSignalFiredOnOverflow = false;
+        sandbox.fetch = async (_url, init) => {
+            init?.signal?.addEventListener?.('abort', () => {
+                abortSignalFiredOnOverflow = true;
+            });
+            return {
+                ok: true,
+                headers: { get: (h) => (h.toLowerCase() === 'content-type' ? 'application/json' : null) },
+                body: {
+                    locked: false,
+                    getReader() {
+                        return {
+                            async read() {
+                                return { done: false, value: new Uint8Array(20000).fill(0x20) };
+                            },
+                            cancel() {
+                                return new Promise(() => {}); // Never settles
+                            },
+                        };
+                    },
+                },
+            };
+        };
+        const hungCancelOutcome = await Promise.race([
+            streamCtrl.solveAltcha(),
+            new Promise((r) => setTimeout(() => r('hung'), 80)),
+        ]);
+        assert.equal(hungCancelOutcome, false, 'Never-resolving reader.cancel() on oversized stream must not hang solveAltcha()');
+        assert.equal(abortSignalFiredOnOverflow, true, 'Oversized stream must abort fetchController signal immediately');
+
+        // Non-digit Content-Length ("0x10") must reject and abort fetchController
+        let abortedOnBadHeader = false;
+        sandbox.fetch = async (_url, init) => {
+            init?.signal?.addEventListener?.('abort', () => {
+                abortedOnBadHeader = true;
+            });
+            return {
+                ok: true,
+                headers: {
+                    get: (h) => {
+                        if (h.toLowerCase() === 'content-type') return 'application/json';
+                        if (h.toLowerCase() === 'content-length') return '0x10';
+                        return null;
+                    },
+                },
+                async json() {
+                    return JSON.parse(unboundCtrl.challengeValue);
+                },
+            };
+        };
+        assert.equal(await streamCtrl.solveAltcha(), false, 'Hex/non-digit Content-Length must be rejected per RFC 9110');
+        assert.equal(abortedOnBadHeader, true, 'Invalid Content-Length must abort fetchController');
+
+        // Locked response.body (e.g. APM/RUM fetch instrumentation) must fall back cleanly to response.text() instead of throwing TypeError
+        sandbox.fetch = async () => ({
+            ok: true,
+            headers: { get: (h) => (h.toLowerCase() === 'content-type' ? 'application/json' : null) },
+            body: {
+                locked: true,
+                getReader() {
+                    throw new TypeError('ReadableStream is locked');
+                },
+            },
+            async text() {
+                return unboundCtrl.challengeValue;
+            },
+        });
+        assert.equal(await streamCtrl.solveAltcha(), true, 'Locked response.body from APM wrapper must fall back cleanly to response.text()');
     } finally {
         streamCtrl.disconnect();
         sandbox.fetch = prevFetchForStream;
