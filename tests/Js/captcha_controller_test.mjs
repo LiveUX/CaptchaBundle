@@ -2041,6 +2041,327 @@ test('Stimulus controller executes solveAltcha, #setToken, reset, and disconnect
     } finally {
         classicLiveCtrl.disconnect();
     }
+
+    // 14. LiveComponent resetForm() / cleared #[LiveProp] without submitForm() must reset <div data-live-ignore> Turnstile & ALTCHA UI on render:finished
+    let liveTsResets = 0;
+    let liveTsCallback = null;
+    sandbox.window.turnstile = {
+        render: (_box, opts) => {
+            liveTsCallback = opts.callback;
+            return 'live-ts-widget-1';
+        },
+        reset: () => {
+            liveTsResets += 1;
+        },
+        remove: () => {},
+    };
+    const liveHooks = new Map();
+    const liveValueMap = new Map([
+        ['nodeType', 1], // Integer #[LiveProp] $nodeType on proxied LiveComponent must not be mistaken for a DOM Node
+        ['contact.captcha', ''],
+    ]);
+    const rawLiveComponent = {
+        valueStore: {
+            has: (k) => liveValueMap.has(k),
+            get: (k) => liveValueMap.get(k),
+        },
+        on: (hook, fn) => {
+            if (!liveHooks.has(hook)) liveHooks.set(hook, new Set());
+            liveHooks.get(hook).add(fn);
+        },
+        off: (hook, fn) => {
+            liveHooks.get(hook)?.delete(fn);
+        },
+    };
+    // Mirror @symfony/ux-live-component proxifyComponent() Proxy trap
+    const mockLiveComponent = new Proxy(rawLiveComponent, {
+        get(comp, prop) {
+            if (prop in comp || typeof prop !== 'string') {
+                return comp[prop];
+            }
+            if (comp.valueStore.has(prop)) {
+                return comp.valueStore.get(prop);
+            }
+            return () => {};
+        },
+    });
+    const childLiveHooks = new Map();
+    const childLiveComponent = {
+        valueStore: { has: () => false },
+        on: (hook, fn) => {
+            if (!childLiveHooks.has(hook)) childLiveHooks.set(hook, new Set());
+            childLiveHooks.get(hook).add(fn);
+        },
+        off: (hook, fn) => {
+            childLiveHooks.get(hook)?.delete(fn);
+        },
+    };
+    const liveElListeners = new Map();
+    const liveHostEl = createElementMock();
+    liveHostEl.addEventListener = (type, fn) => liveElListeners.set(type, fn);
+    liveHostEl.removeEventListener = (type) => liveElListeners.delete(type);
+    const liveTsRoot = createElementMock();
+    liveTsRoot.closest = (sel) => (sel.includes('live') ? liveHostEl : null);
+    const liveTsBox = createElementMock();
+    liveTsBox.replaceChildren = () => {};
+    const liveTsToken = createElementMock();
+    liveTsToken.name = 'contact[captcha]';
+    liveTsToken.dataset = {};
+    const liveTsCtrl = new sandbox.CaptchaController(liveTsRoot);
+    liveTsCtrl.providerValue = 'turnstile';
+    liveTsCtrl.hasSiteKeyValue = true;
+    liveTsCtrl.siteKeyValue = '1x00000000000000000000AA';
+    liveTsCtrl.hasTurnstileBoxTarget = true;
+    liveTsCtrl.turnstileBoxTarget = liveTsBox;
+    liveTsCtrl.hasTokenInputTarget = true;
+    liveTsCtrl.tokenInputTarget = liveTsToken;
+    liveTsCtrl.connect();
+    try {
+        await new Promise((r) => setTimeout(r, 0));
+        // Simulate LiveController connecting slightly after child CaptchaController via live:connect event
+        assert.equal(liveElListeners.has('live:connect'), true, 'Controller inside [data-controller~="live"] must listen for live:connect');
+        liveHostEl.__component = mockLiveComponent;
+        liveElListeners.get('live:connect')({ target: liveHostEl, detail: { component: mockLiveComponent } });
+        assert.equal(liveHooks.get('render:finished')?.size, 1, 'Controller must subscribe to proxied LiveComponent render:finished even when #[LiveProp] nodeType is an integer');
+        assert.equal(liveTsToken.dataset.model, 'norender|contact[captcha]', 'live:connect must upgrade token dataset.model when valueStore has the field');
+        assert.equal(liveTsCtrl._syncValueAttr, false, 'Upgrading token dataset.model on live:connect must clear _syncValueAttr');
+
+        // Bubbled live:connect from a nested child LiveComponent must NOT hijack _liveComponent away from liveHostEl
+        const nestedChildEl = createElementMock();
+        liveElListeners.get('live:connect')({ target: nestedChildEl, detail: { component: childLiveComponent } });
+        assert.equal(liveHooks.get('render:finished')?.size, 1, 'Bubbled live:connect from nested child LiveComponent must not unsubscribe from parent LiveComponent');
+        assert.equal(childLiveHooks.get('render:finished')?.size ?? 0, 0, 'Bubbled live:connect from nested child LiveComponent must not subscribe to child LiveComponent');
+
+        // User completes Turnstile
+        liveTsCallback('ts-solved-token');
+        assert.equal(liveTsToken.value, 'ts-solved-token');
+        assert.equal(liveTsRoot.classList.contains('liveux-captcha--verified'), true);
+
+        // Simulate LiveComponent resetForm() re-render without submitForm(): value cleared to '', ExternalMutationTracker keeps --verified, render:finished fires
+        liveTsToken.value = '';
+        for (const fn of liveHooks.get('render:finished') || []) {
+            fn(mockLiveComponent);
+        }
+        await new Promise((r) => setTimeout(r, 0));
+        assert.equal(liveTsResets, 1, 'LiveComponent render:finished with cleared token after solved state must call turnstile.reset()');
+        assert.equal(liveTsRoot.classList.contains('liveux-captcha--verified'), false, 'LiveComponent resetForm() must clear liveux-captcha--verified');
+    } finally {
+        liveTsCtrl.disconnect();
+        sandbox.window.turnstile = undefined;
+    }
+    assert.equal(liveHooks.get('render:finished')?.size ?? 0, 0, 'disconnect() must unsubscribe from LiveComponent render:finished');
+    assert.equal(liveElListeners.has('live:connect'), false, 'disconnect() must remove live:connect listener');
+
+    // Same LiveComponent resetForm() scenario for ALTCHA checkbox mode
+    const liveAltchaRoot = createElementMock();
+    liveAltchaRoot.closest = (sel) => (sel.includes('live') ? liveHostEl : null);
+    const liveAltchaBtn = createElementMock();
+    const liveAltchaToken = createElementMock();
+    liveAltchaToken.name = 'contact[captcha]';
+    liveAltchaToken.dataset = { model: 'norender|contact[captcha]' };
+    const liveAltchaCtrl = new sandbox.CaptchaController(liveAltchaRoot);
+    liveAltchaCtrl.providerValue = 'altcha';
+    liveAltchaCtrl.modeValue = 'checkbox';
+    liveAltchaCtrl.hasChallengeUrlValue = false;
+    liveAltchaCtrl.hasChallengeValue = true;
+    liveAltchaCtrl.challengeValue = unboundCtrl.challengeValue;
+    liveAltchaCtrl.hasAltchaButtonTarget = true;
+    liveAltchaCtrl.altchaButtonTarget = liveAltchaBtn;
+    liveAltchaCtrl.hasTokenInputTarget = true;
+    liveAltchaCtrl.tokenInputTarget = liveAltchaToken;
+    liveAltchaCtrl.connect();
+    try {
+        assert.equal(await liveAltchaCtrl.solveAltcha(), true);
+        assert.equal(liveAltchaRoot.classList.contains('liveux-captcha--verified'), true);
+        assert.equal(liveAltchaBtn.getAttribute('aria-pressed'), 'true');
+
+        // Simulate LiveComponent resetForm() re-render: token cleared, ExternalMutationTracker keeps --verified, render:finished fires
+        liveAltchaToken.value = '';
+        liveAltchaCtrl.challengeValueChanged();
+        for (const fn of liveHooks.get('render:finished') || []) {
+            fn(mockLiveComponent);
+        }
+        await new Promise((r) => setTimeout(r, 0));
+        assert.equal(liveAltchaRoot.classList.contains('liveux-captcha--verified'), false, 'LiveComponent resetForm() must reset ALTCHA verified class');
+        assert.equal(liveAltchaBtn.getAttribute('aria-pressed'), 'false', 'LiveComponent resetForm() must reset ALTCHA aria-pressed inside data-live-ignore');
+    } finally {
+        liveAltchaCtrl.disconnect();
+    }
+
+    // Early CaptchaController.connect() + solve before lazy LiveController live:connect: must sync pre-solved token on live:connect and restore dataset.model + value from valueStore when Idiomorph strips JS-added data-model
+    const lazyLiveHooks = new Map();
+    const lazyValueMap = new Map([['contact.captcha', '']]);
+    const lazyLiveComp = {
+        valueStore: {
+            has: (k) => lazyValueMap.has(k),
+            get: (k) => lazyValueMap.get(k),
+            set: (k, v) => lazyValueMap.set(k, v),
+        },
+        on: (hook, fn) => {
+            if (!lazyLiveHooks.has(hook)) lazyLiveHooks.set(hook, new Set());
+            lazyLiveHooks.get(hook).add(fn);
+        },
+        off: (hook, fn) => {
+            lazyLiveHooks.get(hook)?.delete(fn);
+        },
+    };
+    const lazyLiveElListeners = new Map();
+    const lazyLiveHostEl = createElementMock();
+    lazyLiveHostEl.setAttribute('data-live-props-value', JSON.stringify({ contact: { captcha: '' } }));
+    lazyLiveHostEl.addEventListener = (type, fn) => lazyLiveElListeners.set(type, fn);
+    lazyLiveHostEl.removeEventListener = (type) => lazyLiveElListeners.delete(type);
+    const lazyCaptchaRoot = createElementMock();
+    lazyCaptchaRoot.closest = (sel) => (sel.includes('live') ? lazyLiveHostEl : null);
+    const lazyToken = createElementMock();
+    lazyToken.name = 'contact[captcha]';
+    lazyToken.dataset = {};
+    let lazyInputDispatches = 0;
+    lazyToken.dispatchEvent = (ev) => {
+        if (ev.type === 'input' && lazyLiveHostEl.__component) {
+            lazyInputDispatches += 1;
+            lazyLiveComp.valueStore.set('contact.captcha', lazyToken.value);
+        }
+    };
+    const lazyCtrl = new sandbox.CaptchaController(lazyCaptchaRoot);
+    lazyCtrl.providerValue = 'altcha';
+    lazyCtrl.modeValue = 'checkbox';
+    lazyCtrl.hasChallengeUrlValue = false;
+    lazyCtrl.hasChallengeValue = true;
+    lazyCtrl.challengeValue = unboundCtrl.challengeValue;
+    lazyCtrl.hasTokenInputTarget = true;
+    lazyCtrl.tokenInputTarget = lazyToken;
+    lazyCtrl.connect();
+    try {
+        // Solve BEFORE LiveController connects
+        assert.equal(lazyToken.dataset.model, 'norender|contact[captcha]');
+        assert.equal(await lazyCtrl.solveAltcha(), true);
+        const preSolvedToken = lazyToken.value;
+        assert.ok(preSolvedToken !== '');
+        assert.equal(lazyValueMap.get('contact.captcha'), '', 'Before live:connect, LiveController has not attached input listeners yet');
+
+        // Now lazy LiveController connects: _onLiveConnect must forward pre-solved token to LiveController
+        lazyLiveHostEl.__component = lazyLiveComp;
+        lazyLiveElListeners.get('live:connect')({ target: lazyLiveHostEl, detail: { component: lazyLiveComp } });
+        assert.ok(lazyInputDispatches >= 1, 'live:connect must re-notify #setToken so lazy LiveController receives pre-solved token');
+        assert.equal(lazyValueMap.get('contact.captcha'), preSolvedToken);
+
+        // Simulate Idiomorph re-render stripping JS-added dataset.model (because dataset.model was added before ExternalMutationTracker started) and resetting value="", while valueStore still holds preSolvedToken
+        delete lazyToken.dataset.model;
+        lazyToken.value = '';
+        for (const fn of lazyLiveHooks.get('render:finished') || []) {
+            fn(lazyLiveComp);
+        }
+        await new Promise((r) => setTimeout(r, 0));
+        assert.equal(lazyToken.dataset.model, 'norender|contact[captcha]', 'render:finished must restore stripped dataset.model while ExternalMutationTracker is active');
+        assert.equal(lazyToken.value, preSolvedToken, 'render:finished must restore solved token from valueStore instead of resetting verified widget');
+        assert.equal(lazyCaptchaRoot.classList.contains('liveux-captcha--verified'), true, 'Verified widget must remain verified when valueStore still holds the token');
+    } finally {
+        lazyCtrl.disconnect();
+    }
+
+    // 15. External HTML5 form="..." (Symfony Form form_attr) widget rendered outside <form id="form_checkout"> resolves _form via getElementById fallback and auto-solves on external sibling <input form="form_checkout"> focusin
+    const extFormListeners = new Map();
+    const extFormEl = {
+        tagName: 'FORM',
+        id: 'form_checkout',
+        addEventListener: (type, fn) => extFormListeners.set(type, fn),
+        removeEventListener: (type) => extFormListeners.delete(type),
+        contains: () => false, // Widget and external inputs live outside <form id="form_checkout">
+    };
+    const origGetElementById = sandbox.document.getElementById;
+    sandbox.document.getElementById = (id) => (id === 'form_checkout' ? extFormEl : (origGetElementById ? origGetElementById(id) : null));
+    const extWidgetRoot = createElementMock();
+    const extTokenInput = createElementMock();
+    extTokenInput.setAttribute('form', 'form_checkout');
+    const extSiblingInput = createElementMock();
+    extSiblingInput.form = extFormEl;
+    const extCtrl = new sandbox.CaptchaController(extWidgetRoot);
+    extCtrl.providerValue = 'altcha';
+    extCtrl.modeValue = 'auto';
+    extCtrl.hasChallengeUrlValue = false;
+    extCtrl.hasChallengeValue = true;
+    extCtrl.challengeValue = unboundCtrl.challengeValue;
+    extCtrl.hasTokenInputTarget = true;
+    extCtrl.tokenInputTarget = extTokenInput;
+    extCtrl.connect();
+    try {
+        assert.equal(extCtrl._form, extFormEl, 'Controller outside <form> must resolve this._form from tokenInput form="..." attribute when .form getter is null');
+        assert.equal(documentListeners.has('focusin'), true, 'External form_attr widget in auto mode must listen for document focusin so sibling <input form="..."> fields trigger solving');
+
+        // Runtime mode switch to checkbox must disarm focusin on both form and document
+        extCtrl.modeValue = 'checkbox';
+        extCtrl.modeValueChanged('checkbox');
+        assert.equal(documentListeners.has('focusin'), false, 'modeValueChanged("checkbox") must disarm document focusin listener');
+        assert.equal(extFormListeners.has('focusin'), false, 'modeValueChanged("checkbox") must disarm form focusin listener');
+
+        // Re-arm auto mode, then trigger external sibling focusin
+        extCtrl.modeValue = 'auto';
+        extCtrl.disconnect();
+        extCtrl.connect();
+        assert.equal(documentListeners.has('focusin'), true);
+        documentListeners.get('focusin')({ target: extSiblingInput });
+        assert.equal(documentListeners.has('focusin'), false, 'First matching external sibling focusin must detach document focusin listener');
+        await extCtrl._solvePromise;
+        assert.ok(extTokenInput.value !== '', 'Focusing an external <input form="form_checkout"> sibling must trigger auto ALTCHA solve');
+    } finally {
+        extCtrl.disconnect();
+        sandbox.document.getElementById = origGetElementById;
+    }
+    assert.equal(documentListeners.has('focusin'), false, 'disconnect() must clean up document focusin listener');
+
+    // <form> without id attribute containing <input name="id"> (form.id clobbered to DOM node) must not set _formId or attach document focusin
+    const clobberedIdForm = {
+        getAttribute: () => null,
+        id: { nodeType: 1, tagName: 'INPUT' },
+        addEventListener: () => {},
+        removeEventListener: () => {},
+        contains: () => false,
+    };
+    const clobberedIdRoot = createElementMock();
+    const clobberedIdToken = createElementMock();
+    clobberedIdToken.form = clobberedIdForm;
+    const clobberedIdCtrl = new sandbox.CaptchaController(clobberedIdRoot);
+    clobberedIdCtrl.providerValue = 'altcha';
+    clobberedIdCtrl.modeValue = 'auto';
+    clobberedIdCtrl.hasChallengeUrlValue = false;
+    clobberedIdCtrl.hasChallengeValue = true;
+    clobberedIdCtrl.challengeValue = unboundCtrl.challengeValue;
+    clobberedIdCtrl.hasTokenInputTarget = true;
+    clobberedIdCtrl.tokenInputTarget = clobberedIdToken;
+    clobberedIdCtrl.connect();
+    try {
+        assert.equal(clobberedIdCtrl._formId, '', '<form><input name="id"> must not clobber _formId');
+        assert.equal(clobberedIdCtrl._hasExternalFormAttr, false, '<form><input name="id"> must not set _hasExternalFormAttr');
+        assert.equal(documentListeners.has('focusin'), false, 'Unnamed <form><input name="id"> must not attach document focusin');
+    } finally {
+        clobberedIdCtrl.disconnect();
+    }
+
+    // WHATWG HTML Section 4.10.18.3: tokenInput with explicit form="missing_external_form" (or form="") inside an outer <form> must NOT fall back to closest('form')
+    const outerFormListeners = new Map();
+    const outerFormEl = {
+        tagName: 'FORM',
+        id: 'outer_form',
+        addEventListener: (type, fn) => outerFormListeners.set(type, fn),
+        removeEventListener: (type) => outerFormListeners.delete(type),
+        contains: () => true,
+    };
+    const disassocRoot = createElementMock();
+    disassocRoot.closest = (sel) => (sel === 'form' ? outerFormEl : null);
+    const disassocToken = createElementMock();
+    disassocToken.setAttribute('form', 'missing_external_form');
+    const disassocCtrl = new sandbox.CaptchaController(disassocRoot);
+    disassocCtrl.providerValue = 'altcha';
+    disassocCtrl.modeValue = 'checkbox';
+    disassocCtrl.hasTokenInputTarget = true;
+    disassocCtrl.tokenInputTarget = disassocToken;
+    disassocCtrl.connect();
+    try {
+        assert.equal(disassocCtrl._form, null, 'Explicit form="missing_external_form" on tokenInput must not hijack ancestor closest("form")');
+        assert.equal(outerFormListeners.has('submit'), false, 'Unrelated ancestor outer <form> must not have its submit blocked');
+    } finally {
+        disassocCtrl.disconnect();
+    }
 });
 
 test('Interactive playground index.html cancels in-flight ALTCHA worker solves on remount and handles missing-token simulator, in-flight submits, and copy double-clicks', async () => {
@@ -2055,6 +2376,12 @@ test('Interactive playground index.html cancels in-flight ALTCHA worker solves o
     const buildStart = playgroundHtml.indexOf('function buildAltchaDom(');
     const buildSection = playgroundHtml.slice(buildStart, mountFnStart);
     assert.match(buildSection, /seq\s*!==\s*mountSeq/, 'ALTCHA _solve() must guard against stale mountSeq writes after async awaits');
+
+    const workerCodeStart = playgroundHtml.indexOf('const WORKER_CODE = `');
+    const workerCodeEnd = playgroundHtml.indexOf('`;', workerCodeStart);
+    assert.ok(workerCodeStart > 0 && workerCodeEnd > workerCodeStart, 'Could not locate WORKER_CODE in index.html');
+    const workerCodeSection = playgroundHtml.slice(workerCodeStart, workerCodeEnd);
+    assert.equal(/sha256FallbackBytes|challengeData/.test(workerCodeSection), false, 'WORKER_CODE must not contain main-thread fallback references');
 
     // Execute index.html script in a minimal DOM VM to verify runtime behavior
     const scriptStart = playgroundHtml.indexOf('<script>');
@@ -2189,6 +2516,7 @@ test('Interactive playground index.html cancels in-flight ALTCHA worker solves o
         crypto: crypto.webcrypto,
         TextEncoder,
         Uint8Array,
+        Int32Array,
         Array,
         Set,
         Math,
@@ -2285,7 +2613,82 @@ test('Interactive playground index.html cancels in-flight ALTCHA worker solves o
     await byId.get('simMissingBtn').dispatch('click');
     await waitUntil(() => byId.get('metricFail')?.textContent === '2');
     assert.equal(byId.get('captchaTokenInput')?.value, 'live-turnstile-test-token-1234567890', '#simMissingBtn must not wipe the live solved Turnstile token');
+
+    // (f) Clicking #simHoneypotBtn shows #honeypotHint; a subsequent clean #demoForm submit must clear #honeypotHint and pass with the unspent token
+    await byId.get('simHoneypotBtn').dispatch('click');
+    await waitUntil(() => byId.get('metricFail')?.textContent === '3');
+    assert.equal(byId.get('honeypotHint')?.className.includes('show'), true, '#simHoneypotBtn must display #honeypotHint');
     await byId.get('demoForm').dispatch('submit');
     await waitUntil(() => byId.get('metricPass')?.textContent === '2');
-    assert.equal(byId.get('metricPass')?.textContent, '2', 'Real form submit after #simMissingBtn on solved Turnstile must succeed');
+    assert.equal(byId.get('metricPass')?.textContent, '2', 'Real form submit after #simMissingBtn and #simHoneypotBtn on solved Turnstile must succeed');
+    assert.equal(byId.get('honeypotHint')?.className, 'honeypot-visible-hint', 'Clean submit after #simHoneypotBtn must hide #honeypotHint');
+    assert.equal(byId.get('honeypotHint')?.textContent, '', 'Clean submit after #simHoneypotBtn must clear #honeypotHint text');
+
+    // (g) Terminating an in-flight Web Worker via mountWidget() must immediately clear the 15s watchdog, revoke the Blob URL, and settle _solvePromise
+    const createdUrls = [];
+    const revokedUrls = [];
+    pgSandbox.Blob = class {
+        constructor(parts) {
+            this.parts = parts;
+        }
+    };
+    pgSandbox.URL = {
+        createObjectURL: () => {
+            const u = `blob:pg-worker-${createdUrls.length + 1}`;
+            createdUrls.push(u);
+            return u;
+        },
+        revokeObjectURL: (u) => {
+            revokedUrls.push(u);
+        },
+    };
+    pgSandbox.Worker = class {
+        constructor(url) {
+            this.url = url;
+            this.terminated = false;
+            this.onmessage = null;
+        }
+        postMessage() {
+            // Post { ready: true } asynchronously so the 15-second watchdog is armed, then remain busy hashing
+            setTimeout(() => {
+                if (!this.terminated && typeof this.onmessage === 'function') {
+                    this.onmessage({ data: { ready: true } });
+                }
+            }, 0);
+        }
+        terminate() {
+            // Per WHATWG HTML spec, Worker.prototype.terminate() does NOT fire onerror or onmessage
+            this.terminated = true;
+        }
+    };
+
+    pendingTimers.length = 0;
+    const altchaProviderBtn = makePgEl('BUTTON');
+    altchaProviderBtn.dataset.provider = 'altcha';
+    void byId.get('providerSeg').dispatch('click', { target: altchaProviderBtn });
+    await waitUntil(() => createdUrls.length === 1 && pendingTimers.length >= 1);
+    const workerSolvePromise = byId.get('altchaRoot')?._solvePromise;
+    assert.ok(workerSolvePromise, 'Worker auto-solve must expose _solvePromise while worker is hashing');
+
+    // Remount to Disabled mid-solve
+    await byId.get('providerSeg').dispatch('click', { target: disabledProviderBtn });
+    assert.equal(revokedUrls.length, 1, 'Aborting an in-flight Worker on remount must immediately revoke its Blob URL');
+    assert.equal(pendingTimers.every((t) => t.cleared), true, 'Aborting an in-flight Worker on remount must immediately clear its 15s watchdog timer');
+    const raceOutcome = await Promise.race([
+        workerSolvePromise.then(() => 'settled'),
+        new Promise((r) => setTimeout(() => r('hung'), 60)),
+    ]);
+    assert.equal(raceOutcome, 'settled', 'Aborting an in-flight Worker on remount must settle _solvePromise immediately without waiting 15s');
+
+    // (h) Plain-HTTP LAN/intranet context without crypto.subtle (crypto.subtle = undefined) must generate, solve, and verify ALTCHA via pure-JS SHA-256 + HMAC-SHA256 fallback
+    pgSandbox.crypto = {
+        getRandomValues: (arr) => crypto.webcrypto.getRandomValues(arr),
+        subtle: undefined,
+    };
+    await byId.get('providerSeg').dispatch('click', { target: altchaProviderBtn });
+    await waitUntil(() => Boolean(byId.get('captchaTokenInput')?.value));
+    assert.ok(byId.get('captchaTokenInput')?.value !== '', 'Playground ALTCHA must solve via pure-JS SHA-256 fallback when crypto.subtle is undefined');
+    await byId.get('demoForm').dispatch('submit');
+    await waitUntil(() => byId.get('metricPass')?.textContent === '3');
+    assert.equal(byId.get('metricPass')?.textContent, '3', 'Playground ALTCHA HMAC-SHA256 verification must pass when crypto.subtle is undefined');
 });

@@ -1419,6 +1419,121 @@ final class CaptchaTypeTest extends TestCase
             $workerStack->pop();
         }
 
+        // 9l. Symfony 8.2+ PolymorphicCollectionType plural "prototypes" attribute (array<string, FormInterface>) strips empty _hp_website extraData and enforces filled honeypots on 0-entry submissions
+        $multiProtoType = new class extends \Symfony\Component\Form\AbstractType {
+            public function buildForm(\Symfony\Component\Form\FormBuilderInterface $builder, array $options): void
+            {
+                /** @var class-string<\Symfony\Component\Form\FormTypeInterface> $entryClass */
+                $entryClass = $options['entry_class'];
+                $proto = $builder->create('__name__', $entryClass)->getForm();
+                $builder->setAttribute('prototypes', ['comment' => $proto]);
+            }
+
+            public function configureOptions(\Symfony\Component\OptionsResolver\OptionsResolver $resolver): void
+            {
+                $resolver->setRequired('entry_class');
+                $resolver->setAllowedTypes('entry_class', 'string');
+            }
+        };
+
+        $polyCleanForm = $collectionFactory->createNamedBuilder('', FormType::class)
+            ->add('blocks', $multiProtoType::class, ['entry_class' => $collectionEntryType::class])
+            ->getForm();
+        $polyCleanForm->submit(['blocks' => [], '_hp_website' => '']);
+        self::assertSame([], $polyCleanForm->getExtraData(), 'Unnamed root form with plural "prototypes" attribute must strip empty _hp_website from extraData.');
+        self::assertTrue($polyCleanForm->isValid());
+
+        $polySpamForm = $collectionFactory->createNamedBuilder('', FormType::class)
+            ->add('blocks', $multiProtoType::class, ['entry_class' => $collectionEntryType::class])
+            ->getForm();
+        $polySpamForm->submit(['blocks' => [], '_hp_website' => 'https://spam-bot.example']);
+        self::assertFalse($polySpamForm->isValid(), 'Unnamed root form with plural "prototypes" attribute must reject filled honeypot on 0-entry submissions.');
+
+        // Prototype-less CollectionType / LiveCollectionType (prototype=false) with compound entry_type containing CaptchaType
+        $noProtoClean = $collectionFactory->createNamedBuilder('', FormType::class)
+            ->add('items', \Symfony\Component\Form\Extension\Core\Type\CollectionType::class, [
+                'entry_type' => $collectionEntryType::class,
+                'allow_add' => true,
+                'prototype' => false,
+            ])
+            ->getForm();
+        $noProtoClean->submit(['items' => [], '_hp_website' => '']);
+        self::assertSame([], $noProtoClean->getExtraData(), 'Prototype-less CollectionType (LiveCollectionType) with compound entry_type must strip empty _hp_website from extraData on 0-entry submit.');
+        self::assertTrue($noProtoClean->isValid());
+
+        $noProtoSpam = $collectionFactory->createNamedBuilder('', FormType::class)
+            ->add('items', \Symfony\Component\Form\Extension\Core\Type\CollectionType::class, [
+                'entry_type' => $collectionEntryType::class,
+                'allow_add' => true,
+                'prototype' => false,
+            ])
+            ->getForm();
+        $noProtoSpam->submit(['items' => [], '_hp_website' => 'https://spam-bot.example']);
+        self::assertFalse($noProtoSpam->isValid(), 'Prototype-less CollectionType (LiveCollectionType) with compound entry_type must enforce root honeypot on 0-entry submit.');
+
+        $noProtoScalar = $collectionFactory->createNamedBuilder('order', FormType::class)
+            ->add('items', \Symfony\Component\Form\Extension\Core\Type\CollectionType::class, [
+                'entry_type' => $collectionEntryType::class,
+                'allow_add' => true,
+                'prototype' => false,
+            ])
+            ->getForm();
+        $noProtoScalar->submit(['items' => 'scalar-bypass']);
+        self::assertFalse($noProtoScalar->isValid(), 'Prototype-less CollectionType with compound entry_type must reject unsynchronized scalar submissions.');
+
+        // Prototype-less CollectionType whose entry_type adds CaptchaType in FormEvents::PRE_SET_DATA (data === null) and has prototype_options=['disabled' => true]
+        $preSetDataEntryType = new class extends \Symfony\Component\Form\AbstractType {
+            public function buildForm(\Symfony\Component\Form\FormBuilderInterface $builder, array $options): void
+            {
+                $builder->add('title', TextType::class);
+                $builder->addEventListener(\Symfony\Component\Form\FormEvents::PRE_SET_DATA, static function (\Symfony\Component\Form\FormEvent $event): void {
+                    if ($event->getData() === null) {
+                        $event->getForm()->add('captcha', CaptchaType::class, ['form_code' => 'profile']);
+                    }
+                });
+            }
+        };
+
+        $preSetNoProtoClean = $collectionFactory->createNamedBuilder('', FormType::class)
+            ->add('items', \Symfony\Component\Form\Extension\Core\Type\CollectionType::class, [
+                'entry_type' => $preSetDataEntryType::class,
+                'allow_add' => true,
+                'prototype' => false,
+                'prototype_options' => ['disabled' => true],
+            ])
+            ->getForm();
+        $preSetNoProtoClean->submit(['items' => [], '_hp_website' => '']);
+        self::assertSame([], $preSetNoProtoClean->getExtraData(), 'Prototype-less CollectionType with PRE_SET_DATA CaptchaType and prototype_options=[disabled=>true] must strip empty _hp_website.');
+        self::assertTrue($preSetNoProtoClean->isValid());
+
+        $preSetNoProtoSpam = $collectionFactory->createNamedBuilder('', FormType::class)
+            ->add('items', \Symfony\Component\Form\Extension\Core\Type\CollectionType::class, [
+                'entry_type' => $preSetDataEntryType::class,
+                'allow_add' => true,
+                'prototype' => false,
+                'prototype_options' => ['disabled' => true],
+            ])
+            ->getForm();
+        $preSetNoProtoSpam->submit(['items' => [], '_hp_website' => 'https://spam-bot.example']);
+        self::assertFalse($preSetNoProtoSpam->isValid(), 'Prototype-less CollectionType with PRE_SET_DATA CaptchaType and prototype_options=[disabled=>true] must reject filled honeypot.');
+
+        // 9m. Symfony Form form_attr / HTML5 external <form id="..."> association forwards formAttr to CaptchaWidget token and honeypot inputs
+        $widgetForFormAttr = new \LiveUX\CaptchaBundle\Twig\Components\CaptchaWidget(
+            new StaticCaptchaSettingsProvider(new CaptchaSettings(provider: CaptchaProvider::ALTCHA, enabledForms: ['*'])),
+            $altcha,
+        );
+        $widgetForFormAttr->form = 'contact';
+        $widgetForFormAttr->formAttr = '  form_checkout  ';
+        self::assertSame('form_checkout', $widgetForFormAttr->getResolvedFormAttr());
+        $widgetForFormAttr->formAttr = '   ';
+        self::assertNull($widgetForFormAttr->getResolvedFormAttr());
+
+        $bundleRoot = \dirname(__DIR__, 2);
+        $latestFormTheme = (string) file_get_contents($bundleRoot . '/templates/form/captcha_widget.html.twig');
+        $latestWidgetTwig = (string) file_get_contents($bundleRoot . '/templates/components/captcha_widget.html.twig');
+        self::assertStringContainsString(':formAttr=', $latestFormTheme, 'Form theme must forward attr.form to CaptchaWidget formAttr prop.');
+        self::assertSame(2, substr_count($latestWidgetTwig, 'form="{{ resolvedFormAttr }}"'), 'Both honeypot and hidden token inputs must render form="{{ resolvedFormAttr }}" when set.');
+
         // 10. Passing inherit_data=true or compound=true to CaptchaType fails fast at form build time
         try {
             $factory->createBuilder(CaptchaType::class, null, ['inherit_data' => true]);

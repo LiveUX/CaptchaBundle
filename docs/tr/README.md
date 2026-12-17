@@ -320,6 +320,7 @@ Herhangi bir `<form>` etiketinin içine `<twig:LiveUX:CaptchaWidget />` eklemeni
 | `locale` | `string\|null` | Mevcut istek dili | Turnstile'a gönderilecek dil kodu (ör. `tr`, `en`). |
 | `class` | `string` | `''` | En dıştaki kapsayıcı `<div>` elemanına eklenecek ek CSS sınıfları. |
 | `tokenName` | `string\|null` | `null` | Gizli token `<input name="...">` adını geçersiz kılar (`CaptchaType` tarafından kullanılır). |
+| `formAttr` | `string\|null` | `null` | Gizli token ve honeypot alanlarını form dışındaki bir `<form id="...">` elemanına bağlar (Symfony Form `form_attr` kullanıldığında otomatik atanır). |
 | `renderHoneypot` | `bool` | `true` | `honeypot_enabled` aktifken gizli honeypot alanını basar. |
 | `liveModel` | `string\|null` | `null` | LiveComponent içindeki token `LiveProp` adı. |
 | `honeypotLiveModel` | `string\|null` | `null` | LiveComponent içindeki honeypot `LiveProp` adı. |

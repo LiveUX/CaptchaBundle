@@ -26,6 +26,11 @@ final class CaptchaWidget
     public ?string $tokenName = null;
 
     /**
+     * Associates the hidden token and honeypot inputs with an external <form id="..."> element (for example via Symfony Form form_attr).
+     */
+    public ?string $formAttr = null;
+
+    /**
      * Set when the server already checked (and so used up) the submitted token, for example after a failed
      * LiveAction save. The widget then receives a new nonce and the Stimulus controller resets itself.
      */
@@ -189,6 +194,13 @@ final class CaptchaWidget
         $custom = $this->tokenName !== null ? trim($this->tokenName) : '';
 
         return $custom !== '' ? $custom : $this->tokenField;
+    }
+
+    public function getResolvedFormAttr(): ?string
+    {
+        $clean = $this->formAttr !== null ? trim($this->formAttr) : '';
+
+        return $clean !== '' ? $clean : null;
     }
 
     public function getResetNonce(): ?string

@@ -622,6 +622,7 @@ export default class extends Controller {
     providerValueChanged() {
         if (this._disconnected === false) {
             this._cachedForTurbo = false;
+            this.#disarmAutoFocusListeners();
             this._mountGen = (this._mountGen || 0) + 1;
             this._mountingTurnstile = false;
             this._remountTurnstileQueued = false;
@@ -706,6 +707,7 @@ export default class extends Controller {
     modeValueChanged(value) {
         if (this._disconnected === false) {
             this._cachedForTurbo = false;
+            this.#disarmAutoFocusListeners();
             const resolvedMode = this.#resolvedMode(value);
             if (this.element.classList?.contains('liveux-captcha')) {
                 for (const m of ['checkbox', 'compact', 'auto', 'invisible']) {
@@ -781,23 +783,67 @@ export default class extends Controller {
         this._inlineChallengeSubmitted = false;
         this._unboundInLiveForm = false;
         this._syncValueAttr = false;
+        this._liveElement = null;
+        this._liveComponent = null;
         const elemProto = typeof Element !== 'undefined' ? Element : null;
-        this._form = (this.hasTokenInputTarget && this.tokenInputTarget.form)
-            || (getUnclobberedMethod(this.element, 'closest', elemProto)?.call(this.element, 'form') ?? null);
-        const formHasLiveModel = formHasDataModel(this._form);
-        if (this.hasTokenInputTarget && this.tokenInputTarget.dataset && !this.tokenInputTarget.dataset.model && this.tokenInputTarget.name) {
-            const liveStatus = this.#liveComponentModelStatus(this.tokenInputTarget.name);
-            if (liveStatus.hasModel === true || (formHasLiveModel && liveStatus.hasModel !== false)) {
-                // Bind solved tokens with norender so <form data-model="*"> and getDataModelValue()=null LiveComponent forms receive the token without extra AJAX re-renders.
-                this.tokenInputTarget.dataset.model = `norender|${this.tokenInputTarget.name}`;
-            } else if (liveStatus.inLiveComponent) {
-                // Sync HTML value attribute for Idiomorph ExternalMutationTracker, and avoid bubbling unbound events when <form data-model="*"> is active.
-                this._syncValueAttr = true;
-                if (formHasLiveModel) {
-                    this._unboundInLiveForm = true;
-                }
+        const tokenHasAttrFn = this.hasTokenInputTarget ? getUnclobberedMethod(this.tokenInputTarget, 'hasAttribute', elemProto) : null;
+        const tokenGetAttrFn = this.hasTokenInputTarget ? getUnclobberedMethod(this.tokenInputTarget, 'getAttribute', elemProto) : null;
+        const rawInputFormAttr = tokenGetAttrFn ? tokenGetAttrFn.call(this.tokenInputTarget, 'form') : null;
+        const hasExplicitFormAttr = this.hasTokenInputTarget
+            && (tokenHasAttrFn ? Boolean(tokenHasAttrFn.call(this.tokenInputTarget, 'form')) : (rawInputFormAttr !== null && rawInputFormAttr !== undefined));
+        const explicitFormId = typeof rawInputFormAttr === 'string' ? rawInputFormAttr.trim() : '';
+        this._form = this.#resolveFormElement(elemProto, explicitFormId, hasExplicitFormAttr);
+        const formGetAttr = this._form ? getUnclobberedMethod(this._form, 'getAttribute', elemProto) : null;
+        const rawFormId = this._form
+            ? (formGetAttr ? formGetAttr.call(this._form, 'id') : getUnclobberedProp(this._form, 'id', elemProto))
+            : '';
+        const resolvedFormId = typeof rawFormId === 'string' ? rawFormId.trim() : '';
+        this._formId = explicitFormId || resolvedFormId;
+        this._hasExternalFormAttr = Boolean(this._form && (explicitFormId !== '' || resolvedFormId !== ''));
+        this.#syncLiveModelBinding();
+        const liveEl = this.#findLiveElement();
+        this._onLiveRenderFinished = () => {
+            if (this._disconnected || this._cachedForTurbo) {
+                return;
             }
-        }
+            queueMicrotask(() => {
+                if (this._disconnected || this._cachedForTurbo) {
+                    return;
+                }
+                this.#syncLiveModelBinding();
+                if (this.hasTokenInputTarget && this.tokenInputTarget.value === '') {
+                    const storedLiveToken = this.#readLiveModelValue();
+                    if (storedLiveToken !== '') {
+                        this.tokenInputTarget.value = storedLiveToken;
+                        return;
+                    }
+                    if (this.element.classList.contains('liveux-captcha--verified') || this._tokenExpiresAt !== null) {
+                        this.reset();
+                    } else if (
+                        this.#resolvedProvider() === 'altcha'
+                        && this._solvePromise === null
+                        && !this.element.classList.contains('liveux-captcha--error')
+                    ) {
+                        this.#rearmAutoAltchaIfNeeded();
+                    }
+                }
+            });
+        };
+        this._onLiveConnect = (event) => {
+            if (this._disconnected || (event?.target && event.target !== this._liveElement)) {
+                return;
+            }
+            this.#bindLiveComponentInstance(event?.detail?.component || this._liveElement?.__component);
+            this.#syncLiveModelBinding();
+            if (
+                !this._unboundInLiveForm
+                && this.hasTokenInputTarget
+                && this.tokenInputTarget.value !== ''
+                && Boolean(this.tokenInputTarget.dataset?.model || formHasDataModel(this._form))
+            ) {
+                this.#setToken(this.tokenInputTarget.value, true);
+            }
+        };
         this._onReset = (event) => {
             const targetForm = event?.detail?.form;
             if (targetForm) {
@@ -813,6 +859,7 @@ export default class extends Controller {
                     && !nodeContains(target, this.element)
                     && !nodeContains(this.element, target)
                     && !nodeContains(this._form, target)
+                    && !(this._form && target.form === this._form)
                 ) {
                     return;
                 }
@@ -914,16 +961,29 @@ export default class extends Controller {
             });
         };
         this._onFormFocus = () => {
+            const activeMode = this.#resolvedMode();
+            if (
+                this._disconnected
+                || this._cachedForTurbo
+                || this.#resolvedProvider() !== 'altcha'
+                || (activeMode !== 'auto' && activeMode !== 'invisible')
+            ) {
+                this.#disarmAutoFocusListeners();
+                return;
+            }
             if (this.#isDisabled()) {
                 return;
             }
-            if (this._form) {
-                getUnclobberedMethod(this._form, 'removeEventListener', typeof EventTarget !== 'undefined' ? EventTarget : null)
-                    ?.call(this._form, 'focusin', this._onFormFocus);
-            }
+            this.#disarmAutoFocusListeners();
             if (!this.hasTokenInputTarget || this.tokenInputTarget.value === '') {
                 void this.solveAltcha();
             }
+        };
+        this._onDocFocus = (event) => {
+            if (this._disconnected || this.#isDisabled() || !this.#belongsToForm(event?.target)) {
+                return;
+            }
+            this._onFormFocus();
         };
         this._onFormSubmit = (event) => {
             const submitter = event?.submitter || null;
@@ -1051,6 +1111,11 @@ export default class extends Controller {
         if (elAdd) {
             elAdd.call(this.element, 'turbo:morph-element', this._onTurboMorphElement);
         }
+        if (liveEl) {
+            this._liveElement = liveEl;
+            getUnclobberedMethod(liveEl, 'addEventListener', evtProto)?.call(liveEl, 'live:connect', this._onLiveConnect);
+            this.#bindLiveComponentInstance(liveEl.__component);
+        }
 
         if (this._form) {
             const formAdd = getUnclobberedMethod(this._form, 'addEventListener', evtProto);
@@ -1107,12 +1172,14 @@ export default class extends Controller {
         window.removeEventListener('focus', this._onVisibilityChange);
         const docRm = getUnclobberedMethod(document, 'removeEventListener', evtProto);
         if (docRm) {
+            docRm.call(document, 'focusin', this._onDocFocus);
             docRm.call(document, 'visibilitychange', this._onVisibilityChange);
             docRm.call(document, 'turbo:before-cache', this._onTurboBeforeCache);
             docRm.call(document, 'turbo:morph', this._onTurboResume);
             docRm.call(document, 'turbo:render', this._onTurboResume);
             docRm.call(document, 'turbo:load', this._onTurboResume);
         } else if (typeof document.removeEventListener === 'function') {
+            document.removeEventListener('focusin', this._onDocFocus);
             document.removeEventListener('visibilitychange', this._onVisibilityChange);
             document.removeEventListener('turbo:before-cache', this._onTurboBeforeCache);
             document.removeEventListener('turbo:morph', this._onTurboResume);
@@ -1124,6 +1191,23 @@ export default class extends Controller {
             elRm.call(this.element, 'turbo:morph-element', this._onTurboMorphElement);
         } else if (typeof this.element.removeEventListener === 'function') {
             this.element.removeEventListener('turbo:morph-element', this._onTurboMorphElement);
+        }
+        if (this._liveComponent && typeof this._liveComponent.off === 'function') {
+            try {
+                this._liveComponent.off('render:finished', this._onLiveRenderFinished);
+            } catch {
+                // ignore cleanup errors
+            }
+        }
+        this._liveComponent = null;
+        if (this._liveElement) {
+            const liveRm = getUnclobberedMethod(this._liveElement, 'removeEventListener', evtProto);
+            if (liveRm) {
+                liveRm.call(this._liveElement, 'live:connect', this._onLiveConnect);
+            } else if (typeof this._liveElement.removeEventListener === 'function') {
+                this._liveElement.removeEventListener('live:connect', this._onLiveConnect);
+            }
+            this._liveElement = null;
         }
         if (this._form) {
             const formRm = getUnclobberedMethod(this._form, 'removeEventListener', evtProto);
@@ -1204,6 +1288,7 @@ export default class extends Controller {
 
     #resetForCache() {
         this._cachedForTurbo = true;
+        this.#disarmAutoFocusListeners();
         this._mountGen = (this._mountGen || 0) + 1;
         this._mountingTurnstile = false;
         this._pendingAutoSubmit = false;
@@ -1737,6 +1822,47 @@ export default class extends Controller {
         return true;
     }
 
+    #resolveFormElement(elemProto, explicitFormId, hasExplicitFormAttr = false) {
+        if (this.hasTokenInputTarget && this.tokenInputTarget.form) {
+            return this.tokenInputTarget.form;
+        }
+        if (hasExplicitFormAttr) {
+            if (explicitFormId !== '') {
+                const byId = docCall('getElementById', typeof Document !== 'undefined' ? Document : null, explicitFormId);
+                if (byId && String(getUnclobberedProp(byId, 'tagName', elemProto) || '').toUpperCase() === 'FORM') {
+                    return byId;
+                }
+            }
+            return null;
+        }
+        return getUnclobberedMethod(this.element, 'closest', elemProto)?.call(this.element, 'form') ?? null;
+    }
+
+    #belongsToForm(el) {
+        if (!el || !this._form) {
+            return false;
+        }
+        if (el === this._form || el.form === this._form || nodeContains(this._form, el)) {
+            return true;
+        }
+        if (this._formId !== '') {
+            const elemProto = typeof Element !== 'undefined' ? Element : null;
+            const rawAttr = getUnclobberedMethod(el, 'getAttribute', elemProto)?.call(el, 'form');
+            if (typeof rawAttr === 'string' && rawAttr.trim() === this._formId) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    #disarmAutoFocusListeners() {
+        const evtProto = typeof EventTarget !== 'undefined' ? EventTarget : null;
+        if (this._form) {
+            getUnclobberedMethod(this._form, 'removeEventListener', evtProto)?.call(this._form, 'focusin', this._onFormFocus);
+        }
+        docCall('removeEventListener', evtProto, 'focusin', this._onDocFocus);
+    }
+
     #rearmAutoAltchaIfNeeded() {
         const mode = this.#resolvedMode();
         if ((mode !== 'auto' && mode !== 'invisible') || (this.hasTokenInputTarget && this.tokenInputTarget.value !== '')) {
@@ -1744,9 +1870,12 @@ export default class extends Controller {
         }
         const evtProto = typeof EventTarget !== 'undefined' ? EventTarget : null;
         const activeEl = getActiveElementFor(this.element);
-        if (this._form && (this.#isDisabled() || !(activeEl && nodeContains(this._form, activeEl)))) {
-            getUnclobberedMethod(this._form, 'removeEventListener', evtProto)?.call(this._form, 'focusin', this._onFormFocus);
+        if (this._form && (this.#isDisabled() || !(activeEl && this.#belongsToForm(activeEl)))) {
+            this.#disarmAutoFocusListeners();
             getUnclobberedMethod(this._form, 'addEventListener', evtProto)?.call(this._form, 'focusin', this._onFormFocus);
+            if (this._hasExternalFormAttr) {
+                docCall('addEventListener', evtProto, 'focusin', this._onDocFocus);
+            }
         } else {
             void this.solveAltcha();
         }
@@ -1910,10 +2039,110 @@ export default class extends Controller {
         }
     }
 
-    #liveComponentModelStatus(rawName) {
+    #findLiveElement() {
         const elemProto = typeof Element !== 'undefined' ? Element : null;
         const closestFn = getUnclobberedMethod(this.element, 'closest', elemProto);
-        const liveEl = (closestFn ? closestFn.call(this.element, '[data-controller~="live"]') : null) || null;
+        return (closestFn ? closestFn.call(this.element, '[data-controller~="live"]') : null) || null;
+    }
+
+    #bindLiveComponentInstance(comp) {
+        const validComp = (
+            comp
+            && typeof comp === 'object'
+            && !(typeof Node !== 'undefined' && comp instanceof Node)
+            && 'on' in comp
+            && 'off' in comp
+            && typeof comp.on === 'function'
+            && typeof comp.off === 'function'
+        )
+            ? comp
+            : null;
+        if (this._liveComponent === validComp) {
+            return;
+        }
+        if (this._liveComponent && typeof this._liveComponent.off === 'function') {
+            try {
+                this._liveComponent.off('render:finished', this._onLiveRenderFinished);
+            } catch {
+                // ignore cleanup errors
+            }
+        }
+        this._liveComponent = validComp;
+        if (validComp) {
+            try {
+                validComp.on('render:finished', this._onLiveRenderFinished);
+            } catch {
+                this._liveComponent = null;
+            }
+        }
+    }
+
+    #normalizeLiveModelName(rawModel) {
+        const stripped = String(rawModel || '').trim().replace(/^(?:[a-zA-Z0-9_()|-]+\|)+/, '');
+        if (stripped === '') {
+            return '';
+        }
+        return (!stripped.includes('[') && !stripped.includes(']'))
+            ? stripped
+            : stripped.replace(/\[]$/, '').split('[').map((s) => s.replace(']', '')).join('.');
+    }
+
+    #readLiveModelValue() {
+        if (!this.hasTokenInputTarget) {
+            return '';
+        }
+        const rawDirective = this.tokenInputTarget.dataset?.model
+            || (formHasDataModel(this._form) ? this.tokenInputTarget.name : '');
+        const modelName = this.#normalizeLiveModelName(rawDirective);
+        if (modelName === '') {
+            return '';
+        }
+        const comp = this._liveComponent || this._liveElement?.__component;
+        const store = (
+            comp
+            && typeof comp === 'object'
+            && !(typeof Node !== 'undefined' && comp instanceof Node)
+            && 'valueStore' in comp
+        )
+            ? comp.valueStore
+            : null;
+        if (!store || typeof store !== 'object' || typeof store.has !== 'function' || typeof store.get !== 'function') {
+            return '';
+        }
+        try {
+            if (!store.has(modelName)) {
+                return '';
+            }
+            const val = store.get(modelName);
+            return typeof val === 'string' ? val : '';
+        } catch {
+            return '';
+        }
+    }
+
+    #syncLiveModelBinding() {
+        if (!this.hasTokenInputTarget || !this.tokenInputTarget.dataset || this.tokenInputTarget.dataset.model || !this.tokenInputTarget.name) {
+            return;
+        }
+        const formHasLiveModel = formHasDataModel(this._form);
+        const liveStatus = this.#liveComponentModelStatus(this.tokenInputTarget.name);
+        if (liveStatus.hasModel === true || (formHasLiveModel && liveStatus.hasModel !== false)) {
+            // Bind solved tokens with norender so <form data-model="*"> and getDataModelValue()=null LiveComponent forms receive the token without extra AJAX re-renders.
+            this.tokenInputTarget.dataset.model = `norender|${this.tokenInputTarget.name}`;
+            this._unboundInLiveForm = false;
+            this._syncValueAttr = false;
+        } else if (liveStatus.inLiveComponent) {
+            // Sync HTML value attribute for Idiomorph ExternalMutationTracker, and avoid bubbling unbound events when <form data-model="*"> is active.
+            this._syncValueAttr = true;
+            if (formHasLiveModel) {
+                this._unboundInLiveForm = true;
+            }
+        }
+    }
+
+    #liveComponentModelStatus(rawName) {
+        const elemProto = typeof Element !== 'undefined' ? Element : null;
+        const liveEl = this.#findLiveElement();
         if (!liveEl) {
             return { inLiveComponent: false, hasModel: null };
         }
@@ -1921,8 +2150,15 @@ export default class extends Controller {
             ? rawName
             : rawName.replace(/\[]$/, '').split('[').map((s) => s.replace(']', '')).join('.');
         const comp = liveEl.__component;
-        const store = (comp && typeof comp === 'object' && typeof comp.nodeType !== 'number') ? comp.valueStore : null;
-        if (store && typeof store.has === 'function') {
+        const store = (
+            comp
+            && typeof comp === 'object'
+            && !(typeof Node !== 'undefined' && comp instanceof Node)
+            && 'valueStore' in comp
+        )
+            ? comp.valueStore
+            : null;
+        if (store && typeof store === 'object' && typeof store.has === 'function') {
             try {
                 return { inLiveComponent: true, hasModel: Boolean(store.has(modelName)) };
             } catch {

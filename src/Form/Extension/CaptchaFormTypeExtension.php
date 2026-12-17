@@ -12,10 +12,12 @@ use Symfony\Component\Form\Extension\Core\Type\CollectionType;
 use Symfony\Component\Form\Extension\Core\Type\FormType;
 use Symfony\Component\Form\Form;
 use Symfony\Component\Form\FormBuilderInterface;
+use Symfony\Component\Form\FormConfigInterface;
 use Symfony\Component\Form\FormError;
 use Symfony\Component\Form\FormEvent;
 use Symfony\Component\Form\FormEvents;
 use Symfony\Component\Form\FormInterface;
+use Symfony\Component\Form\FormTypeInterface;
 use Symfony\Component\Form\RequestHandlerInterface;
 use Symfony\Component\Form\Util\ServerParams;
 use Symfony\Component\HttpFoundation\RequestStack;
@@ -706,7 +708,10 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
         return false;
     }
 
-    private static function isCaptchaOrHasDescendant(FormInterface $form, bool $includePrototypes): bool
+    /**
+     * @param array<string, true> $probedTypes
+     */
+    private static function isCaptchaOrHasDescendant(FormInterface $form, bool $includePrototypes, array $probedTypes = []): bool
     {
         if ($form->isDisabled()) {
             return false;
@@ -718,24 +723,134 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
             return false;
         }
 
-        return self::hasEnabledCaptchaDescendant($form, $includePrototypes);
+        return self::hasEnabledCaptchaDescendant($form, $includePrototypes, $probedTypes);
     }
 
-    private static function hasEnabledCaptchaDescendant(FormInterface $form, bool $includePrototypes = false): bool
+    /**
+     * @param array<string, true> $probedTypes
+     */
+    private static function hasEnabledCaptchaDescendant(FormInterface $form, bool $includePrototypes = false, array $probedTypes = []): bool
     {
         foreach ($form->all() as $child) {
-            if (self::isCaptchaOrHasDescendant($child, $includePrototypes)) {
+            if (self::isCaptchaOrHasDescendant($child, $includePrototypes, $probedTypes)) {
                 return true;
             }
         }
 
         if ($includePrototypes) {
-            $prototype = $form->getConfig()->getAttribute('prototype');
-            if ($prototype instanceof FormInterface && self::isCaptchaOrHasDescendant($prototype, true)) {
-                return true;
+            $config = $form->getConfig();
+            $prototype = $config->getAttribute('prototype');
+            if ($prototype instanceof FormInterface) {
+                if (self::isCaptchaOrHasDescendant($prototype, true, $probedTypes)) {
+                    return true;
+                }
+            } elseif ($config->hasOption('entry_type')) {
+                $entryOptions = $config->hasOption('entry_options') && is_array($config->getOption('entry_options'))
+                    ? $config->getOption('entry_options')
+                    : [];
+                if (self::entryTypeHasEnabledCaptcha($config, $config->getOption('entry_type'), $entryOptions, $probedTypes)) {
+                    return true;
+                }
+            }
+
+            $prototypes = $config->getAttribute('prototypes');
+            if (is_array($prototypes)) {
+                foreach ($prototypes as $proto) {
+                    if ($proto instanceof FormInterface && self::isCaptchaOrHasDescendant($proto, true, $probedTypes)) {
+                        return true;
+                    }
+                }
+            } elseif ($config->hasOption('entry_types')) {
+                $entryTypes = $config->getOption('entry_types');
+                if (is_array($entryTypes)) {
+                    $entryOptionsMap = $config->hasOption('entry_options') && is_array($config->getOption('entry_options'))
+                        ? $config->getOption('entry_options')
+                        : [];
+                    foreach ($entryTypes as $key => $entryType) {
+                        $perEntryOpts = is_array($entryOptionsMap[$key] ?? null) ? $entryOptionsMap[$key] : [];
+                        if (self::entryTypeHasEnabledCaptcha($config, $entryType, $perEntryOpts, $probedTypes)) {
+                            return true;
+                        }
+                    }
+                }
             }
         }
 
         return false;
+    }
+
+    /**
+     * @param array<mixed>        $options
+     * @param array<string, true> $probedTypes
+     */
+    private static function entryTypeHasEnabledCaptcha(
+        FormConfigInterface $parentConfig,
+        mixed $entryType,
+        array $options,
+        array $probedTypes,
+    ): bool {
+        if (!is_string($entryType) || $entryType === '' || isset($probedTypes[$entryType]) || ($options['disabled'] ?? false) === true) {
+            return false;
+        }
+        if (is_a($entryType, CaptchaType::class, true)) {
+            return true;
+        }
+        if (
+            str_starts_with($entryType, 'Symfony\\Component\\Form\\Extension\\Core\\Type\\')
+            && !in_array($entryType, [
+                FormType::class,
+                CollectionType::class,
+                'Symfony\\Component\\Form\\Extension\\Core\\Type\\PolymorphicCollectionType',
+                'Symfony\\Component\\Form\\Extension\\Core\\Type\\RepeatedType',
+            ], true)
+        ) {
+            return false;
+        }
+        if (!is_a($entryType, FormTypeInterface::class, true)) {
+            return false;
+        }
+
+        $probedTypes[$entryType] = true;
+        $factory = $parentConfig->getFormFactory();
+        /** @var array<string, mixed> $resolvedOptions */
+        $resolvedOptions = $options;
+        $probe = self::createEntryProbeForm($factory, $entryType, $resolvedOptions);
+        if ($probe === null) {
+            return false;
+        }
+
+        return self::isCaptchaOrHasDescendant($probe, true, $probedTypes);
+    }
+
+    /**
+     * @param class-string<FormTypeInterface> $entryType
+     * @param array<string, mixed>            $resolvedOptions
+     */
+    private static function createEntryProbeForm(
+        \Symfony\Component\Form\FormFactoryInterface $factory,
+        string $entryType,
+        array $resolvedOptions,
+    ): ?FormInterface {
+        try {
+            return $factory->createNamedBuilder('__name__', $entryType, null, $resolvedOptions)->getForm();
+        } catch (\Throwable) {
+        }
+        try {
+            return $factory->createNamedBuilder('__name__', $entryType, null, $resolvedOptions)
+                ->setAutoInitialize(false)
+                ->getForm();
+        } catch (\Throwable) {
+        }
+        try {
+            return $factory->createNamedBuilder('__name__', $entryType)->getForm();
+        } catch (\Throwable) {
+        }
+        try {
+            return $factory->createNamedBuilder('__name__', $entryType)
+                ->setAutoInitialize(false)
+                ->getForm();
+        } catch (\Throwable) {
+            return null;
+        }
     }
 }

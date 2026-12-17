@@ -19,10 +19,12 @@
             {%- endif -%}
         {%- endfor -%}
         {%- set attr_class = (attr.class is defined and attr.class is not same as(false) and attr.class is not same as(true)) ? attr.class : '' -%}
+        {%- set resolved_form_attr = (attr.form is defined and attr.form is not same as(false) and attr.form is not same as(true) and attr.form != '') ? (attr.form ~ '') : null -%}
         {%- set merged_widget_class = ((captcha_widget_class|default('')) ~ ' ' ~ attr_class)|trim -%}
         <twig:LiveUX:CaptchaWidget
             :form="captcha_form_code"
             :tokenName="full_name"
+            :formAttr="resolved_form_attr"
             :liveModel="is_live_form and full_name != '' ? full_name : null"
             :renderHoneypot="not is_live_form"
             :resetToken="captcha_token_used"
