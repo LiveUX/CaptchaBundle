@@ -2852,9 +2852,249 @@ test('Stimulus controller executes solveAltcha, #setToken, reset, and disconnect
             },
         });
         assert.equal(await streamCtrl.solveAltcha(), true, 'Locked response.body from APM wrapper must fall back cleanly to response.text()');
+
+        // WHATWG URL C0 control / ASCII tab-newline scheme bypass ("data\t:application/json,..." / "\x01data:...") must be rejected before fetch()
+        let fetchCalledOnControlUrl = false;
+        sandbox.fetch = async () => {
+            fetchCalledOnControlUrl = true;
+            return { ok: true, json: async () => JSON.parse(unboundCtrl.challengeValue) };
+        };
+        for (const maliciousUrl of [
+            `data\t:application/json,${unboundCtrl.challengeValue}`,
+            `\x01data:application/json,${unboundCtrl.challengeValue}`,
+            'blob\n:https://example.com/123',
+            'javascript\r:alert(1)',
+        ]) {
+            streamCtrl.reset();
+            streamCtrl.challengeUrlValue = maliciousUrl;
+            assert.equal(await streamCtrl.solveAltcha(), false, `Must reject WHATWG control-char scheme URL: ${JSON.stringify(maliciousUrl)}`);
+        }
+        assert.equal(fetchCalledOnControlUrl, false, 'fetch() must never be invoked for control-char obfuscated URL schemes');
     } finally {
         streamCtrl.disconnect();
         sandbox.fetch = prevFetchForStream;
+    }
+
+    // Pre-existing server-rendered Turnstile <script nonce="..."> must preserve its CSP nonce when replaced and must reuse in-flight server <script> under Trusted Types
+    {
+        const origQS = sandbox.document.querySelector;
+        const origQSA = sandbox.document.querySelectorAll;
+        const origCreateEl = sandbox.document.createElement;
+        const origDocHead = sandbox.document.head;
+        const origReadyState = sandbox.document.readyState;
+        try {
+            // (a) Stale pre-existing <script nonce="rAnd0m123"> replaced after readyState="complete" must preserve nonce="rAnd0m123" on replacement <script>
+            sandbox.window.turnstile = undefined;
+            sandbox.window.__liveuxCaptchaTurnstilePromise = null;
+            sandbox.document.readyState = 'complete';
+            let removedStale = false;
+            let appendedReplacement = null;
+            const headMock = {
+                tagName: 'HEAD',
+                removeChild: () => {
+                    removedStale = true;
+                },
+                appendChild: (node) => {
+                    appendedReplacement = node;
+                    sandbox.window.turnstile = {
+                        render: () => 'wid-nonced',
+                        remove: () => {},
+                        reset: () => {},
+                    };
+                    if (typeof node.onload === 'function') {
+                        node.onload();
+                    }
+                },
+            };
+            const staleNoncedScript = {
+                tagName: 'SCRIPT',
+                nonce: 'rAnd0m123',
+                dataset: {},
+                parentNode: headMock,
+                getAttribute: (k) => (k === 'nonce' ? 'rAnd0m123' : null),
+            };
+            sandbox.document.head = headMock;
+            sandbox.document.querySelector = (sel) => {
+                if (sel.includes('challenges.cloudflare.com/turnstile')) {
+                    return removedStale ? null : staleNoncedScript;
+                }
+                if (sel === 'head') {
+                    return headMock;
+                }
+                return null;
+            };
+            sandbox.document.querySelectorAll = () => [];
+            sandbox.document.createElement = (tag) => ({
+                tagName: String(tag).toUpperCase(),
+                dataset: {},
+                setAttribute: () => {},
+                replaceChildren: () => {},
+            });
+            const nonceWidget = createElementMock();
+            const nonceBox = createElementMock();
+            nonceBox.replaceChildren = () => {};
+            const nonceCtrl = new sandbox.CaptchaController(nonceWidget);
+            nonceCtrl.providerValue = 'turnstile';
+            nonceCtrl.hasSiteKeyValue = true;
+            nonceCtrl.siteKeyValue = '1x00000000000000000000AA';
+            nonceCtrl.hasTurnstileBoxTarget = true;
+            nonceCtrl.turnstileBoxTarget = nonceBox;
+            nonceCtrl.connect();
+            await new Promise((r) => setTimeout(r, 0));
+            assert.equal(appendedReplacement?.nonce, 'rAnd0m123', 'Replacement Turnstile script must inherit CSP nonce from replaced Turnstile script');
+            assert.equal(nonceCtrl._widgetId, 'wid-nonced');
+            nonceCtrl.disconnect();
+
+            // (b) Server-rendered <script> under Trusted Types (script.src setter throws) must attach load listener to existing <script> instead of failing
+            sandbox.window.turnstile = undefined;
+            sandbox.window.__liveuxCaptchaTurnstilePromise = null;
+            sandbox.document.readyState = 'interactive';
+            const serverScriptListeners = new Map();
+            let serverScriptRemoved = false;
+            const serverScript = {
+                tagName: 'SCRIPT',
+                dataset: {},
+                parentNode: {
+                    removeChild: () => {
+                        serverScriptRemoved = true;
+                    },
+                },
+                addEventListener: (type, fn) => serverScriptListeners.set(type, fn),
+            };
+            sandbox.document.querySelector = (sel) => (sel.includes('challenges.cloudflare.com/turnstile') ? serverScript : null);
+            sandbox.document.createElement = (tag) => {
+                const el = { tagName: String(tag).toUpperCase(), dataset: {} };
+                if (el.tagName === 'SCRIPT') {
+                    Object.defineProperty(el, 'src', {
+                        set() {
+                            throw new TypeError('TrustedScriptURL required');
+                        },
+                    });
+                }
+                return el;
+            };
+            const ttServerWidget = createElementMock();
+            const ttServerBox = createElementMock();
+            ttServerBox.replaceChildren = () => {};
+            const ttServerCtrl = new sandbox.CaptchaController(ttServerWidget);
+            ttServerCtrl.providerValue = 'turnstile';
+            ttServerCtrl.hasSiteKeyValue = true;
+            ttServerCtrl.siteKeyValue = '1x00000000000000000000AA';
+            ttServerCtrl.hasTurnstileBoxTarget = true;
+            ttServerCtrl.turnstileBoxTarget = ttServerBox;
+            ttServerCtrl.connect();
+            assert.equal(serverScriptRemoved, false, 'In-flight server-rendered Turnstile script must not be removed under Trusted Types');
+            assert.equal(typeof serverScriptListeners.get('load'), 'function');
+            sandbox.window.turnstile = {
+                render: () => 'wid-tt-server',
+                remove: () => {},
+                reset: () => {},
+            };
+            serverScriptListeners.get('load')();
+            await new Promise((r) => setTimeout(r, 0));
+            assert.equal(ttServerCtrl._widgetId, 'wid-tt-server', 'Turnstile must mount cleanly once server-rendered script fires load');
+            ttServerCtrl.disconnect();
+        } finally {
+            sandbox.document.querySelector = origQS;
+            sandbox.document.querySelectorAll = origQSA;
+            sandbox.document.createElement = origCreateEl;
+            sandbox.document.head = origDocHead;
+            sandbox.document.readyState = origReadyState;
+        }
+    }
+
+    // Shadow DOM external form="..." (form_attr) must resolve form via shadowRoot.getElementById() and trigger auto-solve on shadowRoot focusin
+    {
+        const shadowListeners = new Map();
+        const shadowFormListeners = new Map();
+        const shadowForm = {
+            tagName: 'FORM',
+            id: 'shadow_checkout',
+            addEventListener: (type, fn) => shadowFormListeners.set(type, fn),
+            removeEventListener: (type) => shadowFormListeners.delete(type),
+            contains: () => false,
+        };
+        const shadowRootMock = {
+            activeElement: null,
+            getElementById: (id) => (id === 'shadow_checkout' ? shadowForm : null),
+            addEventListener: (type, fn) => shadowListeners.set(type, fn),
+            removeEventListener: (type) => shadowListeners.delete(type),
+        };
+        const shadowWidget = createElementMock();
+        shadowWidget.getRootNode = () => shadowRootMock;
+        const shadowToken = createElementMock();
+        shadowToken.setAttribute('form', 'shadow_checkout');
+        shadowToken.getRootNode = () => shadowRootMock;
+        const shadowExternalInput = createElementMock();
+        shadowExternalInput.setAttribute('form', 'shadow_checkout');
+        const shadowCtrl = new sandbox.CaptchaController(shadowWidget);
+        shadowCtrl.providerValue = 'altcha';
+        shadowCtrl.modeValue = 'auto';
+        shadowCtrl.hasChallengeUrlValue = false;
+        shadowCtrl.hasChallengeValue = true;
+        shadowCtrl.challengeValue = unboundCtrl.challengeValue;
+        shadowCtrl.hasTokenInputTarget = true;
+        shadowCtrl.tokenInputTarget = shadowToken;
+        shadowCtrl.connect();
+        try {
+            assert.equal(shadowCtrl._form, shadowForm, 'Must resolve external form="shadow_checkout" via ShadowRoot.getElementById()');
+            assert.equal(shadowListeners.has('focusin'), true, 'Auto-mode external form widget inside ShadowRoot must listen for focusin on ShadowRoot');
+            shadowListeners.get('focusin')({ target: shadowExternalInput });
+            await shadowCtrl._solvePromise;
+            assert.ok(shadowToken.value !== '', 'Focusing external <input form="shadow_checkout"> inside ShadowRoot must trigger auto-solve');
+        } finally {
+            shadowCtrl.disconnect();
+        }
+        assert.equal(shadowListeners.has('focusin'), false, 'disconnect() must remove focusin listener from ShadowRoot');
+    }
+
+    // LiveComponent morph adding data-model onto previously unbound tokenInput inside <form data-model="*"> must clear _unboundInLiveForm so solved events bubble to LiveController
+    {
+        const morphBindHooks = new Map();
+        const morphBindLiveEl = createElementMock();
+        morphBindLiveEl.setAttribute('data-controller', 'live');
+        morphBindLiveEl.setAttribute('data-model', 'on(change)|*');
+        morphBindLiveEl.setAttribute('data-live-props-value', JSON.stringify({ step: 1 }));
+        morphBindLiveEl.__component = {
+            on: (hook, cb) => {
+                if (!morphBindHooks.has(hook)) morphBindHooks.set(hook, new Set());
+                morphBindHooks.get(hook).add(cb);
+            },
+            off: (hook, cb) => morphBindHooks.get(hook)?.delete(cb),
+        };
+        const morphBindWidget = createElementMock();
+        morphBindWidget.parentElement = morphBindLiveEl;
+        morphBindWidget.closest = (sel) => (String(sel).includes('live') ? morphBindLiveEl : null);
+        const morphBindToken = createElementMock();
+        morphBindToken.name = '_captcha_token';
+        morphBindToken.dataset = {};
+        morphBindToken.parentElement = morphBindWidget;
+        const morphBubbled = [];
+        morphBindToken.dispatchEvent = (ev) => {
+            morphBubbled.push(Boolean(ev.bubbles));
+            return true;
+        };
+        const morphBindCtrl = new sandbox.CaptchaController(morphBindWidget);
+        morphBindCtrl.providerValue = 'altcha';
+        morphBindCtrl.modeValue = 'checkbox';
+        morphBindCtrl.hasChallengeUrlValue = false;
+        morphBindCtrl.hasChallengeValue = true;
+        morphBindCtrl.challengeValue = unboundCtrl.challengeValue;
+        morphBindCtrl.hasTokenInputTarget = true;
+        morphBindCtrl.tokenInputTarget = morphBindToken;
+        morphBindCtrl.connect();
+        try {
+            assert.equal(morphBindCtrl._unboundInLiveForm, true);
+            // Step 2 morph binds tokenInput to LiveProp
+            morphBindToken.dataset.model = 'norender|captchaToken';
+            for (const cb of morphBindHooks.get('render:finished') || []) cb();
+            await new Promise((r) => setTimeout(r, 0));
+            assert.equal(morphBindCtrl._unboundInLiveForm, false, 'Acquiring dataset.model on morph must reset _unboundInLiveForm to false');
+            assert.equal(await morphBindCtrl.solveAltcha(), true);
+            assert.ok(morphBubbled.length >= 2 && morphBubbled.every((b) => b === true), 'Bound tokenInput must dispatch bubbling input/change events to LiveController');
+        } finally {
+            morphBindCtrl.disconnect();
+        }
     }
 });
 
@@ -3198,4 +3438,16 @@ test('Interactive playground index.html cancels in-flight ALTCHA worker solves o
     await byId.get('simCrossFormBtn').dispatch('click');
     await waitUntil(() => byId.get('metricPass')?.textContent === '4');
     assert.equal(byId.get('metricPass')?.textContent, '4', 'Cross-form simulator when provider is disabled must demonstrate skipped pass instead of asking to solve ALTCHA');
+
+    // (j) Switching ALTCHA mode to "invisible" and then switching Provider to "Turnstile" must keep #modeField visible outside #altchaOptions and reflect mode in #activeModeBadge
+    assert.ok(playgroundHtml.indexOf('id="modeField"') > 0 && playgroundHtml.indexOf('id="modeField"') < playgroundHtml.indexOf('id="altchaOptions"'), '#modeField must sit outside #altchaOptions so Turnstile can exit invisible mode');
+    const invisibleModeBtn = makePgEl('BUTTON');
+    invisibleModeBtn.dataset.mode = 'invisible';
+    await byId.get('providerSeg').dispatch('click', { target: altchaProviderBtn });
+    await byId.get('modeSeg').dispatch('click', { target: invisibleModeBtn });
+    const turnstileProviderBtn = makePgEl('BUTTON');
+    turnstileProviderBtn.dataset.provider = 'turnstile';
+    await byId.get('providerSeg').dispatch('click', { target: turnstileProviderBtn });
+    assert.equal(byId.get('modeField')?.style?.display, 'block', 'Widget mode selector (#modeField) must stay visible under Turnstile so users can exit invisible mode');
+    assert.equal(byId.get('activeModeBadge')?.textContent, 'Turnstile · invisible · normal · default', '#activeModeBadge must display active mode for Turnstile too');
 });

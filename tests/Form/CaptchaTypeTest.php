@@ -1592,6 +1592,222 @@ final class CaptchaTypeTest extends TestCase
             $workerStack->pop();
         }
 
+        // 9o. Nested CollectionType (CollectionType -> CollectionType -> entry_type with CaptchaType):
+        // (1) PATCH (clearMissing=false) omitting outer collection must preserve pre-populated inner entries and enforce CaptchaType.
+        // (2) Nested prototype-less (prototype=false) CollectionType must strip empty _hp_website extraData and reject filled honeypot on 0-entry submits.
+        $nestedPatchGridForm = $collectionFactory->createNamedBuilder('grid', FormType::class, [
+            'name' => 'Matrix',
+            'rows' => [
+                0 => [
+                    0 => ['title' => 'Existing Cell'],
+                ],
+            ],
+        ])
+            ->setMethod('PATCH')
+            ->add('name', TextType::class)
+            ->add('rows', \Symfony\Component\Form\Extension\Core\Type\CollectionType::class, [
+                'entry_type' => \Symfony\Component\Form\Extension\Core\Type\CollectionType::class,
+                'allow_add' => true,
+                'allow_delete' => true,
+                'entry_options' => [
+                    'entry_type' => $collectionEntryType::class,
+                    'allow_add' => true,
+                    'allow_delete' => true,
+                ],
+            ])
+            ->getForm();
+        $nestedPatchGridForm->submit(['name' => 'Attacker'], false);
+        self::assertFalse($nestedPatchGridForm->isValid(), 'Partial PATCH omitting outer nested CollectionType must still enforce inner CaptchaType.');
+        self::assertCount(1, $nestedPatchGridForm->getErrors(true));
+        /** @var array{name: string, rows: array<int, array<int, array{title: string}>>} $nestedPatchData */
+        $nestedPatchData = $nestedPatchGridForm->getData();
+        self::assertSame('Existing Cell', $nestedPatchData['rows'][0][0]['title'] ?? null, 'Partial PATCH omitting outer nested CollectionType must preserve pre-populated inner entries.');
+
+        $createNestedNoProtoCube = static fn () => $collectionFactory->createNamedBuilder('', FormType::class)
+            ->add('cube', \Symfony\Component\Form\Extension\Core\Type\CollectionType::class, [
+                'entry_type' => \Symfony\Component\Form\Extension\Core\Type\CollectionType::class,
+                'allow_add' => true,
+                'prototype' => false,
+                'entry_options' => [
+                    'entry_type' => \Symfony\Component\Form\Extension\Core\Type\CollectionType::class,
+                    'allow_add' => true,
+                    'prototype' => false,
+                    'entry_options' => [
+                        'entry_type' => $collectionEntryType::class,
+                        'allow_add' => true,
+                        'prototype' => false,
+                    ],
+                ],
+            ])
+            ->getForm();
+
+        $nestedNoProtoClean = $createNestedNoProtoCube();
+        $nestedNoProtoClean->submit(['cube' => [], '_hp_website' => '']);
+        self::assertSame([], $nestedNoProtoClean->getExtraData(), 'Nested prototype=false CollectionType must strip empty _hp_website from unnamed root form extraData.');
+        self::assertTrue($nestedNoProtoClean->isValid());
+
+        $nestedNoProtoSpam = $createNestedNoProtoCube();
+        $nestedNoProtoSpam->submit(['cube' => [], '_hp_website' => 'https://spam-bot.example']);
+        self::assertFalse($nestedNoProtoSpam->isValid(), 'Nested prototype=false CollectionType must enforce honeypot on 0-entry submission.');
+
+        // 9p. (1) Linear O(N) memoization across nestable prototype=false entry_types registries (preventing O(N!) factorial form-probe explosion)
+        //     and UnitEnum / object option differentiation in buildProbeSignature().
+        //     (2) Preserving non-CAPTCHA scalar sibling entries (e.g. TextType) bit-for-bit on partial PATCH (clearMissing=false).
+        $probeBuildCounter = 0;
+        $polyRegistry = [];
+        $polyContainerNoProtoType = new class extends \Symfony\Component\Form\AbstractType {
+            public function configureOptions(\Symfony\Component\OptionsResolver\OptionsResolver $resolver): void
+            {
+                $resolver->setDefaults([
+                    'entry_types' => [],
+                    'entry_options' => [],
+                ]);
+            }
+        };
+        $onBlockBuild = function (\Symfony\Component\Form\FormBuilderInterface $builder) use (&$probeBuildCounter, &$polyRegistry, $polyContainerNoProtoType): void {
+            ++$probeBuildCounter;
+            $builder->add('children', $polyContainerNoProtoType::class, ['entry_types' => $polyRegistry]);
+        };
+        $b1 = new class($onBlockBuild) extends \Symfony\Component\Form\AbstractType {
+            public function __construct(private readonly \Closure $cb)
+            {
+            }
+
+            public function buildForm(\Symfony\Component\Form\FormBuilderInterface $b, array $o): void
+            {
+                ($this->cb)($b);
+            }
+        };
+        $b2 = new class($onBlockBuild) extends \Symfony\Component\Form\AbstractType {
+            public function __construct(private readonly \Closure $cb)
+            {
+            }
+
+            public function buildForm(\Symfony\Component\Form\FormBuilderInterface $b, array $o): void
+            {
+                ($this->cb)($b);
+            }
+        };
+        $b3 = new class($onBlockBuild) extends \Symfony\Component\Form\AbstractType {
+            public function __construct(private readonly \Closure $cb)
+            {
+            }
+
+            public function buildForm(\Symfony\Component\Form\FormBuilderInterface $b, array $o): void
+            {
+                ($this->cb)($b);
+            }
+        };
+        $b4 = new class($onBlockBuild) extends \Symfony\Component\Form\AbstractType {
+            public function __construct(private readonly \Closure $cb)
+            {
+            }
+
+            public function buildForm(\Symfony\Component\Form\FormBuilderInterface $b, array $o): void
+            {
+                ($this->cb)($b);
+            }
+        };
+        $b5 = new class($onBlockBuild) extends \Symfony\Component\Form\AbstractType {
+            public function __construct(private readonly \Closure $cb)
+            {
+            }
+
+            public function buildForm(\Symfony\Component\Form\FormBuilderInterface $b, array $o): void
+            {
+                ($this->cb)($b);
+            }
+        };
+        $b6 = new class($onBlockBuild) extends \Symfony\Component\Form\AbstractType {
+            public function __construct(private readonly \Closure $cb)
+            {
+            }
+
+            public function buildForm(\Symfony\Component\Form\FormBuilderInterface $b, array $o): void
+            {
+                ($this->cb)($b);
+            }
+        };
+        $polyRegistry = [
+            'b1' => $b1::class,
+            'b2' => $b2::class,
+            'b3' => $b3::class,
+            'b4' => $b4::class,
+            'b5' => $b5::class,
+            'b6' => $b6::class,
+        ];
+        self::assertCount(6, array_unique($polyRegistry));
+        $enumConditionalType = new class extends \Symfony\Component\Form\AbstractType {
+            public function buildForm(\Symfony\Component\Form\FormBuilderInterface $builder, array $options): void
+            {
+                if (($options['provider_mode'] ?? null) === CaptchaProvider::ALTCHA) {
+                    $builder->add('captcha', CaptchaType::class, ['form_code' => 'profile']);
+                }
+            }
+
+            public function configureOptions(\Symfony\Component\OptionsResolver\OptionsResolver $resolver): void
+            {
+                $resolver->setDefaults(['provider_mode' => CaptchaProvider::DISABLED]);
+            }
+        };
+
+        $polyProbeFactory = Forms::createFormFactoryBuilder()
+            ->addExtension(new PreloadedExtension(
+                [new CaptchaType($verifier, $workerStack), $polyContainerNoProtoType, $b1, $b2, $b3, $b4, $b5, $b6, $enumConditionalType],
+                [FormType::class => [new CaptchaFormTypeExtension(null, $workerStack, null, null, $verifier)]],
+            ))
+            ->getFormFactory();
+
+        $layoutRoot = $polyProbeFactory->createNamedBuilder('', FormType::class)
+            ->add('blocks', $polyContainerNoProtoType::class, ['entry_types' => $polyRegistry])
+            ->getForm();
+        $layoutRoot->submit(['blocks' => []]);
+        self::assertLessThanOrEqual(24, $probeBuildCounter, 'Nestable prototype=false entry_types must memoize in O(N) instead of O(N!) permutations.');
+
+        $enumSpamForm = $polyProbeFactory->createNamedBuilder('', FormType::class)
+            ->add('blocks', $polyContainerNoProtoType::class, [
+                'entry_types' => [
+                    'readonly' => $enumConditionalType::class,
+                    'public' => $enumConditionalType::class,
+                ],
+                'entry_options' => [
+                    'readonly' => ['provider_mode' => CaptchaProvider::DISABLED],
+                    'public' => ['provider_mode' => CaptchaProvider::ALTCHA],
+                ],
+            ])
+            ->getForm();
+        $enumSpamForm->submit(['blocks' => [], '_hp_website' => 'https://spam-bot.example']);
+        self::assertFalse($enumSpamForm->isValid(), 'Distinct UnitEnum entry_options cases on the same entry_type class must not collide in buildProbeSignature().');
+
+        // Pre-populated scalar sibling entry alongside a CaptchaType entry in an allow_delete collection omitted on PATCH (clearMissing=false)
+        $patchTokForSibling = $this->solveChallenge($altcha->createChallenge(5000, 'profile'));
+        self::assertNotNull($patchTokForSibling);
+        $mixedCollectionBuilder = $polyProbeFactory->createNamedBuilder('post', FormType::class, [
+            'title' => 'Original Title',
+            'blocks' => [
+                0 => 'Important Existing Note',
+            ],
+        ])
+            ->setMethod('PATCH')
+            ->add('title', TextType::class)
+            ->add('blocks', \Symfony\Component\Form\Extension\Core\Type\CollectionType::class, [
+                'entry_type' => TextType::class,
+                'allow_delete' => true,
+            ]);
+        $mixedCollectionForm = $mixedCollectionBuilder->getForm();
+        $mixedCollectionForm->get('blocks')->add('1', CaptchaType::class, ['form_code' => 'profile']);
+        $patchSiblingReq = Request::create('/post', 'PATCH', ['_captcha_token' => $patchTokForSibling]);
+        $workerStack->push($patchSiblingReq);
+        try {
+            $mixedCollectionForm->submit(['title' => 'Updated Title'], false);
+            self::assertTrue($mixedCollectionForm->isValid());
+            /** @var array{title: string, blocks: array<int, ?string>} $mixedResult */
+            $mixedResult = $mixedCollectionForm->getData();
+            self::assertSame('Important Existing Note', $mixedResult['blocks'][0] ?? null, 'Partial PATCH omitting collection must not wipe non-CAPTCHA scalar sibling entries to null.');
+        } finally {
+            $workerStack->pop();
+        }
+
         // 10. Passing inherit_data=true or compound=true to CaptchaType fails fast at form build time
         try {
             $factory->createBuilder(CaptchaType::class, null, ['inherit_data' => true]);

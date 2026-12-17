@@ -722,17 +722,17 @@
           </div>
         </div>
 
-        <div id="altchaOptions">
-          <div class="field">
-            <div class="field-label"><span data-i18n="modeLabel">ALTCHA Mode</span></div>
-            <div class="seg seg--4" id="modeSeg">
-              <button type="button" data-mode="checkbox" class="active">checkbox</button>
-              <button type="button" data-mode="compact">compact</button>
-              <button type="button" data-mode="auto">auto</button>
-              <button type="button" data-mode="invisible">invisible</button>
-            </div>
+        <div class="field" id="modeField">
+          <div class="field-label"><span data-i18n="modeLabel">Widget Mode</span></div>
+          <div class="seg seg--4" id="modeSeg">
+            <button type="button" data-mode="checkbox" class="active">checkbox</button>
+            <button type="button" data-mode="compact">compact</button>
+            <button type="button" data-mode="auto">auto</button>
+            <button type="button" data-mode="invisible">invisible</button>
           </div>
+        </div>
 
+        <div id="altchaOptions">
           <div class="field">
             <div class="field-label">
               <span data-i18n="difficultyLabel">PoW Difficulty</span>
@@ -921,7 +921,7 @@
           subtitle: 'Interactive Zero-Backend Playground · Real Web Worker ALTCHA & Live Cloudflare Turnstile',
           configTitle: 'Configuration',
           providerLabel: 'Provider',
-          modeLabel: 'ALTCHA Mode',
+          modeLabel: 'Widget Mode',
           difficultyLabel: 'PoW Difficulty',
           tsKeyLabel: 'Official Cloudflare Test Key',
           tsSizeLabel: 'Turnstile Size',
@@ -977,7 +977,7 @@
           subtitle: 'Sunucusuz İnteraktif Oyun Alanı · Gerçek Web Worker ALTCHA ve Canlı Cloudflare Turnstile',
           configTitle: 'Yapılandırma',
           providerLabel: 'Sağlayıcı',
-          modeLabel: 'ALTCHA Modu',
+          modeLabel: 'Widget Modu',
           difficultyLabel: 'PoW Zorluğu',
           tsKeyLabel: 'Resmi Cloudflare Test Anahtarı',
           tsSizeLabel: 'Turnstile Boyutu',
@@ -1646,6 +1646,7 @@
         }
 
         mount.replaceChildren();
+        updateBadgesAndCode();
 
         if (state.provider === 'disabled') {
           const note = document.createElement('div');
@@ -1742,7 +1743,7 @@
         const badgeText = state.provider === 'altcha'
           ? `ALTCHA · ${state.mode} · ${state.skin}`
           : state.provider === 'turnstile'
-            ? `Turnstile · ${state.tsSize} · ${state.skin}`
+            ? `Turnstile · ${state.mode} · ${state.tsSize} · ${state.skin}`
             : `Disabled · Honeypot ${state.honeypotEnabled ? 'ON' : 'OFF'}`;
         $('activeModeBadge').textContent = badgeText;
 
@@ -1866,6 +1867,7 @@
         if (!btn) return;
         state.provider = btn.dataset.provider;
         $('providerSeg').querySelectorAll('button').forEach((b) => b.classList.toggle('active', b === btn));
+        $('modeField').style.display = state.provider === 'disabled' ? 'none' : 'block';
         $('altchaOptions').style.display = state.provider === 'altcha' ? 'block' : 'none';
         $('turnstileOptions').style.display = state.provider === 'turnstile' ? 'block' : 'none';
         void mountWidget();
