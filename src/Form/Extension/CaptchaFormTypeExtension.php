@@ -171,7 +171,7 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
                     $auxToken = $turnstileAux;
                 }
 
-                if ($hadInitially || $capturedHoneypot !== '' || $hasAuxToken || (!$hasCaptchaNow && $foundAuxKey)) {
+                if ($hasCaptchaNow || $capturedHoneypot !== '' || $hasAuxToken || $foundAuxKey) {
                     self::rootStateMap()[$form] = [
                         'honeypot' => $capturedHoneypot,
                         'honeypotField' => $honeypotField,
@@ -261,25 +261,9 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
                         $form->addError(new FormError($recorded['message']));
                     }
                 }
-
-                if ($form->isSynchronized() && $state['honeypot'] !== '' && !$state['honeypotHandled']) {
-                    self::markHoneypotHandled($form);
-                    $honeypotEnabled = true;
-                    if ($captchaVerifier !== null) {
-                        try {
-                            $honeypotEnabled = $captchaVerifier->getSettings()->honeypotEnabled;
-                        } catch (\Throwable) {
-                            $honeypotEnabled = true;
-                        }
-                    }
-                    if ($honeypotEnabled) {
-                        $message = $captchaVerifier !== null
-                            ? ($captchaVerifier->verify('', 'default', $requestStack?->getCurrentRequest()?->getClientIp(), $state['honeypot']) ?? 'Security verification failed. Please refresh the page and try again.')
-                            : 'Security verification failed. Please refresh the page and try again.';
-                        $form->addError(new FormError($message));
-                    }
-                }
             }
+
+            self::enforceUnhandledRootHoneypot($form, $state, $requestStack, $captchaVerifier, $tokenField, $honeypotField);
 
             if (count($form->getErrors(true)) === 0 && self::hasSkippedUnsynchronizedCaptchaSubform($form)) {
                 $form->addError(new FormError('Invalid form submission.'));
@@ -324,16 +308,80 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
     }
 
     /**
+     * @param ?array{
+     *     honeypot: string,
+     *     honeypotField: string,
+     *     honeypotHandled: bool,
+     *     hasAuxToken: bool,
+     *     auxToken: string,
+     *     tokenField: string,
+     *     auxTokenConsumed: bool,
+     *     hadCaptchaAtPreSubmit: bool,
+     *     hadCaptchaMounted: bool,
+     *     deferredStrip: bool,
+     *     spentTokens: array<string, true>,
+     *     childErrors: list<array{holder: \WeakReference<FormInterface>, message: string}>,
+     * } $state
+     */
+    private static function enforceUnhandledRootHoneypot(
+        FormInterface $form,
+        ?array $state,
+        ?RequestStack $requestStack,
+        ?CaptchaVerifier $captchaVerifier,
+        string $tokenField,
+        string $honeypotField,
+    ): void {
+        if (!$form->isSynchronized() || ($state !== null && $state['honeypotHandled'])) {
+            return;
+        }
+
+        $currentRequest = $requestStack?->getCurrentRequest();
+        $requestHoneypot = '';
+        if ($currentRequest !== null) {
+            if ($captchaVerifier !== null) {
+                $requestHoneypot = $captchaVerifier->extractHoneypotValue($currentRequest, $honeypotField, $tokenField);
+            } else {
+                $bag = in_array($currentRequest->getRealMethod(), ['GET', 'HEAD', 'OPTIONS', 'TRACE'], true)
+                    ? $currentRequest->query->all()
+                    : $currentRequest->request->all();
+                $raw = $bag[$honeypotField] ?? null;
+                if ($raw !== null && $raw !== '') {
+                    $requestHoneypot = is_string($raw) ? $raw : '__non_string_honeypot__';
+                }
+            }
+        }
+
+        $effectiveHoneypot = $requestHoneypot !== '' ? $requestHoneypot : ($state !== null ? $state['honeypot'] : '');
+        if ($effectiveHoneypot === '') {
+            return;
+        }
+
+        self::markHoneypotHandled($form);
+        $honeypotEnabled = true;
+        if ($captchaVerifier !== null) {
+            try {
+                $honeypotEnabled = $captchaVerifier->getSettings()->honeypotEnabled;
+            } catch (\Throwable) {
+                $honeypotEnabled = true;
+            }
+        }
+        if ($honeypotEnabled) {
+            $message = $captchaVerifier !== null
+                ? ($captchaVerifier->verify('', 'default', $currentRequest?->getClientIp(), $effectiveHoneypot) ?? 'Security verification failed. Please refresh the page and try again.')
+                : 'Security verification failed. Please refresh the page and try again.';
+            $form->addError(new FormError($message));
+        }
+    }
+
+    /**
      * @internal
      */
     public static function markHoneypotHandled(FormInterface $rootForm): void
     {
         $map = self::rootStateMap();
-        if (isset($map[$rootForm])) {
-            $entry = $map[$rootForm];
-            $entry['honeypotHandled'] = true;
-            $map[$rootForm] = $entry;
-        }
+        $entry = $map[$rootForm] ?? self::defaultRootStateEntry();
+        $entry['honeypotHandled'] = true;
+        $map[$rootForm] = $entry;
     }
 
     /**

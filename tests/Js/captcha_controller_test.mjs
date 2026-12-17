@@ -205,6 +205,7 @@ test('Stimulus controller executes solveAltcha, #setToken, reset, and disconnect
         },
         AbortController,
         TextEncoder,
+        TextDecoder,
         crypto,
         btoa,
         atob,
@@ -2705,6 +2706,84 @@ test('Stimulus controller executes solveAltcha, #setToken, reset, and disconnect
     } finally {
         expCtrl.disconnect();
     }
+
+    // Chunked ALTCHA challenge endpoint response without Content-Length exceeding 16 KB must cancel stream and fail closed without buffering unbounded bytes
+    let streamCancelled = false;
+    let extraChunksRead = 0;
+    const prevFetchForStream = sandbox.fetch;
+    sandbox.fetch = async () => ({
+        ok: true,
+        headers: { get: (h) => (h.toLowerCase() === 'content-type' ? 'application/json' : null) },
+        body: {
+            getReader() {
+                let step = 0;
+                return {
+                    async read() {
+                        step += 1;
+                        if (step === 1) {
+                            return { done: false, value: new Uint8Array(10000).fill(0x20) };
+                        }
+                        if (step === 2) {
+                            return { done: false, value: new Uint8Array(7000).fill(0x20) };
+                        }
+                        extraChunksRead += 1;
+                        return { done: true, value: undefined };
+                    },
+                    async cancel() {
+                        streamCancelled = true;
+                    },
+                };
+            },
+        },
+        async json() {
+            return JSON.parse(unboundCtrl.challengeValue);
+        },
+    });
+    const streamWidget = createElementMock();
+    const streamToken = createElementMock();
+    const streamCtrl = new sandbox.CaptchaController(streamWidget);
+    streamCtrl.providerValue = 'altcha';
+    streamCtrl.modeValue = 'checkbox';
+    streamCtrl.hasChallengeValue = false;
+    streamCtrl.hasChallengeUrlValue = true;
+    streamCtrl.challengeUrlValue = '/_captcha/altcha-challenge?form=login';
+    streamCtrl.hasTokenInputTarget = true;
+    streamCtrl.tokenInputTarget = streamToken;
+    streamCtrl.connect();
+    try {
+        assert.equal(await streamCtrl.solveAltcha(), false, 'Chunked response > 16 KB without Content-Length must reject');
+        assert.equal(streamCancelled, true, 'Reader must be cancelled as soon as cumulative bytes exceed 16 KB');
+        assert.equal(extraChunksRead, 0, 'Must stop reading immediately once 16 KB cap is exceeded');
+        assert.equal(streamWidget.classList.contains('liveux-captcha--error'), true);
+
+        // Valid multi-chunk UTF-8 JSON stream <= 16 KB without Content-Length must decode and solve cleanly
+        const validChallengeBytes = new TextEncoder().encode(unboundCtrl.challengeValue);
+        const mid = Math.floor(validChallengeBytes.length / 2);
+        sandbox.fetch = async () => ({
+            ok: true,
+            headers: { get: (h) => (h.toLowerCase() === 'content-type' ? 'application/json' : null) },
+            body: {
+                getReader() {
+                    let idx = 0;
+                    const parts = [validChallengeBytes.subarray(0, mid), validChallengeBytes.subarray(mid)];
+                    return {
+                        async read() {
+                            if (idx < parts.length) {
+                                return { done: false, value: parts[idx++] };
+                            }
+                            return { done: true, value: undefined };
+                        },
+                        async cancel() {},
+                    };
+                },
+            },
+        });
+        assert.equal(await streamCtrl.solveAltcha(), true, 'Valid multi-chunk JSON stream without Content-Length must solve cleanly');
+        assert.ok(streamToken.value !== '');
+    } finally {
+        streamCtrl.disconnect();
+        sandbox.fetch = prevFetchForStream;
+    }
 });
 
 test('Interactive playground index.html cancels in-flight ALTCHA worker solves on remount and handles missing-token simulator, in-flight submits, and copy double-clicks', async () => {
@@ -3034,4 +3113,17 @@ test('Interactive playground index.html cancels in-flight ALTCHA worker solves o
     await byId.get('demoForm').dispatch('submit');
     await waitUntil(() => byId.get('metricPass')?.textContent === '3');
     assert.equal(byId.get('metricPass')?.textContent, '3', 'Playground ALTCHA HMAC-SHA256 verification must pass when crypto.subtle is undefined');
+
+    // (i) Tampered signature on the same form ("login") must log reason="token_invalid" (not "scope_mismatch"), and disabled provider must allow simulator buttons without "Solve ALTCHA first"
+    const validDecoded = JSON.parse(atob(byId.get('captchaTokenInput').value));
+    validDecoded.signature = validDecoded.signature.startsWith('0') ? `1${validDecoded.signature.slice(1)}` : `0${validDecoded.signature.slice(1)}`;
+    byId.get('captchaTokenInput').value = btoa(JSON.stringify(validDecoded));
+    await byId.get('demoForm').dispatch('submit');
+    await waitUntil(() => byId.get('metricFail')?.textContent === '4');
+    assert.equal(byId.get('formAlert')?.textContent?.includes('scope') || false, false, 'Tampered signature on login form must not claim a login -> contact scope mismatch');
+
+    await byId.get('providerSeg').dispatch('click', { target: disabledProviderBtn });
+    await byId.get('simCrossFormBtn').dispatch('click');
+    await waitUntil(() => byId.get('metricPass')?.textContent === '4');
+    assert.equal(byId.get('metricPass')?.textContent, '4', 'Cross-form simulator when provider is disabled must demonstrate skipped pass instead of asking to solve ALTCHA');
 });

@@ -504,7 +504,7 @@ The Stimulus controller handles Turbo Drive (`turbo:before-cache` cleanup and `f
 
 If you use `CaptchaType` in a form with `ComponentWithFormTrait`, the token is checked only when a `#[LiveAction]` submits the form. `ComponentWithFormTrait` submits the form on every plain re-render, and checking the single-use token there would use it up before the user saves. When the root form carries `data-model` (added automatically by `ComponentWithFormTrait`), the form theme names the hidden token input after the field (`contact[captcha]`), adds `data-model="norender|contact[captcha]"` so solving CAPTCHA updates the LiveComponent value store with zero extra AJAX re-render requests, and omits the unbound honeypot input so `<form data-model="*">` never raises `Invalid model name` errors. When a `#[LiveAction]` save fails for another reason (for example an invalid email), the token has already been used, so the widget resets itself and the user verifies again. The widget also resets after a successful save.
 
-Add two writable `#[LiveProp]` fields and one error property to your LiveComponent:
+Alternatively, when rendering `<twig:LiveUX:CaptchaWidget />` directly inside a LiveComponent without `ComponentWithFormTrait`, add two writable `#[LiveProp]` fields and one error property to your LiveComponent:
 
 ```php
 use LiveUX\CaptchaBundle\Service\CaptchaVerifier;

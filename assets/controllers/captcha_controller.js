@@ -1720,12 +1720,52 @@ export default class extends Controller {
                 throw new Error('Challenge endpoint did not return JSON.');
             }
 
-            const contentLength = Number(response.headers?.get?.('content-length'));
-            if (Number.isFinite(contentLength) && contentLength > 16384) {
-                throw new Error('Challenge response exceeded maximum allowed size.');
+            const rawContentLength = response.headers?.get?.('content-length');
+            if (typeof rawContentLength === 'string' && rawContentLength.trim() !== '') {
+                const contentLength = Number(rawContentLength);
+                if (!Number.isFinite(contentLength) || contentLength < 0 || contentLength > 16384) {
+                    throw new Error('Challenge response exceeded maximum allowed size.');
+                }
             }
 
-            // Read the body inside the timeout window so a stalled response stream cannot hang the widget.
+            // Stream at most 16 KB inside the timeout window so chunked responses without Content-Length cannot exhaust memory or hang.
+            if (response.body && typeof response.body.getReader === 'function' && typeof TextDecoder !== 'undefined') {
+                const reader = response.body.getReader();
+                const decoder = new TextDecoder('utf-8');
+                let totalBytes = 0;
+                let jsonText = '';
+                while (true) {
+                    const { done, value } = await reader.read();
+                    if (done) {
+                        break;
+                    }
+                    if (value) {
+                        const chunk = value instanceof Uint8Array ? value : new Uint8Array(value);
+                        totalBytes += chunk.byteLength;
+                        if (totalBytes > 16384) {
+                            try {
+                                await reader.cancel();
+                            } catch {
+                                // ignore stream cancel errors
+                            }
+                            fetchController.abort();
+                            throw new Error('Challenge response exceeded maximum allowed size.');
+                        }
+                        jsonText += decoder.decode(chunk, { stream: true });
+                    }
+                }
+                jsonText += decoder.decode();
+                return JSON.parse(jsonText);
+            }
+
+            if (typeof response.text === 'function') {
+                const rawText = await response.text();
+                if (rawText.length > 16384) {
+                    throw new Error('Challenge response exceeded maximum allowed size.');
+                }
+                return JSON.parse(rawText);
+            }
+
             return await response.json();
         } finally {
             clearTimeout(fetchTimer);

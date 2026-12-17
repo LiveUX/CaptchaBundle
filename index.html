@@ -965,9 +965,10 @@
           alertVerified: 'Server verification PASSED. Single-use token consumed and marked in replay cache.',
           alertHoneypot: 'BLOCKED: Honeypot field (_hp_website) was filled by a bot.',
           alertMissing: 'BLOCKED: Please complete the security verification before submitting.',
+          alertInvalid: 'BLOCKED: Security verification token is invalid or expired.',
           alertReplay: 'BLOCKED: Single-use ALTCHA signature was already consumed (replay attack rejected).',
           alertScope: 'BLOCKED: Cryptographic HMAC scope mismatch (token bound to "login", rejected on "contact").',
-          alertNeedToken: 'Solve ALTCHA first so there is a real token to test against.',
+          alertNeedToken: 'Complete the CAPTCHA widget first so there is a real token to test against.',
           alertDisabledPass: 'Passed (CAPTCHA disabled, honeypot clean).',
           copyBtn: 'Copy',
           copied: 'Copied!',
@@ -1020,9 +1021,10 @@
           alertVerified: 'Sunucu doğrulaması BAŞARILI. Tek kullanımlık token tüketildi ve replay önbelleğine yazıldı.',
           alertHoneypot: 'ENGELLENDİ: Gizli honeypot alanı (_hp_website) bot tarafından dolduruldu.',
           alertMissing: 'ENGELLENDİ: Lütfen göndermeden önce güvenlik doğrulamasını tamamlayın.',
+          alertInvalid: 'ENGELLENDİ: Güvenlik doğrulama token\'ı geçersiz veya süresi dolmuş.',
           alertReplay: 'ENGELLENDİ: Bu tek kullanımlık ALTCHA imzası daha önce tüketildi (replay saldırısı reddedildi).',
           alertScope: 'ENGELLENDİ: Kriptografik HMAC kapsam uyuşmazlığı ("login" token\'ı "contact" formunda reddedildi).',
-          alertNeedToken: 'Test etmek için önce ALTCHA doğrulamasını bir kez çözün.',
+          alertNeedToken: 'Test etmek için önce CAPTCHA doğrulamasını bir kez tamamlayın.',
           alertDisabledPass: 'Geçti (CAPTCHA kapalı, honeypot temiz).',
           copyBtn: 'Kopyala',
           copied: 'Kopyalandı!',
@@ -1398,7 +1400,10 @@
           const sigInput = isScoped ? `${decoded.challenge}|${trimmedScope}` : decoded.challenge;
           const expectedSig = await hmacSha256Hex(sigInput, state.demoHmacSecret);
           if (expectedSig !== decoded.signature) {
-            return { ok: false, reason: 'scope_mismatch' };
+            const loginSig = isScoped && trimmedScope !== 'login'
+              ? await hmacSha256Hex(`${decoded.challenge}|login`, state.demoHmacSecret)
+              : '';
+            return { ok: false, reason: loginSig === decoded.signature ? 'scope_mismatch' : 'token_invalid' };
           }
           const computed = await sha256Hex(decoded.salt + decoded.number);
           if (computed !== decoded.challenge) {
@@ -1817,7 +1822,7 @@
               ? t('alertReplay')
               : result.reason === 'scope_mismatch'
                 ? t('alertScope')
-                : t('alertMissing');
+                : t('alertInvalid');
             showAlert('err', msg);
             addLog(false, overrideScope, 'altcha', result.reason, `scope=${overrideScope}`, dt);
             return;
@@ -2003,6 +2008,10 @@
       });
 
       $('simReplayBtn').addEventListener('click', async () => {
+        if (state.provider === 'disabled') {
+          await handleVerifySubmit('login', '');
+          return;
+        }
         const token = $('captchaTokenInput').value.trim() || state.lastPayload || '';
         if (!token) {
           showAlert('warn', t('alertNeedToken'));
@@ -2023,6 +2032,10 @@
       });
 
       $('simCrossFormBtn').addEventListener('click', async () => {
+        if (state.provider === 'disabled') {
+          await handleVerifySubmit('contact', '');
+          return;
+        }
         const token = $('captchaTokenInput').value.trim() || state.lastPayload || '';
         if (!token) {
           showAlert('warn', t('alertNeedToken'));

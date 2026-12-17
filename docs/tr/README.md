@@ -504,7 +504,7 @@ Stimulus controller, Turbo Drive (`turbo:before-cache` temizliği ve `form.reque
 
 `CaptchaType` alanını `ComponentWithFormTrait` kullanan bir formda kullanırsanız, token yalnızca formu bir `#[LiveAction]` gönderdiğinde kontrol edilir. `ComponentWithFormTrait` her yeniden render'da formu gönderir; tek kullanımlık token orada kontrol edilseydi kullanıcı kaydetmeden önce harcanırdı. Kök formda `data-model` bulunduğunda (`ComponentWithFormTrait` tarafından otomatik eklenir), form teması gizli token alanına form alanının adını verir (`contact[captcha]`), `data-model="norender|contact[captcha]"` ekleyerek CAPTCHA çözüldüğünde sunucuya gereksiz ek AJAX re-render isteği atılmasını engeller ve bağlı olmayan honeypot alanını gizleyerek `<form data-model="*">` üzerinde `Invalid model name` hatası oluşmasını önler. Bir `#[LiveAction]` kaydı başka bir nedenle başarısız olursa (örneğin geçersiz e-posta), token zaten harcanmıştır; bu yüzden widget kendini sıfırlar ve kullanıcı doğrulamayı tekrar yapar. Widget başarılı bir kayıttan sonra da sıfırlanır.
 
-LiveComponent sınıfınıza iki adet yazılabilir `#[LiveProp]` ve bir hata özelliği ekleyin:
+Alternatif olarak, `ComponentWithFormTrait` kullanmadan bir LiveComponent şablonunda doğrudan `<twig:LiveUX:CaptchaWidget />` bileşenini kullanıyorsanız sınıfınıza iki adet yazılabilir `#[LiveProp]` ve bir hata özelliği ekleyin:
 
 ```php
 use LiveUX\CaptchaBundle\Service\CaptchaVerifier;

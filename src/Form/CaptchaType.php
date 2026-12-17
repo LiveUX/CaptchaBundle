@@ -85,7 +85,7 @@ final class CaptchaType extends AbstractType
                 : '';
             $capturedHoneypot = CaptchaFormTypeExtension::getCapturedHoneypot($rootForm, $this->honeypotField);
             $honeypot = $requestHoneypot !== '' ? $requestHoneypot : $capturedHoneypot;
-            if ($capturedHoneypot !== '') {
+            if ($honeypot !== '') {
                 CaptchaFormTypeExtension::markHoneypotHandled($rootForm);
             }
 

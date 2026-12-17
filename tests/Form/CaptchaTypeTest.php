@@ -1534,6 +1534,64 @@ final class CaptchaTypeTest extends TestCase
         self::assertStringContainsString(':formAttr=', $latestFormTheme, 'Form theme must forward attr.form to CaptchaWidget formAttr prop.');
         self::assertSame(2, substr_count($latestWidgetTwig, 'form="{{ resolvedFormAttr }}"'), 'Both honeypot and hidden token inputs must render form="{{ resolvedFormAttr }}" when set.');
 
+        // 9n. Named root forms submitted with top-level _hp_website in Request must enforce honeypot even when 0 CollectionType items run CaptchaType::POST_SUBMIT (without duplicating errors when CaptchaType does run)
+        $namedHpFactory = Forms::createFormFactoryBuilder()
+            ->addExtension(new \Symfony\Component\Form\Extension\HttpFoundation\HttpFoundationExtension())
+            ->addExtension(new PreloadedExtension(
+                [new CaptchaType($verifier, $workerStack)],
+                [FormType::class => [new CaptchaFormTypeExtension(null, $workerStack, null, null, $verifier)]],
+            ))
+            ->getFormFactory();
+
+        $namedHpReq = Request::create('/order', 'POST', [
+            'order' => ['items' => []],
+            '_hp_website' => 'https://spam-bot.example',
+        ]);
+        $workerStack->push($namedHpReq);
+        try {
+            $namedZeroItemsForm = $namedHpFactory->createNamedBuilder('order', FormType::class)
+                ->add('items', \Symfony\Component\Form\Extension\Core\Type\CollectionType::class, [
+                    'entry_type' => $collectionEntryType::class,
+                    'allow_add' => true,
+                ])
+                ->getForm();
+            $namedZeroItemsForm->handleRequest($namedHpReq);
+            self::assertTrue($namedZeroItemsForm->isSubmitted());
+            self::assertFalse($namedZeroItemsForm->isValid(), 'Named root form with 0 submitted CollectionType items must reject top-level _hp_website from Request.');
+            self::assertCount(1, $namedZeroItemsForm->getErrors(true));
+
+            $namedDynAddedForm = $namedHpFactory->createNamedBuilder('order', FormType::class)
+                ->addEventListener(\Symfony\Component\Form\FormEvents::PRE_SUBMIT, static function (\Symfony\Component\Form\FormEvent $e) use ($collectionEntryType): void {
+                    $e->getForm()->add('items', \Symfony\Component\Form\Extension\Core\Type\CollectionType::class, [
+                        'entry_type' => $collectionEntryType::class,
+                        'allow_add' => true,
+                    ]);
+                })
+                ->getForm();
+            $namedDynAddedForm->handleRequest($namedHpReq);
+            self::assertFalse($namedDynAddedForm->isValid(), 'Named root form that adds a CollectionType in PRE_SUBMIT with 0 items must also reject top-level _hp_website.');
+            self::assertCount(1, $namedDynAddedForm->getErrors(true));
+        } finally {
+            $workerStack->pop();
+        }
+
+        $namedDirectHpReq = Request::create('/contact', 'POST', [
+            'contact' => ['name' => 'Bot', 'captcha' => ''],
+            '_hp_website' => 'https://spam-bot.example',
+        ]);
+        $workerStack->push($namedDirectHpReq);
+        try {
+            $namedDirectForm = $namedHpFactory->createNamedBuilder('contact', FormType::class)
+                ->add('name', TextType::class)
+                ->add('captcha', CaptchaType::class, ['form_code' => 'profile'])
+                ->getForm();
+            $namedDirectForm->handleRequest($namedDirectHpReq);
+            self::assertFalse($namedDirectForm->isValid());
+            self::assertCount(1, $namedDirectForm->getErrors(true), 'Top-level _hp_website handled by CaptchaType child must not also attach a duplicate error on root form.');
+        } finally {
+            $workerStack->pop();
+        }
+
         // 10. Passing inherit_data=true or compound=true to CaptchaType fails fast at form build time
         try {
             $factory->createBuilder(CaptchaType::class, null, ['inherit_data' => true]);
