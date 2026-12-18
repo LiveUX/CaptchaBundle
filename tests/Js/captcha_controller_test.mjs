@@ -825,6 +825,41 @@ test('Stimulus controller executes solveAltcha, #setToken, reset, and disconnect
         assert.equal(errMsg.hidden, false);
         errCtrl.reset();
         assert.equal(errMsg.hidden, true);
+
+        // LiveComponent resetNonce error in auto/invisible mode must NOT immediately auto-solve and erase serverError
+        errCtrl.modeValue = 'auto';
+        errCtrl.hasChallengeUrlValue = false;
+        errCtrl.hasChallengeValue = true;
+        errCtrl.challengeValue = JSON.stringify({
+            algorithm: 'SHA-256',
+            challenge: crypto.createHash('sha256').update(cspSalt + 5).digest('hex'),
+            maxnumber: 50,
+            salt: cspSalt,
+            signature: signatureHex,
+        });
+        errCtrl.challengeValueChanged();
+        errCtrl.serverErrorValue = 'Security verification failed.';
+        errCtrl.resetNonceValueChanged('nonce-auto-err-1');
+        assert.equal(errRoot.classList.contains('liveux-captcha--error'), true, 'Error class must stay set after resetNonce in auto mode');
+        assert.equal(errRoot.classList.contains('liveux-captcha--loading'), false, 'resetNonce with serverError must not immediately start loading in auto mode');
+        assert.equal(errCtrl._solvePromise, null, 'resetNonce with serverError must not kick off auto-solve that wipes the error');
+        assert.equal(errMsg.textContent, 'Security verification failed.');
+        assert.equal(errMsg.hidden, false);
+
+        // Turbo 8 morph-element must clear stale loading/verified state when token is empty and no solve is active
+        errCtrl.modeValue = 'checkbox';
+        errCtrl.serverErrorValue = '';
+        errCtrl.tokenInputTarget.value = '';
+        errCtrl._solvePromise = null;
+        errRoot.classList.remove('liveux-captcha--error');
+        errRoot.classList.add('liveux-captcha--loading');
+        errCtrl._onTurboMorphElement({ target: errRoot });
+        await new Promise((r) => queueMicrotask(r));
+        assert.equal(errRoot.classList.contains('liveux-captcha--loading'), false, 'turbo:morph-element must clear stale loading class when token is empty');
+        errRoot.classList.add('liveux-captcha--verified');
+        errCtrl._onTurboMorphElement({ target: errRoot });
+        await new Promise((r) => queueMicrotask(r));
+        assert.equal(errRoot.classList.contains('liveux-captcha--verified'), false, 'turbo:morph-element must clear stale verified class when token is empty');
     } finally {
         errCtrl.disconnect();
     }
@@ -3450,4 +3485,11 @@ test('Interactive playground index.html cancels in-flight ALTCHA worker solves o
     await byId.get('providerSeg').dispatch('click', { target: turnstileProviderBtn });
     assert.equal(byId.get('modeField')?.style?.display, 'block', 'Widget mode selector (#modeField) must stay visible under Turnstile so users can exit invisible mode');
     assert.equal(byId.get('activeModeBadge')?.textContent, 'Turnstile · invisible · normal · default', '#activeModeBadge must display active mode for Turnstile too');
+
+    // (k) Playground Turnstile loader must remove failed scripts, enforce timeout watchdog, validate render() widget id, and avoid dead lastChallenge state
+    assert.equal(playgroundHtml.includes('lastChallenge'), false, 'Unused state.lastChallenge property should be removed from index.html');
+    assert.equal(playgroundHtml.includes('s.remove()'), true, 'loadTurnstile() must remove failed script tags from <head>');
+    assert.equal(playgroundHtml.includes('clearTimeout(watchdog)'), true, 'loadTurnstile() must clear its timeout watchdog on settle');
+    assert.match(playgroundHtml, /ts\.render\(box, tsOptions\)[\s\S]{0,160}state\.turnstileWidgetId =/, 'index.html must validate ts.render() return value before assigning state.turnstileWidgetId');
+    assert.equal(playgroundHtml.includes("id === undefined || id === null || id === ''"), true, 'index.html must reject empty/null/undefined Turnstile widget IDs');
 });

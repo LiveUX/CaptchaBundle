@@ -249,7 +249,7 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
                 || $state['auxTokenConsumed']
                 || $state['spentTokens'] !== []
                 || $state['childErrors'] !== []
-            )) || self::hasEnabledCaptchaDescendant($form, true);
+            )) || self::hasEnabledCaptchaDescendant($form, false);
             if (!$hasCaptcha) {
                 return;
             }

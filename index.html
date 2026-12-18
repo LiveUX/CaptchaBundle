@@ -1048,7 +1048,6 @@
         passCount: 0,
         failCount: 0,
         lastPayload: null,
-        lastChallenge: null,
         usedSignatures: new Set(),
         turnstileWidgetId: null,
         solving: false,
@@ -1426,18 +1425,37 @@
         if (turnstilePromise) return turnstilePromise;
         turnstilePromise = new Promise((resolve, reject) => {
           const s = document.createElement('script');
+          let settled = false;
+          const watchdog = setTimeout(() => {
+            if (settled) return;
+            settled = true;
+            turnstilePromise = null;
+            s.remove();
+            reject(new Error('Load timeout'));
+          }, 15000);
           s.src = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit';
           s.async = true;
           s.defer = true;
           s.onload = () => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(watchdog);
             if (window.turnstile) {
               resolve(window.turnstile);
             } else {
               turnstilePromise = null;
+              s.remove();
               reject(new Error('No turnstile'));
             }
           };
-          s.onerror = () => { turnstilePromise = null; reject(new Error('Load error')); };
+          s.onerror = () => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(watchdog);
+            turnstilePromise = null;
+            s.remove();
+            reject(new Error('Load error'));
+          };
           document.head.appendChild(s);
         });
         return turnstilePromise;
@@ -1574,7 +1592,6 @@
             try {
               const challengeData = await createSignedChallenge(state.difficulty, state.scopeEnabled ? 'login' : null);
               if (isCancelled()) return false;
-              state.lastChallenge = challengeData;
               const found = await solveChallengeInWorker(challengeData, isCancelled);
               if (isCancelled()) return false;
               const elapsed = performance.now() - t0;
@@ -1725,7 +1742,11 @@
             if (state.mode === 'invisible') {
               tsOptions.appearance = 'interaction-only';
             }
-            state.turnstileWidgetId = ts.render(box, tsOptions);
+            const id = ts.render(box, tsOptions);
+            if (id === undefined || id === null || id === '') {
+              throw new Error('Invalid widget id');
+            }
+            state.turnstileWidgetId = id;
           } catch {
             if (seq !== mountSeq || !box.isConnected) return;
             root.classList.add('liveux-captcha--error');

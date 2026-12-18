@@ -815,7 +815,12 @@ export default class extends Controller {
     resetNonceValueChanged(value) {
         if (this._disconnected === false && value) {
             const message = this.serverErrorValue || '';
-            this.reset();
+            this._skipResetAutoSolve = Boolean(message);
+            try {
+                this.reset();
+            } finally {
+                this._skipResetAutoSolve = false;
+            }
             if (message) {
                 this._preserveResetError = true;
                 this.element.classList.add('liveux-captcha--error');
@@ -1060,6 +1065,18 @@ export default class extends Controller {
                     && this._solvePromise === null
                     && (!this.hasTokenInputTarget || this.tokenInputTarget.value === '')
                 ) {
+                    if (
+                        this.element.classList.contains('liveux-captcha--loading')
+                        || this.element.classList.contains('liveux-captcha--verified')
+                    ) {
+                        const preservedError = this.hasServerErrorValue && this.serverErrorValue ? this.serverErrorValue : '';
+                        this.#setAltchaState('idle', this.labelIdleValue, this.statusIdleValue);
+                        if (preservedError) {
+                            this._hasActiveServerError = true;
+                            this.element.classList.add('liveux-captcha--error');
+                            this.#showMessage(preservedError);
+                        }
+                    }
                     this.#rearmAutoAltchaIfNeeded();
                 }
             });
@@ -1438,8 +1455,8 @@ export default class extends Controller {
             this.#setAltchaState('idle', this.labelIdleValue, this.statusIdleValue);
             const mode = this.#resolvedMode();
             if (!this._disconnected && (mode === 'auto' || mode === 'invisible')) {
-                if (this.#isDisabled()) {
-                    this.#rearmAutoAltchaIfNeeded();
+                if (this._skipResetAutoSolve || this.#isDisabled()) {
+                    this.#armAutoFocusListeners();
                 } else {
                     void this.solveAltcha();
                 }
@@ -2080,26 +2097,33 @@ export default class extends Controller {
         docCall('removeEventListener', evtProto, 'focusin', this._onDocFocus);
     }
 
+    #armAutoFocusListeners() {
+        if (!this._form) {
+            return;
+        }
+        const evtProto = typeof EventTarget !== 'undefined' ? EventTarget : null;
+        this.#disarmAutoFocusListeners();
+        getUnclobberedMethod(this._form, 'addEventListener', evtProto)?.call(this._form, 'focusin', this._onFormFocus);
+        if (this._hasExternalFormAttr) {
+            const customRoot = getCustomRootNode(this.element);
+            if (customRoot && typeof customRoot.addEventListener === 'function') {
+                this._focusRoot = customRoot;
+                getUnclobberedMethod(customRoot, 'addEventListener', evtProto)?.call(customRoot, 'focusin', this._onDocFocus);
+            } else {
+                this._focusRoot = document;
+                docCall('addEventListener', evtProto, 'focusin', this._onDocFocus);
+            }
+        }
+    }
+
     #rearmAutoAltchaIfNeeded() {
         const mode = this.#resolvedMode();
         if ((mode !== 'auto' && mode !== 'invisible') || (this.hasTokenInputTarget && this.tokenInputTarget.value !== '')) {
             return;
         }
-        const evtProto = typeof EventTarget !== 'undefined' ? EventTarget : null;
         const activeEl = getActiveElementFor(this.element);
         if (this._form && (this.#isDisabled() || !(activeEl && this.#belongsToForm(activeEl)))) {
-            this.#disarmAutoFocusListeners();
-            getUnclobberedMethod(this._form, 'addEventListener', evtProto)?.call(this._form, 'focusin', this._onFormFocus);
-            if (this._hasExternalFormAttr) {
-                const customRoot = getCustomRootNode(this.element);
-                if (customRoot && typeof customRoot.addEventListener === 'function') {
-                    this._focusRoot = customRoot;
-                    getUnclobberedMethod(customRoot, 'addEventListener', evtProto)?.call(customRoot, 'focusin', this._onDocFocus);
-                } else {
-                    this._focusRoot = document;
-                    docCall('addEventListener', evtProto, 'focusin', this._onDocFocus);
-                }
-            }
+            this.#armAutoFocusListeners();
         } else {
             void this.solveAltcha();
         }

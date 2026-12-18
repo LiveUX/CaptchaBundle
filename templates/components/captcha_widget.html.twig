@@ -12,7 +12,7 @@
 {% if this.honeypotEnabled %}
     {% set hpInputId = this.honeypotInputId %}
     <div aria-hidden="true" hidden class="liveux-captcha__honeypot">
-        <label for="{{ hpInputId }}">{{ 'widget.honeypot.label'|trans }}</label>
+        <label for="{{ hpInputId }}">{{ 'widget.honeypot.label'|trans({}, 'LiveUXCaptchaBundle', this.locale) }}</label>
         <input
             id="{{ hpInputId }}"
             type="text"
@@ -44,7 +44,7 @@
         data-liveux--captcha-mode-value="{{ widgetMode }}"
         data-liveux--captcha-theme-value="{{ widgetTheme }}"
         data-liveux--captcha-locale-value="{{ widgetLocale }}"
-        data-liveux--captcha-error-missing-value="{{ 'error.token_missing'|trans }}"
+        data-liveux--captcha-error-missing-value="{{ 'error.token_missing'|trans({}, 'LiveUXCaptchaBundle', this.locale) }}"
         {% set resetNonce = this.resetNonce %}
         {% if resetNonce %}
             data-liveux--captcha-reset-nonce-value="{{ resetNonce }}"
@@ -55,16 +55,16 @@
         {% if provider.value == 'turnstile' %}
             data-liveux--captcha-site-key-value="{{ settings.turnstileSiteKey|default('')|trim }}"
             data-liveux--captcha-turnstile-size-value="{{ widgetTurnstileSize }}"
-            data-liveux--captcha-turnstile-error-value="{{ 'widget.turnstile.load_error'|trans }}"
+            data-liveux--captcha-turnstile-error-value="{{ 'widget.turnstile.load_error'|trans({}, 'LiveUXCaptchaBundle', this.locale) }}"
         {% elseif provider.value == 'altcha' %}
-            data-liveux--captcha-label-idle-value="{{ 'widget.altcha.label_idle'|trans }}"
-            data-liveux--captcha-status-idle-value="{{ 'widget.altcha.status_idle'|trans }}"
-            data-liveux--captcha-label-loading-value="{{ 'widget.altcha.label_loading'|trans }}"
-            data-liveux--captcha-status-loading-value="{{ 'widget.altcha.status_loading'|trans }}"
-            data-liveux--captcha-label-verified-value="{{ 'widget.altcha.label_verified'|trans }}"
-            data-liveux--captcha-status-verified-value="{{ 'widget.altcha.status_verified'|trans }}"
-            data-liveux--captcha-label-error-value="{{ 'widget.altcha.label_error'|trans }}"
-            data-liveux--captcha-status-error-value="{{ 'widget.altcha.status_error'|trans }}"
+            data-liveux--captcha-label-idle-value="{{ 'widget.altcha.label_idle'|trans({}, 'LiveUXCaptchaBundle', this.locale) }}"
+            data-liveux--captcha-status-idle-value="{{ 'widget.altcha.status_idle'|trans({}, 'LiveUXCaptchaBundle', this.locale) }}"
+            data-liveux--captcha-label-loading-value="{{ 'widget.altcha.label_loading'|trans({}, 'LiveUXCaptchaBundle', this.locale) }}"
+            data-liveux--captcha-status-loading-value="{{ 'widget.altcha.status_loading'|trans({}, 'LiveUXCaptchaBundle', this.locale) }}"
+            data-liveux--captcha-label-verified-value="{{ 'widget.altcha.label_verified'|trans({}, 'LiveUXCaptchaBundle', this.locale) }}"
+            data-liveux--captcha-status-verified-value="{{ 'widget.altcha.status_verified'|trans({}, 'LiveUXCaptchaBundle', this.locale) }}"
+            data-liveux--captcha-label-error-value="{{ 'widget.altcha.label_error'|trans({}, 'LiveUXCaptchaBundle', this.locale) }}"
+            data-liveux--captcha-status-error-value="{{ 'widget.altcha.status_error'|trans({}, 'LiveUXCaptchaBundle', this.locale) }}"
             {% set inlineChallenge = this.inlineChallengeJson %}
             {% set challengeUrl = this.challengeUrl %}
             {% if inlineChallenge %}
@@ -90,7 +90,7 @@
         <div data-live-ignore>
             {% if provider.value == 'turnstile' %}
                 <div data-liveux--captcha-target="turnstileBox" class="liveux-captcha__turnstile">
-                    <span class="liveux-captcha__turnstile-loading">{{ 'widget.turnstile.loading'|trans }}</span>
+                    <span class="liveux-captcha__turnstile-loading">{{ 'widget.turnstile.loading'|trans({}, 'LiveUXCaptchaBundle', this.locale) }}</span>
                 </div>
             {% elseif provider.value == 'altcha' %}
                 <button
@@ -121,8 +121,8 @@
                             <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>
                         </span>
                         <span class="liveux-captcha__text">
-                            <span data-liveux--captcha-target="altchaLabel" class="liveux-captcha__label">{{ 'widget.altcha.label_idle'|trans }}</span>
-                            <span data-liveux--captcha-target="altchaStatus" class="liveux-captcha__status" aria-live="polite">{{ 'widget.altcha.status_idle'|trans }}</span>
+                            <span data-liveux--captcha-target="altchaLabel" class="liveux-captcha__label">{{ 'widget.altcha.label_idle'|trans({}, 'LiveUXCaptchaBundle', this.locale) }}</span>
+                            <span data-liveux--captcha-target="altchaStatus" class="liveux-captcha__status" aria-live="polite">{{ 'widget.altcha.status_idle'|trans({}, 'LiveUXCaptchaBundle', this.locale) }}</span>
                         </span>
                     </span>
                     <span class="liveux-captcha__badge">

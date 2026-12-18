@@ -1816,6 +1816,18 @@ final class CaptchaTypeTest extends TestCase
             $this->addToAssertionCount(1);
         }
 
+        // 11. Non-CAPTCHA root form with prototype=false PolymorphicCollectionType must not re-probe prototypes in POST_SUBMIT
+        $probeBuildCounter = 0;
+        $nonCaptchaRoot = $polyProbeFactory->createNamedBuilder('non_captcha', FormType::class)
+            ->add('blocks', $polyContainerNoProtoType::class, ['entry_types' => $polyRegistry])
+            ->getForm();
+        $nonCaptchaRoot->submit(['blocks' => []]);
+        self::assertSame(12, $probeBuildCounter, 'Non-CAPTCHA root form must skip prototype probing in POST_SUBMIT (2 * 6 = 12, not 3 * 6 = 18).');
+
+        // 12. CaptchaWidget template must pass explicit locale to |trans calls
+        $widgetTemplate = (string) file_get_contents(dirname(__DIR__, 2) . '/templates/components/captcha_widget.html.twig');
+        self::assertSame(0, preg_match('/\|trans(?![\s\S]{0,1}\()/', $widgetTemplate), 'All |trans filters in captcha_widget.html.twig must pass explicit this.locale.');
+
         $this->expectException(InvalidOptionsException::class);
         $factory->createBuilder(CaptchaType::class, null, ['compound' => true]);
     }
