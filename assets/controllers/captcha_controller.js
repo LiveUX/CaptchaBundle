@@ -705,8 +705,8 @@ export default class extends Controller {
                 } catch {
                     // ignore cleanup errors
                 }
-                this._widgetId = null;
             }
+            this._widgetId = null;
             this.#setToken('');
             this.#showMessage('');
             this.element.classList.remove(
@@ -1078,6 +1078,22 @@ export default class extends Controller {
                         }
                     }
                     this.#rearmAutoAltchaIfNeeded();
+                } else if (
+                    activeProvider === 'altcha'
+                    && this.hasTokenInputTarget
+                    && this.tokenInputTarget.value !== ''
+                    && this._tokenExpiresAt === null
+                ) {
+                    const existingSalt = this.#extractSaltFromPayload(this.tokenInputTarget.value);
+                    const hasEndpoint = this.hasChallengeUrlValue && Boolean(this.challengeUrlValue);
+                    if (existingSalt && (!hasEndpoint || this.#isChallengeFresh(existingSalt, 5))) {
+                        this._lastSolvedToken = this.tokenInputTarget.value;
+                        this.#scheduleTokenExpiry(existingSalt);
+                    } else if (existingSalt) {
+                        this.#setToken('');
+                        this.#setAltchaState('idle', this.labelIdleValue, this.statusIdleValue);
+                        this.#rearmAutoAltchaIfNeeded();
+                    }
                 }
             });
         };
@@ -1493,8 +1509,8 @@ export default class extends Controller {
                 } catch {
                     // ignore cleanup errors
                 }
-                this._widgetId = null;
             }
+            this._widgetId = null;
             if (this.hasTurnstileBoxTarget) {
                 this.turnstileBoxTarget.replaceChildren();
             }
@@ -2095,6 +2111,7 @@ export default class extends Controller {
             getUnclobberedMethod(this._focusRoot, 'removeEventListener', evtProto)?.call(this._focusRoot, 'focusin', this._onDocFocus);
         }
         docCall('removeEventListener', evtProto, 'focusin', this._onDocFocus);
+        this._focusRoot = null;
     }
 
     #armAutoFocusListeners() {
@@ -2130,10 +2147,44 @@ export default class extends Controller {
     }
 
     #isDisabled() {
-        return Boolean(
+        if (
             (this.hasTokenInputTarget && (this.tokenInputTarget.disabled || this.tokenInputTarget.matches?.(':disabled')))
             || (this.hasAltchaButtonTarget && (this.altchaButtonTarget.disabled || this.altchaButtonTarget.matches?.(':disabled')))
-        );
+        ) {
+            return true;
+        }
+        // Hidden token inputs do not match :disabled inside <fieldset disabled> (HTML Living Standard),
+        // so Turnstile widgets (which lack altchaButtonTarget) must walk ancestor fieldsets explicitly.
+        if (!this.hasAltchaButtonTarget) {
+            let child = this.element;
+            let parent = getParentElement(child);
+            let depth = 0;
+            while (parent && depth < 64) {
+                if (typeof parent.tagName === 'string' && parent.tagName.toUpperCase() === 'FIELDSET') {
+                    const hasDisabledAttr = Boolean(
+                        parent.disabled === true
+                        || (typeof parent.hasAttribute === 'function' && parent.hasAttribute('disabled'))
+                    );
+                    if (hasDisabledAttr) {
+                        const firstEl = parent.firstElementChild;
+                        const isInsideFirstLegend = Boolean(
+                            firstEl
+                            && typeof firstEl.tagName === 'string'
+                            && firstEl.tagName.toUpperCase() === 'LEGEND'
+                            && (firstEl === child || firstEl.contains?.(child))
+                        );
+                        if (!isInsideFirstLegend) {
+                            return true;
+                        }
+                    }
+                }
+                child = parent;
+                parent = getParentElement(child);
+                depth += 1;
+            }
+        }
+
+        return false;
     }
 
     #renderTurnstileLoadError() {

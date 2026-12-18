@@ -860,6 +860,75 @@ test('Stimulus controller executes solveAltcha, #setToken, reset, and disconnect
         errCtrl._onTurboMorphElement({ target: errRoot });
         await new Promise((r) => queueMicrotask(r));
         assert.equal(errRoot.classList.contains('liveux-captcha--verified'), false, 'turbo:morph-element must clear stale verified class when token is empty');
+
+        // Turbo 8 morph-element on an already-solved ALTCHA widget must restore _tokenExpiresAt and _expiryTimer
+        const freshSalt = `11223344556677889900aabb?expires=${Math.floor(Date.now() / 1000) + 300}&s=1&`;
+        errCtrl.tokenInputTarget.value = btoa(JSON.stringify({
+            algorithm: 'SHA-256',
+            challenge: 'a'.repeat(64),
+            number: 1,
+            salt: freshSalt,
+            signature: signatureHex,
+        }));
+        errCtrl._onTurboMorphElement({ target: errRoot });
+        await new Promise((r) => queueMicrotask(r));
+        assert.ok(errCtrl._tokenExpiresAt !== null, 'turbo:morph-element must restore _tokenExpiresAt for a solved ALTCHA token');
+        assert.ok(errCtrl._expiryTimer !== null, 'turbo:morph-element must restore _expiryTimer for a solved ALTCHA token');
+        errCtrl.reset();
+
+        // providerValueChanged() must clear stale _widgetId even if window.turnstile is unavailable
+        const prevTurnstile = sandbox.window.turnstile;
+        sandbox.window.turnstile = undefined;
+        errCtrl._widgetId = 'stale-widget-id';
+        errCtrl.providerValue = 'disabled';
+        errCtrl.providerValueChanged();
+        assert.equal(errCtrl._widgetId, null, 'providerValueChanged() must clear _widgetId even when window.turnstile is unavailable');
+        sandbox.window.turnstile = prevTurnstile;
+
+        // #disarmAutoFocusListeners() must clear _focusRoot reference
+        const fakeShadowRoot = { addEventListener() {}, removeEventListener() {} };
+        errCtrl._focusRoot = fakeShadowRoot;
+        errCtrl.providerValue = 'disabled';
+        errCtrl.providerValueChanged();
+        assert.equal(errCtrl._focusRoot, null, '#disarmAutoFocusListeners() must clear _focusRoot reference');
+
+        // #isDisabled() must detect <fieldset disabled> for Turnstile widgets (no altchaButtonTarget)
+        const tsRoot = createElementMock();
+        const tsToken = createElementMock();
+        const disabledFieldset = {
+            tagName: 'FIELDSET',
+            disabled: true,
+            hasAttribute: (attr) => attr === 'disabled',
+            firstElementChild: null,
+            parentElement: null,
+        };
+        tsRoot.parentElement = disabledFieldset;
+        const tsCtrl = new sandbox.CaptchaController(tsRoot);
+        tsCtrl.providerValue = 'turnstile';
+        tsCtrl.hasTokenInputTarget = true;
+        tsCtrl.tokenInputTarget = tsToken;
+        tsCtrl.hasAltchaButtonTarget = false;
+        assert.equal(tsCtrl._onFormSubmit, undefined);
+        const tsSubmitEvt = {
+            defaultPrevented: false,
+            preventDefault() { this.defaultPrevented = true; },
+            stopImmediatePropagation() {},
+        };
+        tsCtrl.connect();
+        try {
+            // Without a form listener test via submit handler attached to a mock form
+            tsCtrl.disconnect();
+            const tsFormSubmitHandlers = [];
+            tsToken.form = {
+                addEventListener: (t, fn) => { if (t === 'submit') tsFormSubmitHandlers.push(fn); },
+                removeEventListener: () => {},
+            };
+            tsCtrl.connect();
+            tsFormSubmitHandlers[0](tsSubmitEvt);
+            assert.equal(tsSubmitEvt.defaultPrevented, false, 'Turnstile widget inside <fieldset disabled> must not block form submit');
+        } finally {
+            tsCtrl.disconnect();
+        }
     } finally {
         errCtrl.disconnect();
     }
