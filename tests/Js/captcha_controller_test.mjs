@@ -163,6 +163,7 @@ test('Stimulus controller executes solveAltcha, #setToken, reset, and disconnect
                 return false;
             },
             contains: (name) => set.has(name),
+            item: (index) => [...set][index] ?? null,
         };
     };
 
@@ -490,6 +491,36 @@ test('Stimulus controller executes solveAltcha, #setToken, reset, and disconnect
     assert.equal(capturedRenderOptions?.language, 'tr-tr');
     assert.equal(capturedRenderOptions?.action, 'login');
     assert.equal(capturedRenderOptions?.theme, 'dark', 'Ancestor .dark / data-bs-theme=dark must resolve Turnstile theme to dark');
+
+    // Real-browser DOMTokenList has item(index); accessing classList/dataset getter on prototype throws Illegal invocation
+    const realProto = {};
+    Object.defineProperty(realProto, 'classList', {
+        get() {
+            if (this === realProto) {
+                throw new TypeError('Illegal invocation');
+            }
+            return this._cl;
+        },
+        configurable: true,
+    });
+    const realDarkRoot = Object.create(realProto);
+    realDarkRoot._cl = createClassList();
+    realDarkRoot._cl.add('dark');
+    assert.equal(sandbox.elementHasClass(realDarkRoot, 'dark'), true, 'elementHasClass() must accept real DOMTokenList with item() without invoking prototype getter');
+
+    const realDatasetProto = {};
+    Object.defineProperty(realDatasetProto, 'dataset', {
+        get() {
+            if (this === realDatasetProto) {
+                throw new TypeError('Illegal invocation');
+            }
+            return this._ds;
+        },
+        configurable: true,
+    });
+    const clobberedDsEl = Object.create(realDatasetProto);
+    clobberedDsEl._ds = { nodeType: 1 };
+    assert.equal(sandbox.getSafeDataset(clobberedDsEl), null, 'getSafeDataset() must return null on clobbered dataset without throwing Illegal invocation');
 
     // Turnstile callback + timeout-callback must set and clear token cleanly
     capturedRenderOptions.callback('ts-solved-token');

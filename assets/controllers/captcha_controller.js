@@ -90,10 +90,7 @@ function getUnclobberedProp(target, propName, NativeProto = null) {
 }
 
 function getSafeDataset(el) {
-    let ds = getUnclobberedProp(el, 'dataset', typeof HTMLElement !== 'undefined' ? HTMLElement : null);
-    if (ds && (typeof ds.nodeType === 'number' || typeof ds.item === 'function')) {
-        ds = Object.getPrototypeOf(el)?.dataset;
-    }
+    const ds = getUnclobberedProp(el, 'dataset', typeof HTMLElement !== 'undefined' ? HTMLElement : null);
     if (
         !ds
         || typeof ds !== 'object'
@@ -109,16 +106,14 @@ function getSafeDataset(el) {
 }
 
 function elementHasClass(el, className) {
-    let cl = getUnclobberedProp(el, 'classList', typeof Element !== 'undefined' ? Element : null);
-    if (cl && (typeof cl.nodeType === 'number' || typeof cl.item === 'function')) {
-        cl = Object.getPrototypeOf(el)?.classList;
-    }
+    const cl = getUnclobberedProp(el, 'classList', typeof Element !== 'undefined' ? Element : null);
     if (
         !cl
         || typeof cl !== 'object'
         || typeof cl.nodeType === 'number'
-        || typeof cl.item === 'function'
         || (typeof Node !== 'undefined' && cl instanceof Node)
+        || (typeof HTMLCollection !== 'undefined' && cl instanceof HTMLCollection)
+        || (typeof NodeList !== 'undefined' && cl instanceof NodeList)
         || typeof cl.contains !== 'function'
         || (typeof Node !== 'undefined' && Node.prototype?.contains && cl.contains === Node.prototype.contains)
     ) {
