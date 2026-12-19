@@ -1050,7 +1050,6 @@
         lastPayload: null,
         usedSignatures: new Set(),
         turnstileWidgetId: null,
-        solving: false,
         worker: null,
         abortWorker: null,
         demoHmacSecret: 'liveux-playground-ephemeral-secret-' + Math.random().toString(36).slice(2),
@@ -1616,7 +1615,6 @@
           if (isCancelled()) return Promise.resolve(false);
           if (root._solvePromise) return root._solvePromise;
           if ($('captchaTokenInput').value !== '') return Promise.resolve(true);
-          state.solving = true;
           const solvePromise = (async () => {
             setVisual('loading', t('altchaLoading'), t('altchaStatusLoading'));
             const t0 = performance.now();
@@ -1653,9 +1651,6 @@
               if (root._solvePromise === solvePromise) {
                 root._solvePromise = null;
               }
-              if (seq === mountSeq) {
-                state.solving = false;
-              }
             }
           })();
           root._solvePromise = solvePromise;
@@ -1677,7 +1672,6 @@
           try { state.worker.terminate(); } catch {}
           state.worker = null;
         }
-        state.solving = false;
         const mount = $('widgetMount');
         state.lastPayload = null;
         $('captchaTokenInput').value = '';

@@ -824,6 +824,146 @@ test('Stimulus controller executes solveAltcha, #setToken, reset, and disconnect
         }
     }
 
+    // 1. Short TTL / slight clock skew (1..5s left with challengeUrl): freshly-solved token must NOT immediately report expired and wipe itself on submit
+    {
+        const skewRoot = createElementMock();
+        const skewToken = createElementMock();
+        const skewFormSubmit = [];
+        const skewForm = {
+            addEventListener: (t, fn) => { if (t === 'submit') skewFormSubmit.push(fn); },
+            removeEventListener: () => {},
+        };
+        skewToken.form = skewForm;
+        const skewCtrl = new sandbox.CaptchaController(skewRoot);
+        skewCtrl.providerValue = 'altcha';
+        skewCtrl.modeValue = 'checkbox';
+        skewCtrl.hasChallengeUrlValue = true;
+        skewCtrl.challengeUrlValue = '/_captcha/altcha-challenge?form=login';
+        skewCtrl.hasTokenInputTarget = true;
+        skewCtrl.tokenInputTarget = skewToken;
+        const shortSalt = `1234567890abcdef12345678?expires=${Math.floor(Date.now() / 1000) + 3}&s=1&`;
+        const prevFetchSkew = sandbox.fetch;
+        sandbox.fetch = async () => ({
+            ok: true,
+            headers: { get: (h) => (h.toLowerCase() === 'content-type' ? 'application/json' : null) },
+            text: async () => JSON.stringify({
+                algorithm: 'SHA-256',
+                challenge: crypto.createHash('sha256').update(shortSalt + 4).digest('hex'),
+                maxnumber: 50,
+                salt: shortSalt,
+                signature: signatureHex,
+            }),
+        });
+        skewCtrl.connect();
+        try {
+            assert.equal(await skewCtrl.solveAltcha(), true);
+            assert.ok(skewToken.value !== '', 'Token must be populated after solve');
+            const subEvt = {
+                defaultPrevented: false,
+                preventDefault() { this.defaultPrevented = true; },
+                stopImmediatePropagation() {},
+            };
+            skewFormSubmit[0](subEvt);
+            assert.equal(subEvt.defaultPrevented, false, 'Freshly-solved token within 5s lead window must not immediately expire and block form submit');
+            assert.ok(skewToken.value !== '', 'Freshly-solved token within 5s lead window must not be wiped on submit');
+        } finally {
+            skewCtrl.disconnect();
+            sandbox.fetch = prevFetchSkew;
+        }
+    }
+
+    // 2. ALTCHA mode="auto"/"invisible" must NOT immediately auto-solve and erase serverErrorValue on connect() (autofocus) or turbo:morph-element
+    {
+        const autoErrSalt = `abcdef1234567890abcdef12?expires=${Math.floor(Date.now() / 1000) + 300}&s=1&`;
+        const autoErrChallenge = JSON.stringify({
+            algorithm: 'SHA-256',
+            challenge: crypto.createHash('sha256').update(autoErrSalt + 3).digest('hex'),
+            maxnumber: 50,
+            salt: autoErrSalt,
+            signature: signatureHex,
+        });
+        const autoInput = createElementMock();
+        const autoForm = {
+            contains: (el) => el === autoInput,
+            addEventListener: () => {},
+            removeEventListener: () => {},
+        };
+        const prevActive = sandbox.document.activeElement;
+        sandbox.document.activeElement = autoInput;
+        try {
+            const aeRoot = createElementMock();
+            const aeToken = createElementMock();
+            aeToken.form = autoForm;
+            const aeMsg = createElementMock();
+            aeMsg.hidden = true;
+            const aeCtrl = new sandbox.CaptchaController(aeRoot);
+            aeCtrl.providerValue = 'altcha';
+            aeCtrl.modeValue = 'auto';
+            aeCtrl.hasChallengeUrlValue = false;
+            aeCtrl.hasChallengeValue = true;
+            aeCtrl.challengeValue = autoErrChallenge;
+            aeCtrl.hasServerErrorValue = true;
+            aeCtrl.serverErrorValue = 'Server verification failed.';
+            aeCtrl.hasTokenInputTarget = true;
+            aeCtrl.tokenInputTarget = aeToken;
+            aeCtrl.hasMessageTarget = true;
+            aeCtrl.messageTarget = aeMsg;
+            aeCtrl.connect();
+            assert.equal(aeCtrl._solvePromise, null, 'connect() with serverErrorValue in auto mode must not immediately auto-solve and erase the error');
+            assert.equal(aeMsg.textContent, 'Server verification failed.');
+            assert.equal(aeRoot.classList.contains('liveux-captcha--error'), true);
+
+            // turbo:morph-element with active serverErrorValue while focus is inside form must also preserve error without auto-solving
+            aeCtrl._onTurboMorphElement({ target: aeRoot });
+            await new Promise((r) => queueMicrotask(r));
+            assert.equal(aeCtrl._solvePromise, null, 'turbo:morph-element with serverErrorValue in auto mode must not immediately auto-solve and erase the error');
+            assert.equal(aeMsg.textContent, 'Server verification failed.');
+            assert.equal(aeRoot.classList.contains('liveux-captcha--error'), true);
+            aeCtrl.disconnect();
+        } finally {
+            sandbox.document.activeElement = prevActive;
+        }
+    }
+
+    // 3. #liveComponentModelStatus() must prefer bound this._liveComponent over DOM-clobbered liveEl.__component (<input name="__component">)
+    {
+        const clobberInput = Object.assign(createElementMock(), { nodeType: 1 });
+        const clobberLiveForm = createElementMock();
+        clobberLiveForm.setAttribute('data-controller', 'live');
+        clobberLiveForm.__component = clobberInput;
+        const liveListeners = new Map();
+        clobberLiveForm.addEventListener = (t, fn) => liveListeners.set(t, fn);
+        clobberLiveForm.removeEventListener = (t) => liveListeners.delete(t);
+        const lcRoot = createElementMock();
+        lcRoot.closest = (sel) => (sel === '[data-controller~="live"]' || sel === 'form' ? clobberLiveForm : null);
+        const lcToken = createElementMock();
+        lcToken.dataset = {};
+        lcToken.name = 'contact[captcha]';
+        lcToken.form = clobberLiveForm;
+        const lcCtrl = new sandbox.CaptchaController(lcRoot);
+        lcCtrl.providerValue = 'altcha';
+        lcCtrl.modeValue = 'checkbox';
+        lcCtrl.hasTokenInputTarget = true;
+        lcCtrl.tokenInputTarget = lcToken;
+        lcCtrl.connect();
+        // Fire live:connect with the real component instance while liveEl.__component stays clobbered by <input name="__component">
+        const realComp = {
+            on: () => {},
+            off: () => {},
+            valueStore: { has: (key) => key === 'contact.captcha' },
+        };
+        const origNode = sandbox.Node;
+        sandbox.Node = function FakeNode() {};
+        Object.setPrototypeOf(clobberInput, sandbox.Node.prototype);
+        try {
+            liveListeners.get('live:connect')({ detail: { component: realComp } });
+            assert.equal(lcToken.dataset.model, 'norender|contact[captcha]', '#liveComponentModelStatus() must use bound this._liveComponent when liveEl.__component is DOM-clobbered');
+        } finally {
+            sandbox.Node = origNode;
+            lcCtrl.disconnect();
+        }
+    }
+
     // Checkbox mode: clicking Submit while solveAltcha() is actively in-flight must await completion and call requestSubmit() without error flash
     const formListeners = new Map();
     let requestSubmitCount = 0;
@@ -3495,7 +3635,8 @@ test('Interactive playground index.html cancels in-flight ALTCHA worker solves o
     assert.ok(mountFnStart > 0, 'Could not locate mountWidget() in index.html');
     const mountFnSection = playgroundHtml.slice(mountFnStart, mountFnStart + 1200);
     assert.match(mountFnSection, /state\.worker\.terminate\(\)/, 'mountWidget() must terminate an active ALTCHA worker on remount');
-    assert.match(mountFnSection, /state\.solving\s*=\s*false/, 'mountWidget() must clear state.solving so auto/invisible remounts can start');
+    assert.match(mountFnSection, /state\.abortWorker\(\)/, 'mountWidget() must abort any active ALTCHA worker on remount');
+    assert.equal(playgroundHtml.includes('state.solving'), false, 'Unused write-only state.solving flag should be removed from index.html');
 
     const buildStart = playgroundHtml.indexOf('function buildAltchaDom(');
     const buildSection = playgroundHtml.slice(buildStart, mountFnStart);

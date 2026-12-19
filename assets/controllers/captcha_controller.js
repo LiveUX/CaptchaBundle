@@ -1301,6 +1301,8 @@ export default class extends Controller {
             }
         }
 
+        this._hasActiveServerError = Boolean(this.hasServerErrorValue && this.serverErrorValue);
+
         const provider = this.#resolvedProvider();
         if (provider === 'turnstile') {
             this.#mountTurnstile();
@@ -1551,13 +1553,14 @@ export default class extends Controller {
         if (expiresAt === null) {
             return;
         }
+        const hasEndpoint = this.hasChallengeUrlValue && Boolean(this.challengeUrlValue);
+        const leadMs = hasEndpoint ? 5000 : 0;
         const remainingMs = (expiresAt - Math.floor(Date.now() / 1000)) * 1000;
-        if (remainingMs <= 0) {
+        if (remainingMs <= leadMs) {
             return;
         }
         this._tokenExpiresAt = expiresAt;
-        const hasEndpoint = this.hasChallengeUrlValue && Boolean(this.challengeUrlValue);
-        const delayMs = hasEndpoint && remainingMs > 5000 ? remainingMs - 5000 : remainingMs;
+        const delayMs = remainingMs - leadMs;
         // Cap timeout to max signed 32-bit int to prevent immediate-fire overflow in browsers.
         const safeDelay = Math.min(delayMs, 2147483647);
         this._expiryTimer = setTimeout(() => {
@@ -2140,6 +2143,12 @@ export default class extends Controller {
         if ((mode !== 'auto' && mode !== 'invisible') || (this.hasTokenInputTarget && this.tokenInputTarget.value !== '')) {
             return;
         }
+        if (this._hasActiveServerError || this._preserveResetError) {
+            if (this._form) {
+                this.#armAutoFocusListeners();
+            }
+            return;
+        }
         const activeEl = getActiveElementFor(this.element);
         if (this._form && (this.#isDisabled() || !(activeEl && this.#belongsToForm(activeEl)))) {
             this.#armAutoFocusListeners();
@@ -2489,7 +2498,7 @@ export default class extends Controller {
         const modelName = (!rawName.includes('[') && !rawName.includes(']'))
             ? rawName
             : rawName.replace(/\[]$/, '').split('[').map((s) => s.replace(']', '')).join('.');
-        const comp = liveEl.__component;
+        const comp = (this._liveElement === liveEl ? this._liveComponent : null) || liveEl.__component;
         const store = (
             comp
             && typeof comp === 'object'
