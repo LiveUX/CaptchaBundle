@@ -522,6 +522,20 @@ test('Stimulus controller executes solveAltcha, #setToken, reset, and disconnect
     clobberedDsEl._ds = { nodeType: 1 };
     assert.equal(sandbox.getSafeDataset(clobberedDsEl), null, 'getSafeDataset() must return null on clobbered dataset without throwing Illegal invocation');
 
+    // Cross-realm subclass node: getUnclobberedProp() must walk prototype chain instead of stopping at immediate prototype
+    const crossRealmBase = {};
+    Object.defineProperty(crossRealmBase, 'parentElement', {
+        get() {
+            return this._realParent;
+        },
+        configurable: true,
+    });
+    const crossRealmSub = Object.create(crossRealmBase);
+    const crossRealmNode = Object.create(crossRealmSub);
+    crossRealmNode._realParent = { tagName: 'DIV' };
+    Object.defineProperty(crossRealmNode, 'parentElement', { value: { clobbered: true }, configurable: true });
+    assert.equal(sandbox.getUnclobberedProp(crossRealmNode, 'parentElement', null), crossRealmNode._realParent, 'getUnclobberedProp() must walk prototype chain for cross-realm nodes');
+
     // Turnstile callback + timeout-callback must set and clear token cleanly
     capturedRenderOptions.callback('ts-solved-token');
     assert.equal(tsToken.value, 'ts-solved-token');
@@ -3640,4 +3654,5 @@ test('Interactive playground index.html cancels in-flight ALTCHA worker solves o
     assert.equal(playgroundHtml.includes('clearTimeout(watchdog)'), true, 'loadTurnstile() must clear its timeout watchdog on settle');
     assert.match(playgroundHtml, /ts\.render\(box, tsOptions\)[\s\S]{0,160}state\.turnstileWidgetId =/, 'index.html must validate ts.render() return value before assigning state.turnstileWidgetId');
     assert.equal(playgroundHtml.includes("id === undefined || id === null || id === ''"), true, 'index.html must reject empty/null/undefined Turnstile widget IDs');
+    assert.equal(playgroundHtml.includes('.innerHTML'), false, 'index.html must not assign .innerHTML so it stays compatible with strict Trusted Types');
 });

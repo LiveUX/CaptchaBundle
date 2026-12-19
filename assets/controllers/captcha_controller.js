@@ -81,10 +81,11 @@ function getUnclobberedProp(target, propName, NativeProto = null) {
             return getter.call(target);
         }
     }
-    const proto = Object.getPrototypeOf(target);
-    const protoDesc = proto ? Object.getOwnPropertyDescriptor(proto, propName) : undefined;
-    if (typeof protoDesc?.get === 'function') {
-        return protoDesc.get.call(target);
+    for (let proto = Object.getPrototypeOf(target); proto; proto = Object.getPrototypeOf(proto)) {
+        const protoDesc = Object.getOwnPropertyDescriptor(proto, propName);
+        if (protoDesc) {
+            return typeof protoDesc.get === 'function' ? protoDesc.get.call(target) : target[propName];
+        }
     }
     return target[propName];
 }
@@ -1693,12 +1694,12 @@ export default class extends Controller {
                     finish(-1);
                 };
 
-                const finish = (value) => {
+                const finish = (value, isWorkerError = false) => {
                     if (settled) {
                         return;
                     }
                     settled = true;
-                    if (value === null && !workerAcked && !signal?.aborted) {
+                    if (isWorkerError && value === null && !workerAcked && !signal?.aborted) {
                         blobWorkerBlocked = true;
                     }
                     if (watchdog !== null) {
@@ -1748,7 +1749,7 @@ export default class extends Controller {
                         }
                         finish(msg.fallback ? null : (typeof msg.found === 'number' ? msg.found : -1));
                     };
-                    worker.onerror = () => finish(null);
+                    worker.onerror = () => finish(null, true);
                     worker.onmessageerror = () => finish(null);
 
                     if (signal) {
@@ -1757,7 +1758,7 @@ export default class extends Controller {
 
                     worker.postMessage({ salt, challenge: targetChallenge, max });
                 } catch {
-                    finish(null);
+                    finish(null, true);
                 }
             });
 

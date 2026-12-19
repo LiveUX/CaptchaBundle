@@ -36,7 +36,7 @@ All notable changes to `liveux/captcha-bundle` will be documented in this file.
 ### Performance & Reliability
 - Add intrinsic `width` and `height` attributes on inline SVGs and `hidden` attributes on ALTCHA icons to prevent layout shifts during lazy CSS loading.
 - Clear browser-restored or stale Turnstile tokens synchronously before `api.js` loads, pre-allocate PoW solver buffers, cancel all non-200 Turnstile response streams immediately, and retry transient `408`, `5xx`, and `52x` Cloudflare error responses even when their HTML error page exceeds 16 KB.
-- Memoize CSP worker script blocks and track host Twig override directories.
+- Memoize CSP worker script blocks only on actual worker errors (not slow startup timeouts), walk the prototype chain in `getUnclobberedProp()` for cross-realm DOM nodes, replace static `innerHTML` SVG assignments in `index.html` with `createElementNS()` for strict Trusted Types compatibility, and track host Twig override directories.
 - Skip non-array service tag attributes in `LiveUXProfilerHubPass`, and raise static analysis to PHPStan level 10.
 - Remove the unused `$allowedHostnames` argument of `DoctorCommand`. The command reads the hostnames from `TurnstileService`.
 - Skip prototype probing in `CaptchaFormTypeExtension` `POST_SUBMIT` listeners so non-CAPTCHA root forms with prototype-less collections avoid a third redundant probe pass.
