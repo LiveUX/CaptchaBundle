@@ -970,6 +970,7 @@
           alertScope: 'BLOCKED: Cryptographic HMAC scope mismatch (token bound to "login", rejected on "contact").',
           alertNeedToken: 'Complete the CAPTCHA widget first so there is a real token to test against.',
           alertDisabledPass: 'Passed (CAPTCHA disabled, honeypot clean).',
+          alertDisabledNoHp: 'Passed (CAPTCHA and honeypot disabled).',
           copyBtn: 'Copy',
           copied: 'Copied!',
         },
@@ -1026,6 +1027,7 @@
           alertScope: 'ENGELLENDİ: Kriptografik HMAC kapsam uyuşmazlığı ("login" token\'ı "contact" formunda reddedildi).',
           alertNeedToken: 'Test etmek için önce CAPTCHA doğrulamasını bir kez tamamlayın.',
           alertDisabledPass: 'Geçti (CAPTCHA kapalı, honeypot temiz).',
+          alertDisabledNoHp: 'Geçti (CAPTCHA ve honeypot kapalı).',
           copyBtn: 'Kopyala',
           copied: 'Kopyalandı!',
         },
@@ -1809,7 +1811,7 @@
           const isDummyTsKey = state.provider === 'turnstile' && /^[123]x0{20,}/.test(state.tsKey);
           const hostnamesYaml = isDummyTsKey ? '[] # Set e.g. [\'example.com\'] with real keys' : '[\'example.com\']';
           const enforceActionYaml = !isDummyTsKey && state.scopeEnabled ? 'true' : 'false';
-          code = `liveux_captcha:\n    provider: ${state.provider}\n    honeypot_enabled: ${state.honeypotEnabled ? 'true' : 'false'}\n    enabled_forms: [login, register, contact]\n    login_routes:\n        app_login: login\n    altcha:\n        difficulty: ${state.difficulty}\n        inline_challenge: true\n    turnstile:\n        site_key: '%env(TURNSTILE_SITE_KEY)%'\n        secret_key: '%env(TURNSTILE_SECRET_KEY)%'\n        allowed_hostnames: ${hostnamesYaml}\n        enforce_action: ${enforceActionYaml}\n    widget:\n        mode: ${state.mode}\n        skin: ${state.skin}\n        theme: ${state.theme}\n        turnstile_size: ${state.tsSize}`;
+          code = `liveux_captcha:\n    provider: ${state.provider}\n    honeypot_enabled: ${state.honeypotEnabled ? 'true' : 'false'}\n    enabled_forms: [login, register, contact]\n    login_routes:\n        app_login: login\n    altcha:\n        difficulty: ${state.difficulty}\n        inline_challenge: true\n    turnstile:\n        site_key: '%env(default::TURNSTILE_SITE_KEY)%'\n        secret_key: '%env(default::TURNSTILE_SECRET_KEY)%'\n        allowed_hostnames: ${hostnamesYaml}\n        enforce_action: ${enforceActionYaml}\n    widget:\n        mode: ${state.mode}\n        skin: ${state.skin}\n        theme: ${state.theme}\n        turnstile_size: ${state.tsSize}`;
         }
         $('codeOutput').textContent = code;
       }
@@ -1825,15 +1827,15 @@
           addLog(false, overrideScope, state.provider, 'honeypot_triggered', `_hp_website="${hpValue}"`, dt);
           return;
         }
-        if (hpValue === '') {
+        if (hpValue === '' || !state.honeypotEnabled) {
           $('honeypotHint').className = 'honeypot-visible-hint';
           $('honeypotHint').textContent = '';
         }
 
         if (state.provider === 'disabled') {
           const dt = performance.now() - started;
-          showAlert('ok', t('alertDisabledPass'));
-          addLog(true, overrideScope, 'disabled', 'skipped', 'Honeypot clean', dt);
+          showAlert('ok', t(state.honeypotEnabled ? 'alertDisabledPass' : 'alertDisabledNoHp'));
+          addLog(true, overrideScope, 'disabled', 'skipped', state.honeypotEnabled ? 'Honeypot clean' : 'Honeypot disabled', dt);
           return;
         }
 
@@ -1966,6 +1968,10 @@
 
       $('honeypotToggle').addEventListener('change', (e) => {
         state.honeypotEnabled = e.target.checked;
+        if (!state.honeypotEnabled) {
+          $('honeypotHint').className = 'honeypot-visible-hint';
+          $('honeypotHint').textContent = '';
+        }
         updateBadgesAndCode();
       });
 
@@ -2060,8 +2066,13 @@
       $('simHoneypotBtn').addEventListener('click', () => {
         $('liveux_hp_login').value = 'https://spam-bot.example';
         const hint = $('honeypotHint');
-        hint.className = 'honeypot-visible-hint show';
-        hint.textContent = 'Bot injected _hp_website="https://spam-bot.example"';
+        if (state.honeypotEnabled) {
+          hint.className = 'honeypot-visible-hint show';
+          hint.textContent = 'Bot injected _hp_website="https://spam-bot.example"';
+        } else {
+          hint.className = 'honeypot-visible-hint';
+          hint.textContent = '';
+        }
         void handleVerifySubmit('login');
         $('liveux_hp_login').value = '';
       });

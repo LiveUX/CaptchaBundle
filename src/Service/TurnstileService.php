@@ -45,14 +45,7 @@ final readonly class TurnstileService
                 if ($trimmedPart === '') {
                     continue;
                 }
-                if (str_starts_with($trimmedPart, '.') || str_contains($trimmedPart, '..') || trim($trimmedPart, '.') === '') {
-                    throw new \InvalidArgumentException(sprintf('Invalid Turnstile allowed hostname "%s". Use exact bare hostnames without leading or consecutive dots, wildcards, scheme, port, or path.', $part));
-                }
-                $clean = self::normalizeHostname($trimmedPart);
-                if ($clean === '' || preg_match('#[/:?\s*\#@]#', $clean) === 1) {
-                    throw new \InvalidArgumentException(sprintf('Invalid Turnstile allowed hostname "%s". Use exact bare hostnames without leading dots, wildcards, scheme, port, or path.', $part));
-                }
-                $normalized[] = $clean;
+                $normalized[] = self::normalizeAllowedHostname($trimmedPart, $part);
             }
         }
         $this->allowedHostnames = array_values(array_unique($normalized));
@@ -76,6 +69,27 @@ final readonly class TurnstileService
         return $this->enforceAction;
     }
 
+    public static function normalizeAllowedHostname(string $trimmedPart, ?string $rawInput = null): string
+    {
+        $display = $rawInput ?? $trimmedPart;
+        if (str_starts_with($trimmedPart, '.') || str_contains($trimmedPart, '..') || trim($trimmedPart, '.') === '') {
+            throw new \InvalidArgumentException(sprintf('Invalid Turnstile allowed hostname "%s". Use exact bare hostnames without leading or consecutive dots, wildcards, scheme, port, or path.', $display));
+        }
+
+        $clean = self::normalizeHostname($trimmedPart);
+        if (
+            $clean === ''
+            || str_starts_with($clean, '.')
+            || str_contains($clean, '..')
+            || preg_match('#[/:?\\\\\s*\#@\x00-\x1f\x7f]#', $clean) === 1
+            || (\function_exists('idn_to_ascii') && preg_match('/[^\x00-\x7f]/', $clean) === 1)
+        ) {
+            throw new \InvalidArgumentException(sprintf('Invalid Turnstile allowed hostname "%s". Use exact bare hostnames without leading or consecutive dots, wildcards, scheme, port, or path.', $display));
+        }
+
+        return $clean;
+    }
+
     public static function normalizeAction(?string $action): ?string
     {
         if ($action === null) {
@@ -87,10 +101,15 @@ final readonly class TurnstileService
             return null;
         }
 
-        $sanitized = preg_replace('/[^a-zA-Z0-9_-]/', '_', $clean) ?? '';
-        $truncated = substr($sanitized, 0, 32);
+        // Preserve simple Turnstile-safe actions verbatim while hashing codes with '.' / ':' or length > 32 to prevent cross-form collisions.
+        if (preg_match('/^[a-zA-Z0-9_-]{1,32}\z/', $clean) === 1) {
+            return $clean;
+        }
 
-        return $truncated !== '' ? $truncated : null;
+        $sanitized = preg_replace('/[^a-zA-Z0-9_-]/', '_', $clean) ?? '';
+        $hash = substr(hash('sha256', $clean), 0, 11);
+
+        return substr($sanitized, 0, 20) . '_' . $hash;
     }
 
     public function verify(
@@ -101,11 +120,13 @@ final readonly class TurnstileService
         ?string $clientIp = null,
         ?string $expectedAction = null,
     ): bool {
+        if (strlen($token) > self::MAX_TOKEN_LENGTH || strlen($secretKey) > self::MAX_TOKEN_LENGTH) {
+            return false;
+        }
         $cleanToken = trim($token);
         $cleanSecret = trim($secretKey);
         if (
             $cleanToken === ''
-            || strlen($cleanToken) > self::MAX_TOKEN_LENGTH
             || preg_match('/^[\x21-\x7e]+\z/', $cleanToken) !== 1
             || $cleanSecret === ''
             || $this->httpClient === null
@@ -181,6 +202,13 @@ final readonly class TurnstileService
 
             $normalizedExpectedAction = self::normalizeAction($expectedAction);
             if ($normalizedExpectedAction !== null) {
+                if (array_key_exists('action', $data) && $data['action'] !== null && !is_string($data['action'])) {
+                    $this->logger?->warning('Cloudflare Turnstile returned non-string action.', [
+                        'expected' => $normalizedExpectedAction,
+                    ]);
+
+                    return false;
+                }
                 $returnedAction = is_string($data['action'] ?? null) ? trim($data['action']) : '';
                 if ($returnedAction !== '' && !hash_equals($normalizedExpectedAction, $returnedAction)) {
                     $this->logger?->warning('Cloudflare Turnstile action mismatch.', [
@@ -226,7 +254,11 @@ final readonly class TurnstileService
             $response = null;
             try {
                 $response = $this->httpClient->request('POST', self::VERIFY_URL, [
-                    'headers' => ['Accept' => 'application/json'],
+                    'headers' => [
+                        'Accept' => 'application/json',
+                        // Disable transparent decompression so on_progress byte limits match inflated memory size.
+                        'Accept-Encoding' => 'identity',
+                    ],
                     'body' => $body,
                     'timeout' => $attemptTimeout,
                     'max_duration' => $attemptTimeout,
@@ -302,10 +334,10 @@ final readonly class TurnstileService
     {
         $trimmed = rtrim(trim($hostname), '.');
         $clean = \function_exists('mb_strtolower') ? mb_strtolower($trimmed, 'UTF-8') : strtolower($trimmed);
-        if ($clean !== '' && \function_exists('idn_to_ascii') && preg_match('/[^\x00-\x7f]/', $clean) === 1 && preg_match('#[/:?\s*\#@]#', $clean) !== 1) {
-            $ascii = idn_to_ascii($clean);
+        if ($clean !== '' && \function_exists('idn_to_ascii') && preg_match('/[^\x00-\x7f]/', $clean) === 1 && preg_match('#[/:?\\\\\s*\#@\x00-\x1f\x7f]#', $clean) !== 1) {
+            $ascii = idn_to_ascii($clean, \IDNA_NONTRANSITIONAL_TO_ASCII, \INTL_IDNA_VARIANT_UTS46);
             if (is_string($ascii) && $ascii !== '') {
-                return strtolower($ascii);
+                return rtrim(strtolower($ascii), '.');
             }
         }
 

@@ -16,6 +16,7 @@ final readonly class CaptchaVerifier
 {
     public const string TRANSLATION_DOMAIN = 'LiveUXCaptchaBundle';
     private const int MAX_JSON_BYTES = 65536;
+    private const int MAX_TOKEN_LENGTH = 4096;
     private const string FIELD_PATTERN = '/^[a-zA-Z0-9_-]{1,64}\z/';
     private const string FORM_CODE_PATTERN = '/^[a-zA-Z0-9_.:-]{1,64}\z/';
 
@@ -53,6 +54,16 @@ final readonly class CaptchaVerifier
     public function getSettings(): CaptchaSettings
     {
         return $this->settingsProvider->getSettings();
+    }
+
+    public function getTokenField(): string
+    {
+        return $this->tokenField;
+    }
+
+    public function getHoneypotField(): string
+    {
+        return $this->honeypotField;
     }
 
     public function isRequiredForForm(string $formCode): bool
@@ -127,11 +138,19 @@ final readonly class CaptchaVerifier
         $rawPrimary = $payload[$primaryKey] ?? null;
         if ($rawPrimary !== null && !is_string($rawPrimary)) {
             $token = '';
+        } elseif (is_string($rawPrimary) && strlen($rawPrimary) > self::MAX_TOKEN_LENGTH) {
+            // Preserve oversized primary token as a bounded >4096-byte string so verify() reports token_invalid without falling back to Turnstile.
+            $token = substr($rawPrimary, 0, self::MAX_TOKEN_LENGTH + 1);
         } else {
             $primaryToken = $this->extractString($rawPrimary);
-            $token = $primaryToken !== ''
-                ? $primaryToken
-                : $this->extractString($payload['cf-turnstile-response'] ?? null);
+            if ($primaryToken !== '') {
+                $token = $primaryToken;
+            } else {
+                $rawTurnstile = $payload['cf-turnstile-response'] ?? null;
+                $token = is_string($rawTurnstile) && strlen($rawTurnstile) > self::MAX_TOKEN_LENGTH
+                    ? substr($rawTurnstile, 0, self::MAX_TOKEN_LENGTH + 1)
+                    : $this->extractString($rawTurnstile);
+            }
         }
 
         return [$primaryKey, $token];
@@ -230,7 +249,11 @@ final readonly class CaptchaVerifier
 
     private function extractString(mixed $value): string
     {
-        return is_string($value) ? trim($value) : '';
+        if (!is_string($value) || strlen($value) > self::MAX_TOKEN_LENGTH) {
+            return '';
+        }
+
+        return trim($value);
     }
 
     /**
@@ -242,9 +265,41 @@ final readonly class CaptchaVerifier
      */
     private function readPayload(Request $request): array
     {
+        $contentTypes = $request->headers->all('content-type');
+        $essences = [];
+        $hasEmptyEssence = false;
+        foreach ($contentTypes as $rawHeader) {
+            if (!is_string($rawHeader)) {
+                return ['payload' => [], 'unreadableJson' => true];
+            }
+            $headerEssence = strtolower(trim(explode(';', $rawHeader, 2)[0]));
+            if ($headerEssence !== '') {
+                $essences[$headerEssence] = true;
+            } else {
+                $hasEmptyEssence = true;
+            }
+        }
+        if (count($essences) > 1 || ($hasEmptyEssence && $essences !== [])) {
+            return ['payload' => [], 'unreadableJson' => true];
+        }
         $essence = self::contentTypeEssence($request);
-        $isQueryMethod = \in_array($request->getRealMethod(), ['GET', 'HEAD', 'OPTIONS', 'TRACE'], true)
+        if (
+            $essence === 'multipart/form-data'
+            && $contentTypes !== []
+            && (count($contentTypes) > 1 || str_contains((string) reset($contentTypes), ';'))
+            && self::extractMultipartBoundary($request) === ''
+        ) {
+            return ['payload' => [], 'unreadableJson' => true];
+        }
+        $realIsQuery = \in_array($request->getRealMethod(), ['GET', 'HEAD', 'OPTIONS', 'TRACE'], true);
+        $isQueryMethod = $realIsQuery
             || ($request->request->count() === 0 && \in_array($request->getMethod(), ['GET', 'HEAD'], true));
+        if ($essence === 'multipart/form-data' && ($request->request->count() > 0 || $request->files->count() > 0)) {
+            $requestFormat = $request->getRequestFormat(null);
+            if ($requestFormat !== null && str_contains(strtolower($requestFormat), 'json')) {
+                return $this->inspectMultipartJsonOverride($request, $realIsQuery ? $request->query->all() : $request->request->all());
+            }
+        }
         if (!$this->isJsonRequest($request, $essence)) {
             return [
                 'payload' => $isQueryMethod ? $request->query->all() : $request->request->all(),
@@ -252,33 +307,17 @@ final readonly class CaptchaVerifier
             ];
         }
 
-        $form = $isQueryMethod ? $request->query->all() : $request->request->all();
+        // Never pull tokens from query parameters on real POST JSON requests even if X-HTTP-Method-Override rewrites getMethod().
+        $form = $realIsQuery ? $request->query->all() : $request->request->all();
         $isExplicitJson = $this->hasExplicitJsonContentType($request, $essence);
         $isFormUrlEncoded = $essence === 'application/x-www-form-urlencoded';
-        $fallback = ($isFormUrlEncoded || ($isQueryMethod && $essence === '')) ? $form : [];
+        $fallback = ($isFormUrlEncoded || ($realIsQuery && $essence === '')) ? $form : [];
 
-        // Reject malformed, differing, or oversized Content-Length headers (RFC 9110 Section 8.6: 1*DIGIT) before reading php://input.
-        $seenLength = null;
-        $isOversized = false;
-        foreach ($request->headers->all('content-length') as $rawLength) {
-            if (!is_string($rawLength)) {
-                return ['payload' => [], 'unreadableJson' => true];
-            }
-            $trimmedLength = trim($rawLength);
-            $normalizedLength = ltrim($trimmedLength, '0');
-            if ($trimmedLength === '' || !ctype_digit($trimmedLength)) {
-                return ['payload' => [], 'unreadableJson' => true];
-            }
-            $canonicalLength = $normalizedLength === '' ? '0' : $normalizedLength;
-            if ($seenLength !== null && $seenLength !== $canonicalLength) {
-                return ['payload' => [], 'unreadableJson' => true];
-            }
-            $seenLength = $canonicalLength;
-            if (strlen($normalizedLength) > 5 || ($normalizedLength !== '' && (int) $normalizedLength > self::MAX_JSON_BYTES)) {
-                $isOversized = true;
-            }
+        $lengthCheck = $this->validateContentLength($request, true);
+        if (!$lengthCheck['valid']) {
+            return ['payload' => [], 'unreadableJson' => true];
         }
-        if ($isOversized) {
+        if ($lengthCheck['oversized']) {
             return [
                 'payload' => $fallback,
                 'unreadableJson' => !$isFormUrlEncoded || $this->isOversizedFormUrlEncodedJson($request, $form),
@@ -376,6 +415,157 @@ final readonly class CaptchaVerifier
         $trimmedPrefix = ltrim($prefix);
 
         return $trimmedPrefix === '' || str_starts_with($trimmedPrefix, '{');
+    }
+
+    /**
+     * Validates RFC 9110 Section 8.6 Content-Length headers (1*DIGIT, SP/HTAB OWS, identical canonical duplicates).
+     *
+     * @return array{valid: bool, oversized: bool}
+     */
+    private function validateContentLength(Request $request, bool $checkSizeLimit): array
+    {
+        $seenLength = null;
+        $isOversized = false;
+        foreach ($request->headers->all('content-length') as $rawLength) {
+            if (!is_string($rawLength)) {
+                return ['valid' => false, 'oversized' => false];
+            }
+            $trimmedLength = trim($rawLength, " \t");
+            $normalizedLength = ltrim($trimmedLength, '0');
+            if ($trimmedLength === '' || !ctype_digit($trimmedLength)) {
+                return ['valid' => false, 'oversized' => false];
+            }
+            $canonicalLength = $normalizedLength === '' ? '0' : $normalizedLength;
+            if ($seenLength !== null && $seenLength !== $canonicalLength) {
+                return ['valid' => false, 'oversized' => false];
+            }
+            $seenLength = $canonicalLength;
+            if ($checkSizeLimit && (strlen($normalizedLength) > 5 || ($normalizedLength !== '' && (int) $normalizedLength > self::MAX_JSON_BYTES))) {
+                $isOversized = true;
+            }
+        }
+
+        return ['valid' => true, 'oversized' => $isOversized];
+    }
+
+    private static function extractMultipartBoundary(Request $request): string
+    {
+        $resolved = null;
+        foreach ($request->headers->all('content-type') as $rawHeader) {
+            if (!is_string($rawHeader)) {
+                return '';
+            }
+            $parsed = self::parseMultipartBoundaryHeader($rawHeader);
+            if ($parsed === '' || ($resolved !== null && $resolved !== $parsed)) {
+                return '';
+            }
+            $resolved = $parsed;
+        }
+
+        return $resolved ?? '';
+    }
+
+    private static function parseMultipartBoundaryHeader(string $header): string
+    {
+        $raw = rtrim($header, " \t");
+        $semiPos = strpos($raw, ';');
+        if ($semiPos === false) {
+            return '';
+        }
+
+        $offset = $semiPos;
+        $length = strlen($raw);
+        $boundary = null;
+        while ($offset < $length) {
+            if (preg_match('/\G[ \t]*;[ \t]*(?=(?:;|\z))/', $raw, $emptyMatch, 0, $offset) === 1) {
+                $offset += strlen($emptyMatch[0]);
+                continue;
+            }
+            if (preg_match('/\G[ \t]*;[ \t]*([!#$%&\'*+\-.^_`|~0-9A-Za-z]+)=(?:"((?:[^"\\\\]|\\\\.)*)"|([!#$%&\'*+\-.^_`|~0-9A-Za-z]+))(?=[ \t]*(?:;|\z))/', $raw, $matches, 0, $offset) !== 1) {
+                return '';
+            }
+            if (strtolower($matches[1]) === 'boundary') {
+                if ($boundary !== null) {
+                    return '';
+                }
+                $boundary = ($matches[2] ?? '') !== '' ? (preg_replace('/\\\\(.)/', '$1', $matches[2]) ?? '') : ($matches[3] ?? '');
+            }
+            $offset += strlen($matches[0]);
+        }
+
+        return $boundary ?? '';
+    }
+
+    /**
+     * Inspects a bounded stream prefix when a _format=json route receives multipart/form-data with populated
+     * request/files bags, so raw JSON bodies in PSR-7 bridges or synthetic requests cannot bypass checks while
+     * real PHP-FPM uploads (empty php://input) and genuine multipart streams pass through untouched.
+     *
+     * @param array<mixed> $form
+     *
+     * @return array{payload: array<mixed>, unreadableJson: bool}
+     */
+    private function inspectMultipartJsonOverride(Request $request, array $form): array
+    {
+        if (!$this->validateContentLength($request, false)['valid']) {
+            return ['payload' => [], 'unreadableJson' => true];
+        }
+
+        try {
+            $stream = $request->getContent(true);
+            if (!is_resource($stream)) {
+                return ['payload' => [], 'unreadableJson' => true];
+            }
+            $content = stream_get_contents($stream, self::MAX_JSON_BYTES + 1);
+        } catch (\Throwable) {
+            return ['payload' => [], 'unreadableJson' => true];
+        }
+
+        if (!is_string($content)) {
+            return ['payload' => [], 'unreadableJson' => true];
+        }
+        if ($content === '') {
+            return ['payload' => $form, 'unreadableJson' => false];
+        }
+
+        $trimmed = ltrim($content, " \t\r\n");
+        $lineEnd = strlen($content) > self::MAX_JSON_BYTES ? '\r?\n' : '(?:\r?\n|\z)';
+        if ($trimmed !== '' && $trimmed[0] !== '{') {
+            $boundary = self::extractMultipartBoundary($request);
+            if ($boundary !== '' && preg_match('/(?:^|\r?\n)--' . preg_quote($boundary, '/') . '(?:--)?[ \t]*' . $lineEnd . '/', $content) === 1) {
+                return ['payload' => $form, 'unreadableJson' => false];
+            }
+        }
+
+        if (strlen($content) > self::MAX_JSON_BYTES) {
+            return ['payload' => [], 'unreadableJson' => true];
+        }
+        if ($trimmed === '') {
+            return ['payload' => $form, 'unreadableJson' => false];
+        }
+
+        try {
+            $data = json_decode($content, true, 512, \JSON_THROW_ON_ERROR);
+        } catch (\JsonException) {
+            return ['payload' => [], 'unreadableJson' => true];
+        }
+
+        if (!is_array($data)) {
+            return ['payload' => [], 'unreadableJson' => true];
+        }
+
+        if ($form === []) {
+            return ['payload' => $data, 'unreadableJson' => false];
+        }
+
+        $merged = array_replace($form, $data);
+        foreach ($form as $key => $value) {
+            if (($merged[$key] ?? '') === '' && $value !== null && $value !== '') {
+                $merged[$key] = $value;
+            }
+        }
+
+        return ['payload' => $merged, 'unreadableJson' => false];
     }
 
     /**
@@ -484,6 +674,15 @@ final readonly class CaptchaVerifier
             return null;
         }
 
+        if ($token !== null && strlen($token) > self::MAX_TOKEN_LENGTH) {
+            $this->record($cleanFormCode, $effectiveProvider->value, false, 'token_invalid', $startedAtNs);
+
+            return $this->translate(
+                'error.token_invalid',
+                'Security verification is invalid or expired. Please verify again.',
+            );
+        }
+
         $cleanToken = trim((string) $token);
         if ($cleanToken === '') {
             $this->record($cleanFormCode, $effectiveProvider->value, false, 'token_missing', $startedAtNs);
@@ -519,7 +718,7 @@ final readonly class CaptchaVerifier
         return null;
     }
 
-    private function record(string $formCode, string $provider, bool $passed, string $reason, int $startedAtNs): void
+    private function record(string $formCode, string $provider, bool $passed, string $reason, int|float $startedAtNs): void
     {
         $this->profilerRecorder?->recordVerification(
             formCode: $formCode,

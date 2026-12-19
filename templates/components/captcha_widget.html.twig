@@ -29,9 +29,9 @@
             data-lpignore="true"
             data-bwignore="true"
             data-form-type="other"
-            {% if resolvedFormAttr %}form="{{ resolvedFormAttr }}"{% endif %}
+            {% if resolvedFormAttr is not null and resolvedFormAttr != '' %}form="{{ resolvedFormAttr }}"{% endif %}
             {% set hpLiveModel = this.resolvedHoneypotLiveModel %}
-            {% if hpLiveModel %}data-model="norender|{{ hpLiveModel }}"{% endif %}
+            {% if hpLiveModel is not null and hpLiveModel != '' %}data-model="norender|{{ hpLiveModel }}"{% endif %}
         />
     </div>
 {% endif %}
@@ -39,7 +39,7 @@
 {% if active %}
     {% set rootClasses = widgetSkin == 'unstyled'
         ? this.class
-        : ('liveux-captcha liveux-captcha--skin-' ~ widgetSkin ~ ' liveux-captcha--mode-' ~ widgetMode ~ (this.class ? ' ' ~ this.class : ''))
+        : ('liveux-captcha liveux-captcha--skin-' ~ widgetSkin ~ ' liveux-captcha--mode-' ~ widgetMode ~ (this.class != '' ? ' ' ~ this.class : ''))
     %}
     <div
         data-controller="liveux--captcha"
@@ -54,7 +54,7 @@
         {% if resetNonce %}
             data-liveux--captcha-reset-nonce-value="{{ resetNonce }}"
         {% endif %}
-        {% if this.serverError %}
+        {% if this.serverError is not null and this.serverError != '' %}
             data-liveux--captcha-server-error-value="{{ this.serverError }}"
         {% endif %}
         {% if provider.value == 'turnstile' %}
@@ -87,9 +87,9 @@
             value=""
             autocomplete="off"
             data-liveux--captcha-target="tokenInput"
-            {% if resolvedFormAttr %}form="{{ resolvedFormAttr }}"{% endif %}
+            {% if resolvedFormAttr is not null and resolvedFormAttr != '' %}form="{{ resolvedFormAttr }}"{% endif %}
             {% set tokenLiveModel = this.resolvedLiveModel %}
-            {% if tokenLiveModel %}data-model="norender|{{ tokenLiveModel }}"{% endif %}
+            {% if tokenLiveModel is not null and tokenLiveModel != '' %}data-model="norender|{{ tokenLiveModel }}"{% endif %}
         />
 
         <div data-live-ignore data-liveux--captcha-target="body" class="liveux-captcha__body"{% if widgetSkin != 'unstyled' %} hidden="until-found"{% endif %}>

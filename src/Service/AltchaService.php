@@ -158,8 +158,11 @@ final readonly class AltchaService
      */
     private function decodePayload(#[\SensitiveParameter] string $payloadBase64): ?array
     {
+        if ($payloadBase64 === '' || strlen($payloadBase64) > 4096) {
+            return null;
+        }
         $clean = trim($payloadBase64);
-        if ($clean === '' || strlen($clean) > 4096) {
+        if ($clean === '') {
             return null;
         }
 

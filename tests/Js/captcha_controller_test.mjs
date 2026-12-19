@@ -106,6 +106,9 @@ test('CSS exposes compact error message, Turnstile state borders, and reduced-mo
     assert.match(cssCode, /@supports \(background: color-mix\(/);
     assert.match(cssCode, /@media \(prefers-reduced-motion: reduce\)/);
     assert.match(cssCode, /@media \(forced-colors: active\)/);
+    assert.match(cssCode, /justify-content:\s*safe center;/);
+    assert.match(cssCode, /\.liveux-captcha--skin-shadcn\[data-liveux-theme-override="light"\]/);
+    assert.match(cssCode, /\.liveux-captcha--skin-bootstrap\[data-liveux-theme-override="dark"\]/);
     // skin="unstyled" omits .liveux-captcha on root: visual .liveux-captcha__* rules must be scoped under :where(.liveux-captcha) so unstyled buttons/icons are never stripped or rendered white-on-white
     assert.equal(/(?:^|\n)\s*\.liveux-captcha__(?!honeypot\[hidden\]|message\[hidden\]|icon\[hidden\]|hidden\b)/.test(cssCode), false, 'Visual .liveux-captcha__* rules must be scoped under .liveux-captcha / :where(.liveux-captcha) so skin="unstyled" is genuinely unstyled');
 });
@@ -178,6 +181,7 @@ test('Stimulus controller executes solveAltcha, #setToken, reset, and disconnect
             classList: createClassList(),
             setAttribute: (k, v) => attrs.set(k, String(v)),
             getAttribute: (k) => attrs.get(k) ?? null,
+            removeAttribute: (k) => attrs.delete(k),
             dispatchEvent: (ev) => dispatched.push(ev.type),
             addEventListener: () => {},
             removeEventListener: () => {},
@@ -470,8 +474,8 @@ test('Stimulus controller executes solveAltcha, #setToken, reset, and disconnect
         remove: () => {},
     };
     const tsRoot = createElementMock();
-    let darkAncestorPresent = false;
-    tsRoot.closest = (sel) => (darkAncestorPresent && sel.includes('.dark') ? {} : null);
+    const darkAncestorEl = createElementMock();
+    darkAncestorEl.classList.add('dark');
     const tsBox = createElementMock();
     tsBox.replaceChildren = () => {};
     const tsToken = createElementMock();
@@ -487,7 +491,7 @@ test('Stimulus controller executes solveAltcha, #setToken, reset, and disconnect
     tsCtrl.turnstileBoxTarget = tsBox;
     tsCtrl.hasTokenInputTarget = true;
     tsCtrl.tokenInputTarget = tsToken;
-    darkAncestorPresent = true;
+    tsRoot.parentElement = darkAncestorEl;
     tsCtrl.connect();
     await new Promise((r) => setTimeout(r, 0));
     assert.equal(capturedRenderOptions?.language, 'tr-tr');
@@ -1367,7 +1371,7 @@ test('Stimulus controller executes solveAltcha, #setToken, reset, and disconnect
         rf2Ctrl.disconnect();
     }
 
-    // 13. #scheduleTokenExpiry() returning early (no ?expires= or within lead window) must clear any stale _tokenExpiresAt from a prior challenge
+    // 13. #scheduleTokenExpiry() returning early (no ?expires=) must clear any stale _tokenExpiresAt from a prior challenge
     {
         const expRoot = createElementMock();
         const expToken = createElementMock();
@@ -1379,7 +1383,7 @@ test('Stimulus controller executes solveAltcha, #setToken, reset, and disconnect
         expCtrl.hasTokenInputTarget = true;
         expCtrl.tokenInputTarget = expToken;
         const firstSalt = `556677889900112233445566?expires=${Math.floor(Date.now() / 1000) + 120}&s=1&`;
-        const secondSalt = `667788990011223344556677?expires=${Math.floor(Date.now() / 1000) + 3}&s=1&`;
+        const secondSalt = '667788990011223344556677&s=1&';
         let fetchCallCount = 0;
         const prevFetchExp = sandbox.fetch;
         sandbox.fetch = async () => {
@@ -2399,7 +2403,7 @@ test('Stimulus controller executes solveAltcha, #setToken, reset, and disconnect
         getAttribute: (attr) => (attr === 'data-bs-theme' ? 'light' : null),
     };
     const nestedTsRoot = createElementMock();
-    nestedTsRoot.closest = (sel) => (sel.includes('[data-bs-theme]') ? nestedLightCard : null);
+    nestedTsRoot.parentElement = nestedLightCard;
     const nestedTsBox = createElementMock();
     nestedTsBox.replaceChildren = () => {};
     const nestedTsCtrl = new sandbox.CaptchaController(nestedTsRoot);
@@ -4438,9 +4442,818 @@ test('Stimulus controller executes solveAltcha, #setToken, reset, and disconnect
             assert.equal(unstyledBody.hidden, false);
             assert.equal(unstyledPendingLink.listenerCount('load'), 0, 'Unstyled skin (no hidden attr) must not attach stylesheet listeners');
             unstyledCtrl.disconnect();
+
+            // (g) Pending captcha-specific stylesheet link takes priority over unrelated slow/404 font stylesheet
+            styledFlag = '';
+            const unrelatedSlowLink = makeLinkEl('stylesheet', 'https://fonts.example/slow.css', null);
+            const captchaLazyLink = makeLinkEl('stylesheet', '/assets/@liveux/captcha-bundle/styles/captcha-999.css', null);
+            mockLinks = [unrelatedSlowLink, captchaLazyLink];
+            const prioEl = createElementMock();
+            const prioBody = makeBodyTarget('until-found');
+            const prioCtrl = new sandbox.CaptchaController(prioEl);
+            prioCtrl.providerValue = 'altcha';
+            prioCtrl.modeValue = 'checkbox';
+            prioCtrl.hasBodyTarget = true;
+            prioCtrl.bodyTarget = prioBody;
+            prioCtrl.connect();
+            assert.equal(captchaLazyLink.listenerCount('load'), 1, 'Must watch pending captcha.css link');
+            assert.equal(unrelatedSlowLink.listenerCount('load'), 0, 'Must not block reveal on unrelated slow/404 stylesheets when captcha.css link is present');
+            styledFlag = '1';
+            captchaLazyLink.sheet = {};
+            captchaLazyLink.emit('load');
+            assert.equal(prioBody.hidden, false);
+            prioCtrl.disconnect();
+
+            // (h) Submitting while body is still hidden forces immediate reveal so focus() and role="alert" work
+            styledFlag = '';
+            const stillPendingLink = makeLinkEl('stylesheet', '/assets/@liveux/captcha-bundle/styles/captcha-hang.css', null);
+            mockLinks = [stillPendingLink];
+            const subEl = createElementMock();
+            const subBody = makeBodyTarget('until-found');
+            const subBtn = createElementMock();
+            let subBtnFocused = false;
+            subBtn.focus = () => { subBtnFocused = true; };
+            const subToken = createElementMock();
+            const subSubmitListeners = [];
+            const subForm = {
+                addEventListener: (t, fn) => { if (t === 'submit') subSubmitListeners.push(fn); },
+                removeEventListener: () => {},
+            };
+            subToken.form = subForm;
+            const subCtrl = new sandbox.CaptchaController(subEl);
+            subCtrl.providerValue = 'altcha';
+            subCtrl.modeValue = 'checkbox';
+            subCtrl.hasBodyTarget = true;
+            subCtrl.bodyTarget = subBody;
+            subCtrl.hasAltchaButtonTarget = true;
+            subCtrl.altchaButtonTarget = subBtn;
+            subCtrl.hasTokenInputTarget = true;
+            subCtrl.tokenInputTarget = subToken;
+            subCtrl.connect();
+            assert.equal(subBody.hidden, 'until-found');
+            subSubmitListeners[0]({ defaultPrevented: false, preventDefault() { this.defaultPrevented = true; }, stopImmediatePropagation() {} });
+            assert.equal(subBody.hidden, false, 'Submit validation error must reveal hidden body immediately so alert and focus work');
+            assert.equal(subBtnFocused, true);
+            assert.equal(stillPendingLink.listenerCount('load'), 0, 'Forced reveal on submit must clear pending stylesheet listeners');
+            subCtrl.disconnect();
         } finally {
             sandbox.getComputedStyle = prevGetComputedStyle;
             sandbox.document.querySelectorAll = prevDocQsa;
+        }
+    }
+
+    // 49. Turnstile action collision hashing matches PHP TurnstileService::normalizeAction(), short-TTL expiry scheduling, already-expired remote rejection, and inline expiry auto-re-solve suppression
+    {
+        const phpActionMatch = (input) => {
+            const clean = String(input || '').trim();
+            if (clean === '') return '';
+            if (/^[a-zA-Z0-9_-]{1,32}$/.test(clean)) return clean;
+            const sanitized = clean.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 20);
+            const hash = crypto.createHash('sha256').update(clean, 'utf8').digest('hex').slice(0, 11);
+            return `${sanitized}_${hash}`;
+        };
+        const capturedActions = [];
+        const prevTs = sandbox.window.turnstile;
+        sandbox.window.turnstile = {
+            render: (_box, opts) => {
+                capturedActions.push(opts.action);
+                return 'ts-act-1';
+            },
+            remove: () => {},
+            reset: () => {},
+        };
+        try {
+            for (const formCode of ['login', 'user_login', 'user.login', 'user:login', 'checkout_shipping_address_step_1a', 'checkout_shipping_address_step_1b']) {
+                const aEl = createElementMock();
+                const aBox = createElementMock();
+                aBox.replaceChildren = () => {};
+                const aCtrl = new sandbox.CaptchaController(aEl);
+                aCtrl.providerValue = 'turnstile';
+                aCtrl.hasSiteKeyValue = true;
+                aCtrl.siteKeyValue = '1x00000000000000000000AA';
+                aCtrl.formValue = formCode;
+                aCtrl.hasTurnstileBoxTarget = true;
+                aCtrl.turnstileBoxTarget = aBox;
+                aCtrl.connect();
+                await new Promise((r) => setTimeout(r, 5));
+                aCtrl.disconnect();
+            }
+            assert.deepEqual(
+                capturedActions,
+                ['login', 'user_login', 'user.login', 'user:login', 'checkout_shipping_address_step_1a', 'checkout_shipping_address_step_1b'].map(phpActionMatch),
+                'Turnstile widget action must match PHP TurnstileService::normalizeAction() to prevent cross-form replay collisions',
+            );
+        } finally {
+            sandbox.window.turnstile = prevTs;
+        }
+
+        // (a) With challengeUrl and 3s left on challenge, _tokenExpiresAt MUST still be set (with 0s lead window so immediate submit succeeds)
+        const shortExpSalt = `1234567890abcdef12345678?expires=${Math.floor(Date.now() / 1000) + 3}&s=1&`;
+        const shortExpCtrl = new sandbox.CaptchaController(createElementMock());
+        shortExpCtrl.providerValue = 'altcha';
+        shortExpCtrl.modeValue = 'checkbox';
+        shortExpCtrl.hasChallengeUrlValue = true;
+        shortExpCtrl.challengeUrlValue = '/_captcha/altcha-challenge?form=login';
+        shortExpCtrl.hasTokenInputTarget = true;
+        shortExpCtrl.tokenInputTarget = createElementMock();
+        const prevFetchShort = sandbox.fetch;
+        sandbox.fetch = async () => ({
+            ok: true,
+            headers: { get: (h) => (h.toLowerCase() === 'content-type' ? 'application/json' : null) },
+            text: async () => JSON.stringify({
+                algorithm: 'SHA-256',
+                challenge: crypto.createHash('sha256').update(shortExpSalt + 4).digest('hex'),
+                maxnumber: 50,
+                salt: shortExpSalt,
+                signature: signatureHex,
+            }),
+        });
+        shortExpCtrl.connect();
+        try {
+            assert.equal(await shortExpCtrl.solveAltcha(), true);
+            assert.ok(shortExpCtrl._tokenExpiresAt !== null, 'Short-TTL remote ALTCHA token must still schedule expiry instead of leaving _tokenExpiresAt null');
+            assert.equal(shortExpCtrl._tokenExpiryLeadOverride, 0, 'Short-TTL token inside 5s lead window must use 0s lead so immediate submit still passes');
+        } finally {
+            shortExpCtrl.disconnect();
+            sandbox.fetch = prevFetchShort;
+        }
+
+        // (b) With challengeUrl, if remote challenge expires before PoW completes, solveAltcha() must NOT mark it verified
+        const expiredRemoteSalt = `1234567890abcdef12345678?expires=${Math.floor(Date.now() / 1000) - 2}&s=1&`;
+        const expRemoteEl = createElementMock();
+        const expRemoteCtrl = new sandbox.CaptchaController(expRemoteEl);
+        expRemoteCtrl.providerValue = 'altcha';
+        expRemoteCtrl.modeValue = 'checkbox';
+        expRemoteCtrl.hasChallengeUrlValue = true;
+        expRemoteCtrl.challengeUrlValue = '/_captcha/altcha-challenge?form=login';
+        expRemoteCtrl.hasTokenInputTarget = true;
+        expRemoteCtrl.tokenInputTarget = createElementMock();
+        const prevFetchExpired = sandbox.fetch;
+        sandbox.fetch = async () => ({
+            ok: true,
+            headers: { get: (h) => (h.toLowerCase() === 'content-type' ? 'application/json' : null) },
+            text: async () => JSON.stringify({
+                algorithm: 'SHA-256',
+                challenge: crypto.createHash('sha256').update(expiredRemoteSalt + 4).digest('hex'),
+                maxnumber: 50,
+                salt: expiredRemoteSalt,
+                signature: signatureHex,
+            }),
+        });
+        expRemoteCtrl.connect();
+        try {
+            assert.equal(await expRemoteCtrl.solveAltcha(), false, 'Already-expired remote challenge must not be marked verified when challengeUrl is configured');
+            assert.equal(expRemoteEl.classList.contains('liveux-captcha--verified'), false);
+            assert.equal(expRemoteEl.classList.contains('liveux-captcha--error'), true);
+        } finally {
+            expRemoteCtrl.disconnect();
+            sandbox.fetch = prevFetchExpired;
+        }
+
+        // (c) Without challengeUrl in mode="auto", expiry reset must NOT auto-re-solve the same expired inline challenge into verified
+        const autoExpSalt = `1234567890abcdef12345678?expires=${Math.floor(Date.now() / 1000) + 120}&s=1&`;
+        const autoExpEl = createElementMock();
+        const autoExpToken = createElementMock();
+        const autoExpCtrl = new sandbox.CaptchaController(autoExpEl);
+        autoExpCtrl.providerValue = 'altcha';
+        autoExpCtrl.modeValue = 'auto';
+        autoExpCtrl.hasChallengeUrlValue = false;
+        autoExpCtrl.hasChallengeValue = true;
+        autoExpCtrl.challengeValue = JSON.stringify({
+            algorithm: 'SHA-256',
+            challenge: crypto.createHash('sha256').update(autoExpSalt + 5).digest('hex'),
+            maxnumber: 50,
+            salt: autoExpSalt,
+            signature: signatureHex,
+        });
+        autoExpCtrl.hasTokenInputTarget = true;
+        autoExpCtrl.tokenInputTarget = autoExpToken;
+        autoExpCtrl.connect();
+        try {
+            await autoExpCtrl._solvePromise;
+            assert.ok(autoExpToken.value !== '');
+            autoExpCtrl._tokenExpiresAt = Math.floor(Date.now() / 1000) - 5;
+            documentListeners.get('visibilitychange')();
+            await new Promise((r) => setTimeout(r, 15));
+            assert.equal(autoExpToken.value, '', 'Expired inline-only auto challenge must clear token and must not auto-re-solve into verified');
+            assert.equal(autoExpEl.classList.contains('liveux-captcha--verified'), false);
+        } finally {
+            autoExpCtrl.disconnect();
+        }
+    }
+
+    // 50. demo/index.html avoids inline onload and innerHTML; index.html uses %env(default::...)% for Turnstile keys; #resolveTurnstileTheme() has no dead closest() fallback
+    {
+        const demoHtml = fs.readFileSync(path.resolve(__dirname, '../../demo/index.html'), 'utf8');
+        assert.equal(/\bonload\s*=/i.test(demoHtml), false, 'demo/index.html must not use inline onload attributes');
+        assert.equal(/\.innerHTML\b/.test(demoHtml), false, 'demo/index.html must not use innerHTML');
+        assert.match(demoHtml, /addEventListener\('error'/, 'demo/index.html must handle Turnstile script load failures');
+
+        const pgHtml = fs.readFileSync(path.resolve(__dirname, '../../index.html'), 'utf8');
+        assert.match(pgHtml, /%env\(default::TURNSTILE_SITE_KEY\)%/);
+        assert.match(pgHtml, /%env\(default::TURNSTILE_SECRET_KEY\)%/);
+
+        const themeFnStart = sourceCode.indexOf('#resolveTurnstileTheme()');
+        const themeFnEnd = sourceCode.indexOf('#resolveTurnstileAction(');
+        const themeFnBody = sourceCode.slice(themeFnStart, themeFnEnd);
+        assert.equal(/closestFn/.test(themeFnBody), false, 'Dead closest() fallback should be removed from #resolveTurnstileTheme()');
+
+        // (d) Fresh inline challenge adopted in #acquireAltchaChallenge() before challengeValueChanged() must clear _inlineChallengeExpired
+        const c1Salt = `1234567890abcdef12345678?expires=${Math.floor(Date.now() / 1000) + 120}&s=1&`;
+        const c2Salt = `abcdef0123456789abcdef01?expires=${Math.floor(Date.now() / 1000) + 300}&s=1&`;
+        const raceEl = createElementMock();
+        const raceToken = createElementMock();
+        const raceCtrl = new sandbox.CaptchaController(raceEl);
+        raceCtrl.providerValue = 'altcha';
+        raceCtrl.modeValue = 'auto';
+        raceCtrl.hasChallengeUrlValue = false;
+        raceCtrl.hasChallengeValue = true;
+        raceCtrl.challengeValue = JSON.stringify({
+            algorithm: 'SHA-256',
+            challenge: crypto.createHash('sha256').update(c1Salt + 2).digest('hex'),
+            maxnumber: 50,
+            salt: c1Salt,
+            signature: signatureHex,
+        });
+        raceCtrl.hasTokenInputTarget = true;
+        raceCtrl.tokenInputTarget = raceToken;
+        raceCtrl.connect();
+        try {
+            await raceCtrl._solvePromise;
+            raceCtrl._tokenExpiresAt = Math.floor(Date.now() / 1000) - 5;
+            documentListeners.get('visibilitychange')();
+            assert.equal(raceCtrl._inlineChallengeExpired, true);
+            raceCtrl.challengeValue = JSON.stringify({
+                algorithm: 'SHA-256',
+                challenge: crypto.createHash('sha256').update(c2Salt + 3).digest('hex'),
+                maxnumber: 50,
+                salt: c2Salt,
+                signature: signatureHex,
+            });
+            assert.equal(await raceCtrl.solveAltcha(), true);
+            assert.equal(raceCtrl._inlineChallengeExpired, false, 'Adopting a fresh inline challenge before challengeValueChanged() must clear _inlineChallengeExpired');
+            raceCtrl.challengeValueChanged();
+            raceCtrl.reset();
+            await raceCtrl._solvePromise;
+            assert.ok(raceToken.value !== '', 'Auto-mode reset on fresh C2 must still auto-solve');
+        } finally {
+            raceCtrl.disconnect();
+        }
+
+        // (e) 1-second Date.now() boundary crossing between solveAltcha() expiry check and #scheduleTokenExpiry() must share one timestamp
+        const origNow = Date.now;
+        const fixedExpires = 1700000010;
+        let nowStep = 0;
+        Date.now = () => {
+            nowStep += 1;
+            return nowStep <= 2 ? 1700000009999 : 1700000010000;
+        };
+        const boundSalt = `1234567890abcdef12345678?expires=${fixedExpires}&s=1&`;
+        const boundCtrl = new sandbox.CaptchaController(createElementMock());
+        boundCtrl.providerValue = 'altcha';
+        boundCtrl.modeValue = 'checkbox';
+        boundCtrl.hasChallengeUrlValue = true;
+        boundCtrl.challengeUrlValue = '/_captcha/altcha-challenge?form=login';
+        boundCtrl.hasTokenInputTarget = true;
+        boundCtrl.tokenInputTarget = createElementMock();
+        const prevFetchBound = sandbox.fetch;
+        sandbox.fetch = async () => ({
+            ok: true,
+            headers: { get: (h) => (h.toLowerCase() === 'content-type' ? 'application/json' : null) },
+            text: async () => JSON.stringify({
+                algorithm: 'SHA-256',
+                challenge: crypto.createHash('sha256').update(boundSalt + 2).digest('hex'),
+                maxnumber: 50,
+                salt: boundSalt,
+                signature: signatureHex,
+            }),
+        });
+        boundCtrl.connect();
+        try {
+            assert.equal(await boundCtrl.solveAltcha(), true);
+            assert.equal(boundCtrl._tokenExpiresAt, fixedExpires, 'solveAltcha() and #scheduleTokenExpiry() must share one nowSeconds snapshot');
+        } finally {
+            Date.now = origNow;
+            boundCtrl.disconnect();
+            sandbox.fetch = prevFetchBound;
+        }
+
+        // (f) Explicit theme="light" / "dark" sets data-liveux-theme-override only when nearest ancestor/OS polarity conflicts
+        const darkOuter = createElementMock();
+        darkOuter.classList.add('dark');
+        const lightInner = createElementMock();
+        lightInner.setAttribute('data-bs-theme', 'light');
+        lightInner.parentElement = darkOuter;
+        const matchWidget = createElementMock();
+        matchWidget.parentElement = lightInner;
+        const matchCtrl = new sandbox.CaptchaController(matchWidget);
+        matchCtrl.themeValue = 'light';
+        matchCtrl.providerValue = 'altcha';
+        matchCtrl.modeValue = 'checkbox';
+        matchCtrl.connect();
+        assert.equal(matchWidget.getAttribute('data-liveux-theme-override'), null, 'Matching nearest ancestor must keep host framework brand tokens');
+        matchCtrl.themeValue = 'dark';
+        matchCtrl.themeValueChanged('dark');
+        assert.equal(matchWidget.getAttribute('data-liveux-theme-override'), 'dark', 'Conflicting nearest ancestor must set data-liveux-theme-override');
+        matchCtrl.themeValue = 'auto';
+        matchCtrl.themeValueChanged('auto');
+        assert.equal(matchWidget.getAttribute('data-liveux-theme-override'), null, 'theme="auto" must clear data-liveux-theme-override');
+        matchCtrl.disconnect();
+
+        // (g) resetNonceValueChanged firing BEFORE challengeValueChanged must still clear _inlineChallengeExpired and auto-solve fresh C2
+        const rnEl = createElementMock();
+        const rnToken = createElementMock();
+        const rnCtrl = new sandbox.CaptchaController(rnEl);
+        rnCtrl.providerValue = 'altcha';
+        rnCtrl.modeValue = 'auto';
+        rnCtrl.hasChallengeUrlValue = false;
+        rnCtrl.hasChallengeValue = true;
+        rnCtrl.challengeValue = JSON.stringify({
+            algorithm: 'SHA-256',
+            challenge: crypto.createHash('sha256').update(c1Salt + 2).digest('hex'),
+            maxnumber: 50,
+            salt: c1Salt,
+            signature: signatureHex,
+        });
+        rnCtrl.hasTokenInputTarget = true;
+        rnCtrl.tokenInputTarget = rnToken;
+        rnCtrl.connect();
+        try {
+            await rnCtrl._solvePromise;
+            rnCtrl._tokenExpiresAt = Math.floor(Date.now() / 1000) - 5;
+            documentListeners.get('visibilitychange')();
+            assert.equal(rnCtrl._inlineChallengeExpired, true);
+            rnCtrl.challengeValue = JSON.stringify({
+                algorithm: 'SHA-256',
+                challenge: crypto.createHash('sha256').update(c2Salt + 3).digest('hex'),
+                maxnumber: 50,
+                salt: c2Salt,
+                signature: signatureHex,
+            });
+            rnCtrl.resetNonceValueChanged('rn-2');
+            await rnCtrl._solvePromise;
+            assert.ok(rnToken.value !== '', 'resetNonceValueChanged before challengeValueChanged must clear _inlineChallengeExpired and eagerly solve fresh C2');
+        } finally {
+            rnCtrl.disconnect();
+        }
+
+        // (h) _onTurboMorphElement resets aborted ALTCHA button back to idle even after Idiomorph strips root loading class
+        const morphAbEl = createElementMock();
+        const morphAbBtn = createElementMock();
+        const morphAbToken = createElementMock();
+        const morphAbCtrl = new sandbox.CaptchaController(morphAbEl);
+        morphAbCtrl.providerValue = 'altcha';
+        morphAbCtrl.modeValue = 'checkbox';
+        morphAbCtrl.hasAltchaButtonTarget = true;
+        morphAbCtrl.altchaButtonTarget = morphAbBtn;
+        morphAbCtrl.hasTokenInputTarget = true;
+        morphAbCtrl.tokenInputTarget = morphAbToken;
+        morphAbCtrl.labelIdleValue = "I'm not a robot";
+        morphAbCtrl.statusIdleValue = 'Click to verify';
+        morphAbCtrl.connect();
+        morphAbCtrl._solvePromise = new Promise(() => {});
+        morphAbBtn.setAttribute('aria-busy', 'true');
+        morphAbEl.classList.remove('liveux-captcha--loading');
+        morphAbCtrl._onTurboMorphElement({ target: morphAbEl });
+        await Promise.resolve();
+        assert.equal(morphAbBtn.getAttribute('aria-busy'), 'false', '_onTurboMorphElement must reset aborted ALTCHA button aria-busy even without root loading class');
+        morphAbCtrl.disconnect();
+
+        // (i) Explicit theme="dark" without :root theme attr/class under OS dark mode must still set data-liveux-theme-override="dark"
+        const prevMatchMedia = sandbox.matchMedia;
+        sandbox.matchMedia = () => ({ matches: true, addEventListener: () => {}, removeEventListener: () => {} });
+        const osDarkWidget = createElementMock();
+        const osDarkCtrl = new sandbox.CaptchaController(osDarkWidget);
+        osDarkCtrl.themeValue = 'dark';
+        osDarkCtrl.providerValue = 'altcha';
+        osDarkCtrl.modeValue = 'checkbox';
+        try {
+            osDarkCtrl.connect();
+            assert.equal(osDarkWidget.getAttribute('data-liveux-theme-override'), 'dark', 'Explicit theme="dark" on unthemed :root must not assume OS dark mode makes Bootstrap/Shadcn tokens dark');
+        } finally {
+            osDarkCtrl.disconnect();
+            sandbox.matchMedia = prevMatchMedia;
+        }
+
+        // (j) #resetForCache() cancels _submitCheckTimer and marks uncancelled pending inline submit as spent before snapshot
+        const cacheSubForm = createElementMock();
+        const cacheSubEl = createElementMock();
+        const cacheSubTok = createElementMock();
+        cacheSubTok.form = cacheSubForm;
+        const cacheSubCtrl = new sandbox.CaptchaController(cacheSubEl);
+        cacheSubCtrl.providerValue = 'altcha';
+        cacheSubCtrl.modeValue = 'auto';
+        cacheSubCtrl.hasChallengeUrlValue = false;
+        cacheSubCtrl.hasChallengeValue = true;
+        cacheSubCtrl.challengeValue = JSON.stringify({
+            algorithm: 'SHA-256',
+            challenge: crypto.createHash('sha256').update(c1Salt + 2).digest('hex'),
+            maxnumber: 50,
+            salt: c1Salt,
+            signature: signatureHex,
+        });
+        let cacheFormSubmitListener;
+        cacheSubForm.addEventListener = (t, fn) => {
+            if (t === 'submit') cacheFormSubmitListener = fn;
+        };
+        cacheSubCtrl.hasTokenInputTarget = true;
+        cacheSubCtrl.tokenInputTarget = cacheSubTok;
+        cacheSubCtrl.connect();
+        await cacheSubCtrl.solveAltcha();
+        assert.ok(cacheSubTok.value !== '', 'Precondition: ALTCHA challenge must be solved before submit');
+        cacheSubEl.setAttribute('data-liveux--captcha-challenge-value', cacheSubCtrl.challengeValue);
+        const liveSubmitEvt = {
+            defaultPrevented: false,
+            preventDefault() { this.defaultPrevented = true; },
+            stopImmediatePropagation() {},
+        };
+        cacheFormSubmitListener(liveSubmitEvt);
+        cacheSubCtrl._onTurboBeforeCache();
+        assert.equal(cacheSubCtrl._submitCheckTimer, null, '#resetForCache() must clear _submitCheckTimer');
+        assert.equal(cacheSubCtrl._inlineChallengeSubmitted, true, '#resetForCache() must mark uncancelled pending submit as spent');
+        assert.equal(cacheSubCtrl.challengeValue, '', '#resetForCache() must strip spent challengeValue before Turbo caches snapshot');
+        assert.equal(cacheSubEl.getAttribute('data-liveux--captcha-challenge-value'), null);
+        cacheSubCtrl.disconnect();
+
+        // (k) demo/index.html isolates window.turnstile.render() throws per box
+        const demoThrowHtml = fs.readFileSync(path.resolve(__dirname, '../../demo/index.html'), 'utf8');
+        const demoThrowScriptStart = demoThrowHtml.indexOf('<script>');
+        const demoThrowScriptEnd = demoThrowHtml.lastIndexOf('</script>');
+        const demoBox1 = { textContent: '', className: '', children: [], replaceChildren(...n) { this.children = n; }, appendChild(n) { this.children.push(n); } };
+        const demoBox2 = { textContent: '', className: '', children: [], replaceChildren(...n) { this.children = n; }, appendChild(n) { this.children.push(n); } };
+        let demoCalls = 0;
+        const demoSandbox = {
+            window: {
+                turnstile: {
+                    render() {
+                        demoCalls += 1;
+                        if (demoCalls === 1) throw new Error('Turnstile blocked');
+                        return 'demo-2';
+                    },
+                },
+                addEventListener() {},
+            },
+            document: {
+                getElementById(id) {
+                    if (id === 'ts-light-pass') return demoBox1;
+                    if (id === 'ts-dark-interactive') return demoBox2;
+                    return { addEventListener() {} };
+                },
+                createElement() { return { className: '', textContent: '' }; },
+            },
+            setTimeout,
+            clearTimeout,
+        };
+        vm.runInNewContext(demoThrowHtml.slice(demoThrowScriptStart + '<script>'.length, demoThrowScriptEnd), demoSandbox);
+        assert.equal(demoBox1.children.length, 1, 'demo/index.html must show an error box if render() throws on box 1');
+        assert.equal(demoBox1.children[0].className, 'liveux-captcha__turnstile-error');
+        assert.equal(demoCalls, 2, 'demo/index.html must still mount box 2 if box 1 render() throws');
+
+        // (l) Expired inline-only ALTCHA must not auto-re-solve on focusin, modeValueChanged, or reset()
+        const expForm = createElementMock();
+        const expEl = createElementMock();
+        const expTok = createElementMock();
+        expTok.form = expForm;
+        const expCtrl = new sandbox.CaptchaController(expEl);
+        expCtrl.providerValue = 'altcha';
+        expCtrl.modeValue = 'auto';
+        expCtrl.hasChallengeUrlValue = false;
+        expCtrl.hasChallengeValue = true;
+        expCtrl.challengeValue = JSON.stringify({
+            algorithm: 'SHA-256',
+            challenge: crypto.createHash('sha256').update(c1Salt + 2).digest('hex'),
+            maxnumber: 50,
+            salt: c1Salt,
+            signature: signatureHex,
+        });
+        expCtrl.hasTokenInputTarget = true;
+        expCtrl.tokenInputTarget = expTok;
+        expCtrl.connect();
+        await expCtrl.solveAltcha();
+        expCtrl._tokenExpiresAt = Math.floor(Date.now() / 1000) - 5;
+        documentListeners.get('visibilitychange')();
+        assert.equal(expCtrl._inlineChallengeExpired, true);
+        assert.equal(expTok.value, '');
+        expCtrl._onFormFocus();
+        expCtrl.modeValue = 'invisible';
+        expCtrl.modeValueChanged('invisible');
+        expCtrl.reset();
+        await Promise.resolve();
+        assert.equal(expTok.value, '', 'Expired inline-only challenge must not auto-re-solve on focusin, mode change, or reset');
+        expCtrl.disconnect();
+
+        // (m) #detectRootComputedTheme() checks skin-matched variable first, trims before fallback, and handles rgb(%) / oklab / black
+        const prevGcs = sandbox.getComputedStyle;
+        const csEl = createElementMock();
+        csEl.classList.add('liveux-captcha--skin-shadcn');
+        const csCtrl = new sandbox.CaptchaController(csEl);
+        csCtrl.themeValue = 'light';
+        csCtrl.providerValue = 'altcha';
+        csCtrl.modeValue = 'checkbox';
+        sandbox.getComputedStyle = () => ({
+            getPropertyValue: (prop) => (prop === '--bs-body-bg' ? '   ' : (prop === '--background' ? 'oklab(0.15 0 0)' : '')),
+        });
+        try {
+            csCtrl.connect();
+            assert.equal(csEl.getAttribute('data-liveux-theme-override'), 'light', 'skin="shadcn" with dark oklab --background must set light override despite blank --bs-body-bg');
+        } finally {
+            csCtrl.disconnect();
+            sandbox.getComputedStyle = prevGcs;
+        }
+
+        // (n) #resetForCache() must not mark fresh C2 as submitted when pending submit timer belonged to C1
+        const c1c2Form = createElementMock();
+        const c1c2El = createElementMock();
+        const c1c2Tok = createElementMock();
+        c1c2Tok.form = c1c2Form;
+        let c1c2SubmitListener;
+        c1c2Form.addEventListener = (t, fn) => {
+            if (t === 'submit') c1c2SubmitListener = fn;
+        };
+        const c1c2Ctrl = new sandbox.CaptchaController(c1c2El);
+        c1c2Ctrl.providerValue = 'altcha';
+        c1c2Ctrl.modeValue = 'auto';
+        c1c2Ctrl.hasChallengeUrlValue = false;
+        c1c2Ctrl.hasChallengeValue = true;
+        c1c2Ctrl.challengeValue = JSON.stringify({
+            algorithm: 'SHA-256',
+            challenge: crypto.createHash('sha256').update(c1Salt + 2).digest('hex'),
+            maxnumber: 50,
+            salt: c1Salt,
+            signature: signatureHex,
+        });
+        c1c2Ctrl.hasTokenInputTarget = true;
+        c1c2Ctrl.tokenInputTarget = c1c2Tok;
+        c1c2Ctrl.connect();
+        await c1c2Ctrl.solveAltcha();
+        c1c2SubmitListener({ defaultPrevented: false, preventDefault() {}, stopImmediatePropagation() {} });
+        c1c2Ctrl.challengeValue = JSON.stringify({
+            algorithm: 'SHA-256',
+            challenge: crypto.createHash('sha256').update(c2Salt + 3).digest('hex'),
+            maxnumber: 50,
+            salt: c2Salt,
+            signature: signatureHex,
+        });
+        c1c2Ctrl.challengeValueChanged();
+        c1c2Ctrl._inlineChallengeUsed = true;
+        c1c2Ctrl._onTurboBeforeCache();
+        assert.equal(c1c2Ctrl._inlineChallengeSubmitted, false, '#resetForCache() must not mark fresh C2 as submitted for a pending C1 submit timer');
+        assert.ok(c1c2Ctrl.challengeValue !== '', 'Fresh C2 challengeValue must remain intact');
+        c1c2Ctrl.disconnect();
+
+        // (o) CSS Color 4 leading-dot decimals, 4/8-digit hex, and HSL negative hue with angle units parse accurately without cross-skin fallback
+        const prevGcs2 = sandbox.getComputedStyle;
+        try {
+            for (const darkColor of ['#000f', '#09090bff', 'rgb(.5%, .5%, .5%)', 'oklch(.145 0 0)', 'oklab(.15 0 0)', 'lab(.5 0 0)', 'hsl(222deg 84% 4.9%)', 'hsl(-120 50% 10%)', 'hsl(240 10% .5%)']) {
+                const c4El = createElementMock();
+                c4El.classList.add('liveux-captcha--skin-shadcn');
+                const c4Ctrl = new sandbox.CaptchaController(c4El);
+                c4Ctrl.themeValue = 'light';
+                c4Ctrl.providerValue = 'altcha';
+                c4Ctrl.modeValue = 'checkbox';
+                sandbox.getComputedStyle = () => ({
+                    getPropertyValue: (prop) => (prop === '--background' ? darkColor : ''),
+                });
+                c4Ctrl.connect();
+                assert.equal(c4El.getAttribute('data-liveux-theme-override'), 'light', `Dark color "${darkColor}" must trigger light override on skin="shadcn"`);
+                c4Ctrl.disconnect();
+            }
+            const isoEl = createElementMock();
+            isoEl.classList.add('liveux-captcha--skin-shadcn');
+            const isoCtrl = new sandbox.CaptchaController(isoEl);
+            isoCtrl.themeValue = 'light';
+            isoCtrl.providerValue = 'altcha';
+            isoCtrl.modeValue = 'checkbox';
+            sandbox.getComputedStyle = () => ({
+                getPropertyValue: (prop) => (prop === '--bs-body-bg' ? '#000000' : ''),
+            });
+            isoCtrl.connect();
+            assert.equal(isoEl.getAttribute('data-liveux-theme-override'), null, 'skin="shadcn" must not read Bootstrap --bs-body-bg');
+            isoCtrl.disconnect();
+        } finally {
+            sandbox.getComputedStyle = prevGcs2;
+        }
+
+        // (p) Uncancelled submit followed by a second cancelled submit in the same tick still marks spent C1 in #resetForCache()
+        const multiForm = createElementMock();
+        const multiEl = createElementMock();
+        const multiTok = createElementMock();
+        multiTok.form = multiForm;
+        let multiSubmitListener;
+        multiForm.addEventListener = (t, fn) => {
+            if (t === 'submit') multiSubmitListener = fn;
+        };
+        const multiCtrl = new sandbox.CaptchaController(multiEl);
+        multiCtrl.providerValue = 'altcha';
+        multiCtrl.modeValue = 'auto';
+        multiCtrl.hasChallengeUrlValue = false;
+        multiCtrl.hasChallengeValue = true;
+        multiCtrl.challengeValue = JSON.stringify({
+            algorithm: 'SHA-256',
+            challenge: crypto.createHash('sha256').update(c1Salt + 2).digest('hex'),
+            maxnumber: 50,
+            salt: c1Salt,
+            signature: signatureHex,
+        });
+        multiCtrl.hasTokenInputTarget = true;
+        multiCtrl.tokenInputTarget = multiTok;
+        multiCtrl.connect();
+        await multiCtrl.solveAltcha();
+        multiSubmitListener({ defaultPrevented: false, preventDefault() {}, stopImmediatePropagation() {} });
+        multiSubmitListener({ defaultPrevented: true, preventDefault() {}, stopImmediatePropagation() {} });
+        multiCtrl._onTurboBeforeCache();
+        assert.equal(multiCtrl._inlineChallengeSubmitted, true, 'Cancelled second submit in same tick must not erase earlier uncancelled submit');
+        assert.equal(multiCtrl.challengeValue, '');
+        multiCtrl.disconnect();
+
+        // (q) Computed skin variable takes precedence over mismatched ancestor class, transparent colors return null, and CSS Color 4 lch/unitless hsl parse properly
+        const prevGcs3 = sandbox.getComputedStyle;
+        try {
+            const darkDiv = createElementMock();
+            darkDiv.classList.add('dark');
+            const bsEl = createElementMock();
+            bsEl.parentElement = darkDiv;
+            bsEl.classList.add('liveux-captcha--skin-bootstrap');
+            const bsCtrl = new sandbox.CaptchaController(bsEl);
+            bsCtrl.themeValue = 'dark';
+            bsCtrl.providerValue = 'altcha';
+            bsCtrl.modeValue = 'checkbox';
+            sandbox.getComputedStyle = () => ({ getPropertyValue: (p) => (p === '--bs-body-bg' ? '#ffffff' : '') });
+            bsCtrl.connect();
+            assert.equal(bsEl.getAttribute('data-liveux-theme-override'), 'dark', 'Light --bs-body-bg must override .dark ancestor class and set dark override');
+            bsCtrl.disconnect();
+
+            for (const transparentColor of ['rgba(0, 0, 0, 0)', '#0000', '#00000000', 'oklch(0.145 0 0 / 0)', 'hsla(0, 0%, 0%, 0)']) {
+                const trEl = createElementMock();
+                trEl.classList.add('liveux-captcha--skin-shadcn');
+                const trCtrl = new sandbox.CaptchaController(trEl);
+                trCtrl.themeValue = 'dark';
+                trCtrl.providerValue = 'altcha';
+                trCtrl.modeValue = 'checkbox';
+                sandbox.getComputedStyle = () => ({ getPropertyValue: (p) => (p === '--background' ? transparentColor : '') });
+                trCtrl.connect();
+                assert.equal(trEl.getAttribute('data-liveux-theme-override'), 'dark', `Transparent color "${transparentColor}" must not be misclassified as dark`);
+                trCtrl.disconnect();
+            }
+
+            for (const darkC4 of ['hsl(222.2 84 4.9)', 'hsl(+222.2deg 84% 4.9%)', 'lch(10 0 0)']) {
+                const c4bEl = createElementMock();
+                c4bEl.classList.add('liveux-captcha--skin-shadcn');
+                const c4bCtrl = new sandbox.CaptchaController(c4bEl);
+                c4bCtrl.themeValue = 'light';
+                c4bCtrl.providerValue = 'altcha';
+                c4bCtrl.modeValue = 'checkbox';
+                sandbox.getComputedStyle = () => ({ getPropertyValue: (p) => (p === '--background' ? darkC4 : '') });
+                c4bCtrl.connect();
+                assert.equal(c4bEl.getAttribute('data-liveux-theme-override'), 'light', `Dark color "${darkC4}" must trigger light override`);
+                c4bCtrl.disconnect();
+            }
+        } finally {
+            sandbox.getComputedStyle = prevGcs3;
+        }
+
+        // (r) Switching from ALTCHA to Turnstile and submitting Turnstile must not mark unsubmitted inline ALTCHA challenge as spent
+        const swForm = createElementMock();
+        const swEl = createElementMock();
+        const swTok = createElementMock();
+        swTok.form = swForm;
+        let swSubmitListener;
+        swForm.addEventListener = (t, fn) => {
+            if (t === 'submit') swSubmitListener = fn;
+        };
+        const swCtrl = new sandbox.CaptchaController(swEl);
+        swCtrl.providerValue = 'altcha';
+        swCtrl.modeValue = 'auto';
+        swCtrl.hasChallengeUrlValue = false;
+        swCtrl.hasChallengeValue = true;
+        swCtrl.challengeValue = JSON.stringify({
+            algorithm: 'SHA-256',
+            challenge: crypto.createHash('sha256').update(c1Salt + 2).digest('hex'),
+            maxnumber: 50,
+            salt: c1Salt,
+            signature: signatureHex,
+        });
+        swCtrl.hasTokenInputTarget = true;
+        swCtrl.tokenInputTarget = swTok;
+        swCtrl.connect();
+        await swCtrl.solveAltcha();
+        swCtrl.providerValue = 'turnstile';
+        swCtrl.providerValueChanged();
+        swTok.value = 'ts-token';
+        swSubmitListener({ defaultPrevented: false, preventDefault() {}, stopImmediatePropagation() {} });
+        await new Promise((r) => setTimeout(r, 10));
+        assert.equal(swCtrl._inlineChallengeSubmitted, false, 'Turnstile submit must not mark inline ALTCHA challenge as submitted');
+        swCtrl.disconnect();
+
+        // (s) Switching from ALTCHA to Turnstile after scheduling _submitCheckTimer cancels timer and keeps _inlineChallengeSubmitted false even on turbo:before-cache
+        const sw2Form = createElementMock();
+        const sw2El = createElementMock();
+        const sw2Tok = createElementMock();
+        sw2Tok.form = sw2Form;
+        let sw2SubmitListener;
+        sw2Form.addEventListener = (t, fn) => {
+            if (t === 'submit') sw2SubmitListener = fn;
+        };
+        const sw2Ctrl = new sandbox.CaptchaController(sw2El);
+        sw2Ctrl.providerValue = 'altcha';
+        sw2Ctrl.modeValue = 'auto';
+        sw2Ctrl.hasChallengeUrlValue = false;
+        sw2Ctrl.hasChallengeValue = true;
+        sw2Ctrl.challengeValue = JSON.stringify({
+            algorithm: 'SHA-256',
+            challenge: crypto.createHash('sha256').update(c1Salt + 2).digest('hex'),
+            maxnumber: 50,
+            salt: c1Salt,
+            signature: signatureHex,
+        });
+        sw2Ctrl.hasTokenInputTarget = true;
+        sw2Ctrl.tokenInputTarget = sw2Tok;
+        sw2Ctrl.connect();
+        await sw2Ctrl.solveAltcha();
+        sw2SubmitListener({ defaultPrevented: false, preventDefault() {}, stopImmediatePropagation() {} });
+        sw2Ctrl.providerValue = 'turnstile';
+        sw2Ctrl.providerValueChanged();
+        assert.equal(sw2Ctrl._submitCheckTimer, null, 'providerValueChanged() must clear _submitCheckTimer');
+        sw2Ctrl._onTurboBeforeCache();
+        assert.equal(sw2Ctrl._inlineChallengeSubmitted, false, 'Switching to Turnstile before turbo:before-cache must not mark inline ALTCHA spent');
+        sw2Ctrl.disconnect();
+
+        // (t) Anchored CSS Color 4 regexes reject unparsed alpha expressions (none, calc, var, trailing junk)
+        const prevGcs4 = sandbox.getComputedStyle;
+        try {
+            for (const unparsedColor of ['oklch(0.145 0 0 / none)', 'oklch(0.145 0 0 / -0.5)', 'oklch(0.145 0 0 / calc(0))', 'oklch(0.145 0.02 calc(360 / 2) / 0)', 'rgb(0 0 0 / none)', 'rgb(0 0 0 / 1) invalid', 'hsl(0 0% 100% / none)']) {
+                const upEl = createElementMock();
+                upEl.classList.add('liveux-captcha--skin-shadcn');
+                const upCtrl = new sandbox.CaptchaController(upEl);
+                upCtrl.themeValue = 'dark';
+                upCtrl.providerValue = 'altcha';
+                upCtrl.modeValue = 'checkbox';
+                sandbox.getComputedStyle = () => ({ getPropertyValue: (p) => (p === '--background' ? unparsedColor : '') });
+                upCtrl.connect();
+                assert.equal(upEl.getAttribute('data-liveux-theme-override'), 'dark', `Unparsed color "${unparsedColor}" must return null and fall back to light host -> dark override`);
+                upCtrl.disconnect();
+            }
+        } finally {
+            sandbox.getComputedStyle = prevGcs4;
+        }
+
+        // (u) finishReject() marks failed Turnstile script data-liveux-turnstile="error" even when removeChild() throws
+        const prevDocQuery = sandbox.document.querySelector;
+        const prevDocCreate = sandbox.document.createElement;
+        const prevDocHead = sandbox.document.head;
+        const prevReadyState = sandbox.document.readyState;
+        const prevTurnstile = sandbox.window.turnstile;
+        const prevTsPromise = sandbox.window.__liveuxCaptchaTurnstilePromise;
+        let appendedScript = null;
+        let appendAttempts = 0;
+        sandbox.document.readyState = 'interactive';
+        sandbox.window.turnstile = undefined;
+        sandbox.window.__liveuxCaptchaTurnstilePromise = null;
+        sandbox.document.querySelector = (sel) => (sel.includes('challenges.cloudflare.com/turnstile') ? appendedScript : null);
+        sandbox.document.createElement = () => {
+            const el = createElementMock();
+            el.dataset = {};
+            el.parentNode = null;
+            return el;
+        };
+        sandbox.document.head = {
+            appendChild(el) {
+                appendAttempts += 1;
+                appendedScript = el;
+                el.parentNode = {
+                    removeChild() {
+                        throw new Error('removeChild blocked');
+                    },
+                };
+                el.onerror?.();
+            },
+        };
+        const frEl = createElementMock();
+        const frBox = createElementMock();
+        frBox.replaceChildren = () => {};
+        const frCtrl = new sandbox.CaptchaController(frEl);
+        frCtrl.providerValue = 'turnstile';
+        frCtrl.siteKeyValue = 'test-key';
+        frCtrl.hasSiteKeyValue = true;
+        frCtrl.hasTurnstileBoxTarget = true;
+        frCtrl.turnstileBoxTarget = frBox;
+        try {
+            frCtrl.connect();
+            await new Promise((r) => setTimeout(r, 10));
+            assert.equal(appendedScript?.dataset?.liveuxTurnstile, 'error', 'finishReject() must mark script errored even when removeChild() throws');
+            assert.equal(appendAttempts, 1);
+            // Retry must see dataset.liveuxTurnstile === 'error' and replace immediately instead of hanging 15s
+            frCtrl.siteKeyValueChanged();
+            await new Promise((r) => setTimeout(r, 10));
+            assert.equal(appendAttempts, 2, 'Retry after removeChild() throw must replace errored script immediately');
+        } finally {
+            frCtrl.disconnect();
+            sandbox.document.querySelector = prevDocQuery;
+            sandbox.document.createElement = prevDocCreate;
+            sandbox.document.head = prevDocHead;
+            sandbox.document.readyState = prevReadyState;
+            sandbox.window.turnstile = prevTurnstile;
+            sandbox.window.__liveuxCaptchaTurnstilePromise = prevTsPromise;
         }
     }
 });
@@ -4869,5 +5682,28 @@ test('Interactive playground index.html cancels in-flight ALTCHA worker solves o
         await new Promise((r) => setTimeout(r, 20));
         assert.equal(Number(byId.get('metricPass').textContent), beforePass + 1, 'First submit must pass once the in-flight solve finishes');
         assert.equal(Number(byId.get('metricFail').textContent), beforeFail, 'Second rapid submit during in-flight ALTCHA solve must not trigger a false replay_blocked');
+    }
+
+    // (n) Clicking #simHoneypotBtn with honeypot toggle OFF and provider disabled must clear #honeypotHint and log "Honeypot disabled"
+    {
+        await byId.get('providerSeg').dispatch('click', { target: disabledProviderBtn });
+        const hpToggle = byId.get('honeypotToggle');
+        hpToggle.checked = false;
+        await hpToggle.dispatch('change', { target: hpToggle });
+        await byId.get('simHoneypotBtn').dispatch('click');
+        assert.equal(byId.get('honeypotHint')?.className, 'honeypot-visible-hint', '#simHoneypotBtn must not leave stale bot warning when honeypot is disabled');
+        assert.equal(byId.get('honeypotHint')?.textContent, '');
+        assert.equal(byId.get('formAlert')?.textContent, 'Passed (CAPTCHA and honeypot disabled).');
+        assert.match(playgroundHtml, /state\.honeypotEnabled \? 'Honeypot clean' : 'Honeypot disabled'/);
+
+        // Unchecking #honeypotToggle while a warning is shown must clear #honeypotHint immediately
+        hpToggle.checked = true;
+        await hpToggle.dispatch('change', { target: hpToggle });
+        await byId.get('simHoneypotBtn').dispatch('click');
+        assert.equal(byId.get('honeypotHint')?.className.includes('show'), true);
+        hpToggle.checked = false;
+        await hpToggle.dispatch('change', { target: hpToggle });
+        assert.equal(byId.get('honeypotHint')?.className, 'honeypot-visible-hint', 'Unchecking #honeypotToggle must clear stale #honeypotHint');
+        assert.equal(byId.get('honeypotHint')?.textContent, '');
     }
 });

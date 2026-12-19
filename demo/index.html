@@ -373,27 +373,97 @@
         </section>
     </div>
 
-    <script src="https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit" async defer onload="
-        if (window.turnstile) {
+    <script id="turnstile-demo-script" src="https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit" async defer></script>
+    <script>
+        (function () {
+            const script = document.getElementById('turnstile-demo-script');
             const box1 = document.getElementById('ts-light-pass');
             const box2 = document.getElementById('ts-dark-interactive');
-            if (box1) {
-                box1.innerHTML = '';
-                window.turnstile.render(box1, {
+
+            function showError(box) {
+                if (!box) {
+                    return;
+                }
+                const msg = document.createElement('span');
+                msg.className = 'liveux-captcha__turnstile-error';
+                msg.textContent = 'Security verification could not be loaded.';
+                box.replaceChildren(msg);
+            }
+
+            let settled = false;
+            let watchdog = null;
+
+            function settleError() {
+                if (settled) {
+                    return;
+                }
+                settled = true;
+                if (watchdog !== null) {
+                    clearTimeout(watchdog);
+                    watchdog = null;
+                }
+                showError(box1);
+                showError(box2);
+            }
+
+            function renderWidgets() {
+                if (settled) {
+                    return;
+                }
+                if (!window.turnstile) {
+                    settleError();
+                    return;
+                }
+                settled = true;
+                if (watchdog !== null) {
+                    clearTimeout(watchdog);
+                    watchdog = null;
+                }
+                function mountBox(box, options) {
+                    if (!box) {
+                        return;
+                    }
+                    box.replaceChildren();
+                    try {
+                        var id = window.turnstile.render(box, options);
+                        if (id === undefined || id === null || id === '') {
+                            showError(box);
+                        }
+                    } catch (e) {
+                        showError(box);
+                    }
+                }
+                mountBox(box1, {
                     sitekey: '1x00000000000000000000AA',
                     theme: 'light',
                     language: 'en'
                 });
-            }
-            if (box2) {
-                box2.innerHTML = '';
-                window.turnstile.render(box2, {
+                mountBox(box2, {
                     sitekey: '3x00000000000000000000FF',
                     theme: 'dark',
                     language: 'en'
                 });
             }
-        }
-    "></script>
+
+            if (window.turnstile) {
+                renderWidgets();
+            } else if (script) {
+                watchdog = setTimeout(settleError, 15000);
+                script.addEventListener('load', renderWidgets, { once: true });
+                script.addEventListener('error', settleError, { once: true });
+                window.addEventListener('load', function () {
+                    if (!settled) {
+                        if (window.turnstile) {
+                            renderWidgets();
+                        } else {
+                            settleError();
+                        }
+                    }
+                }, { once: true });
+            } else {
+                settleError();
+            }
+        })();
+    </script>
 </body>
 </html>

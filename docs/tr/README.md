@@ -51,7 +51,7 @@
 
 Otomatik yazılımlar (botlar) giriş, üyelik, şifre sıfırlama ve iletişim formlarını saniyede yüzlerce kez göndererek spam üretir veya şifre denemesi yapar. Bu paket formlarınızı iki katmanla korur:
 
-1. **Honeypot (Görünmez Bot Tuzağı):** Sayfada ekran dışına gizlenmiş bir metin alanıdır (`_hp_website`). Gerçek kullanıcılar bu alanı hiç görmez ve boş bırakır. Basit botlar formdaki her alanı otomatik doldurduğu için bu alan dolu gelirse istek anında reddedilir.
+1. **Honeypot (Görünmez Bot Tuzağı):** `aria-hidden="true"` ve HTML `hidden` (`captcha.css` içinde `display: none !important`) ile gizlenmiş bir metin alanıdır (`_hp_website`). Gerçek kullanıcılar bu alanı hiç görmez ve boş bırakır. Basit botlar formdaki her alanı otomatik doldurduğu için bu alan dolu gelirse istek anında reddedilir.
 2. **Hibrit CAPTCHA Sağlayıcısı:** Projenizin ihtiyacına göre üç moddan birini seçebilirsiniz (isterseniz yönetim panelinden tek tıkla değiştirebilirsiniz):
 
 | Sağlayıcı | Değer | Dış API Anahtarı Gerekir mi? | Nasıl Çalışır? |
@@ -97,7 +97,7 @@ return [
 
 ### Adım 2: (Opsiyonel) ALTCHA challenge rotasını ekleyin
 
-Varsayılan olarak (`altcha.inline_challenge: true`) paket, imzalı ALTCHA bulmacasını doğrudan HTML bileşeninin içine gömer. Bu sayede doğrulama **sunucuya ek HTTP isteği atmadan** ve herhangi bir rota/firewall ayarı gerekmeden herkesde çalışır.
+Varsayılan olarak (`altcha.inline_challenge: true`) paket, imzalı ALTCHA bulmacasını doğrudan HTML bileşeninin içine gömer. Bu sayede doğrulama **sunucuya ek HTTP isteği atmadan** ve herhangi bir rota/firewall ayarı gerekmeden herkeste çalışır.
 
 LiveComponent sıfırlamalarında (`reset`), 10 dakikadan uzun açık kalan sekmelerde veya tam sayfa HTTP önbellekli (Varnish/CDN) sayfalarda (`inline_challenge: false`) taze bulmaca çekebilmek için `config/routes/liveux_captcha.yaml` dosyasını ekleyebilirsiniz:
 
@@ -160,8 +160,8 @@ liveux_captcha:
     # Opsiyonel: Eşzamanlı ALTCHA tekrar saldırısı (race condition) kilidi için Symfony LockFactory
     lock_factory: lock.default.factory
 
-    # Opsiyonel: /_captcha/altcha-challenge için Symfony RateLimiterFactory servisi
-    rate_limiter: limiter.captcha_challenge
+    # Opsiyonel: /_captcha/altcha-challenge için Symfony RateLimiterFactory servisi (önce Adım 4'ü tamamlayın)
+    # rate_limiter: limiter.captcha_challenge
 
     # Görünmez honeypot alanı aktif olsun mu?
     honeypot_enabled: true
@@ -360,10 +360,10 @@ ALTCHA dört farklı modda kullanılabilir (`liveux_captcha.yaml` içinden genel
 ### Tema (`skin`) Seçimi
 
 - `default`: Saf HTML/CSS veya herhangi bir CSS framework'ü ile uyumlu nötr tasarım.
-- `shadcn`: Projedeki Shadcn / Tailwind CSS değişkenlerini (`--background`, `--muted`, `--input`, `--foreground`, `--primary`, `--destructive`, `--radius`) otomatik okur.
-- `bootstrap`: Bootstrap 5.3+ CSS değişkenlerini (`--bs-body-bg`, `--bs-tertiary-bg`, `--bs-border-color`, `--bs-body-color`, `--bs-primary`, `--bs-danger`, `--bs-border-radius`) otomatik okur.
+- `shadcn`: Tailwind v4 / Shadcn v2 CSS `<color>` değişkenlerini (`--background`, `--muted`, `--muted-foreground`, `color-mix()` desteği yoksa `--accent`, `--input`, `--border`, `--foreground`, `--primary`, `--destructive`, `--radius`) okur (Tailwind v3 / Shadcn v1 yalın HSL kanal üçlüleri geçerli CSS `<color>` değeri değildir).
+- `bootstrap`: Bootstrap 5.3+ CSS değişkenlerini (`--bs-body-bg`, `--bs-tertiary-bg`, `--bs-secondary-bg`, `--bs-border-color`, `--bs-body-color`, `--bs-secondary-color`, `--bs-primary`, `--bs-danger`, `--bs-border-radius`) otomatik okur.
 - `minimal`: Şeffaf arka planlı sade görünüm.
-- `unstyled`: Varsayılan `.liveux-captcha*` sınıflarını kapatır; kendi CSS'inizi sıfırdan yazmak istediğinizde kullanılır.
+- `unstyled`: Varsayılan `.liveux-captcha*` kök sınıflarını kapatır; kendi CSS'inizi sıfırdan yazmak istediğinizde kullanılır (iç öğeler `.liveux-captcha__*` sınıflarını korur; `captcha.css` yalnızca `.liveux-captcha__honeypot[hidden]`, `.liveux-captcha__message[hidden]`, `.liveux-captcha__icon[hidden]` ve `.liveux-captcha__hidden` öğelerini gizli tutar).
 
 ### Koyu Tema (Dark Mode)
 
@@ -510,9 +510,18 @@ Alternatif olarak, `ComponentWithFormTrait` kullanmadan bir LiveComponent şablo
 
 ```php
 use LiveUX\CaptchaBundle\Service\CaptchaVerifier;
+use Symfony\Component\HttpFoundation\RequestStack;
 use Symfony\UX\LiveComponent\Attribute\LiveAction;
 use Symfony\UX\LiveComponent\Attribute\LiveProp;
 use Symfony\UX\LiveComponent\ComponentToolsTrait;
+
+// LiveComponent sınıfınızın içinde:
+use ComponentToolsTrait;
+
+public function __construct(
+    private readonly RequestStack $requestStack,
+) {
+}
 
 #[LiveProp(writable: true)]
 public string $captchaToken = '';

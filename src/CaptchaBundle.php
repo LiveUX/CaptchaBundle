@@ -215,9 +215,21 @@ final class CaptchaBundle extends AbstractBundle
 
         $loginRoutes = [];
         if (is_array($config['login_routes'] ?? null)) {
+            $normalizedSeen = [];
             foreach ($config['login_routes'] as $route => $formCode) {
                 if (is_string($route) && trim($route) !== '' && is_string($formCode) && trim($formCode) !== '') {
-                    $loginRoutes[trim($route)] = trim($formCode);
+                    $cleanRoute = trim($route);
+                    $cleanFormCode = trim($formCode);
+                    if (!Configuration::isEnvPlaceholder($cleanFormCode)) {
+                        $normalizedKey = str_starts_with($cleanRoute, '/')
+                            ? LoginCaptchaSubscriber::normalizePath($cleanRoute)
+                            : $cleanRoute;
+                        if (array_key_exists($normalizedKey, $normalizedSeen) && $normalizedSeen[$normalizedKey] !== $cleanFormCode) {
+                            throw new \InvalidArgumentException(sprintf('Duplicate normalized login_routes entry "%s" maps to conflicting form codes ("%s" and "%s").', $normalizedKey, $normalizedSeen[$normalizedKey], $cleanFormCode));
+                        }
+                        $normalizedSeen[$normalizedKey] = $cleanFormCode;
+                    }
+                    $loginRoutes[$cleanRoute] = $cleanFormCode;
                 }
             }
         }

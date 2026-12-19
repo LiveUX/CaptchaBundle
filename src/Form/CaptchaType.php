@@ -81,7 +81,7 @@ final class CaptchaType extends AbstractType
                 return;
             }
             $requestFields = $request !== null
-                ? $this->captchaVerifier->extractRequestFields($request, $this->tokenField, $this->honeypotField)
+                ? CaptchaFormTypeExtension::extractRequestFieldsCached($rootForm, $request, $this->captchaVerifier, $this->tokenField, $this->honeypotField)
                 : ['token' => '', 'honeypot' => ''];
             $requestHoneypot = $requestFields['honeypot'];
             $capturedHoneypot = CaptchaFormTypeExtension::getCapturedHoneypot($rootForm, $this->honeypotField);
@@ -322,12 +322,15 @@ final class CaptchaType extends AbstractType
                 if (!is_object($mounted) || !method_exists($mounted, 'getComponent')) {
                     continue;
                 }
-                $component = $mounted->getComponent();
-                if (is_object($component) && self::matchesLiveComponentForm($component, $rootForm)) {
-                    return true;
+                try {
+                    $component = $mounted->getComponent();
+                    if (is_object($component) && self::matchesLiveComponentForm($component, $rootForm)) {
+                        return true;
+                    }
+                } catch (\Throwable) {
+                    continue;
                 }
             }
-        } catch (\Throwable) {
         } finally {
             self::$detectingLiveForm = false;
         }
@@ -347,8 +350,14 @@ final class CaptchaType extends AbstractType
         }
 
         [$hasFormProp, $componentForm] = self::readHierarchyProperty($component, 'form');
-        if ($hasFormProp && $componentForm instanceof FormInterface) {
-            return $componentForm === $rootForm;
+        if ($hasFormProp) {
+            if ($componentForm instanceof FormInterface) {
+                return $componentForm === $rootForm;
+            }
+
+            // A real ComponentWithFormTrait always sets $form before calling createView().
+            // If $form is null (for example mounted with a pre-built FormView), do not match unrelated forms by name.
+            return false;
         }
 
         [$hasNameProp, $componentFormName] = self::readHierarchyProperty($component, 'formName');
@@ -383,7 +392,12 @@ final class CaptchaType extends AbstractType
     {
         for ($rc = new \ReflectionObject($object); $rc !== false; $rc = $rc->getParentClass()) {
             if ($rc->hasProperty($property)) {
-                return [true, $rc->getProperty($property)->getValue($object)];
+                $prop = $rc->getProperty($property);
+                if (!$prop->isInitialized($object)) {
+                    return [true, null];
+                }
+
+                return [true, $prop->getValue($object)];
             }
         }
 

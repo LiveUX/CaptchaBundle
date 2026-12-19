@@ -2653,6 +2653,430 @@ final class CaptchaSecurityHardeningTest extends TestCase
         );
     }
 
+    public function testTurnstileActionCollisionAcceptEncodingIdnaAndDuplicateLoginRoutes(): void
+    {
+        // 1. Simple [a-zA-Z0-9_-]{1,32} form codes stay unchanged while colliding or >32-char codes get distinct SHA-256 suffixes
+        self::assertSame('login', TurnstileService::normalizeAction('login'));
+        self::assertSame('user_login', TurnstileService::normalizeAction('user_login'));
+        $dotAction = TurnstileService::normalizeAction('user.login');
+        $colonAction = TurnstileService::normalizeAction('user:login');
+        self::assertNotNull($dotAction);
+        self::assertNotNull($colonAction);
+        self::assertNotSame('user_login', $dotAction);
+        self::assertNotSame('user_login', $colonAction);
+        self::assertNotSame($dotAction, $colonAction);
+        self::assertMatchesRegularExpression('/^[a-zA-Z0-9_-]{1,32}\z/', $dotAction);
+        self::assertMatchesRegularExpression('/^[a-zA-Z0-9_-]{1,32}\z/', $colonAction);
+
+        $longA = TurnstileService::normalizeAction('checkout_shipping_address_step_1a');
+        $longB = TurnstileService::normalizeAction('checkout_shipping_address_step_1b');
+        self::assertNotNull($longA);
+        self::assertNotNull($longB);
+        self::assertNotSame($longA, $longB);
+        self::assertSame(32, strlen($longA));
+        self::assertSame(32, strlen($longB));
+
+        // 2. TurnstileService sends Accept-Encoding: identity so compressed responses cannot bypass streaming MAX_RESPONSE_BYTES
+        $capturedHeaders = [];
+        $identityClient = new MockHttpClient(static function (string $method, string $url, array $options) use (&$capturedHeaders, $dotAction): MockResponse {
+            $capturedHeaders = is_array($options['normalized_headers'] ?? null) ? $options['normalized_headers'] : [];
+
+            return new MockResponse(json_encode(['success' => true, 'action' => $dotAction], \JSON_THROW_ON_ERROR));
+        });
+        $ts = new TurnstileService(httpClient: $identityClient, enforceAction: true);
+        self::assertTrue($ts->verify('secret', 'valid-token', '192.0.2.1', 'user.login'));
+        self::assertSame(['Accept-Encoding: identity'], $capturedHeaders['accept-encoding'] ?? []);
+        self::assertFalse($ts->verify('secret', 'valid-token', '192.0.2.1', 'user:login'));
+
+        // 3. IDNA hostname normalization matches between compile-time Configuration and runtime TurnstileService
+        if (\function_exists('idn_to_ascii')) {
+            $ideographicService = new TurnstileService(allowedHostnames: ['example.com。']);
+            self::assertSame(['example.com'], $ideographicService->getAllowedHostnames());
+
+            $config = new Configuration();
+            $processor = new Processor();
+            foreach (['。example.com', 'example。。com', 'example.com／evil', 'example.com：443', 'evil.com＠example.com'] as $badIdnaHost) {
+                try {
+                    $processor->processConfiguration($config, [['turnstile' => ['allowed_hostnames' => [$badIdnaHost]]]]);
+                    self::fail('Compile-time Configuration must reject invalid IDNA hostname: ' . $badIdnaHost);
+                } catch (InvalidConfigurationException) {
+                    $this->addToAssertionCount(1);
+                }
+
+                try {
+                    new TurnstileService(allowedHostnames: [$badIdnaHost]);
+                    self::fail('Runtime TurnstileService must reject invalid IDNA hostname: ' . $badIdnaHost);
+                } catch (\InvalidArgumentException) {
+                    $this->addToAssertionCount(1);
+                }
+            }
+        }
+
+        // 4. Duplicate normalized login_routes paths with conflicting form codes must fail fast
+        $dummyVerifier = new CaptchaVerifier(
+            new StaticCaptchaSettingsProvider(new CaptchaSettings(provider: CaptchaProvider::ALTCHA, enabledForms: ['*'])),
+            new AltchaService('strong-secret', new ArrayAdapter(), 600),
+            new TurnstileService(new MockHttpClient()),
+        );
+        $sameScopeSub = new LoginCaptchaSubscriber($dummyVerifier, new RequestStack(), [
+            '/login' => 'login',
+            '/login/' => 'login',
+        ]);
+        self::assertInstanceOf(LoginCaptchaSubscriber::class, $sameScopeSub);
+        try {
+            new LoginCaptchaSubscriber($dummyVerifier, new RequestStack(), [
+                '/login' => 'login',
+                '/login/' => 'admin_login',
+            ]);
+            self::fail('Expected InvalidArgumentException for conflicting normalized login_routes paths.');
+        } catch (\InvalidArgumentException) {
+            $this->addToAssertionCount(1);
+        }
+
+        // 5. Real POST JSON request overridden to GET (unpatched Symfony 6.4/7.4) must not accept query-string _captcha_token
+        $altcha = new AltchaService('strong-secret', new ArrayAdapter(), 600);
+        $validQueryToken = $this->solve($altcha->createChallenge(5000, 'login'));
+        self::assertNotNull($validQueryToken);
+        $postJsonVerifier = new CaptchaVerifier(
+            new StaticCaptchaSettingsProvider(new CaptchaSettings(provider: CaptchaProvider::ALTCHA, enabledForms: ['login'])),
+            $altcha,
+            new TurnstileService(new MockHttpClient()),
+        );
+        $postJsonOverrideGet = new class([], [], [], [], [], ['REQUEST_METHOD' => 'POST', 'CONTENT_TYPE' => 'application/json'], '{"username":"admin"}') extends Request {
+            public function getMethod(): string
+            {
+                return 'GET';
+            }
+        };
+        $postJsonOverrideGet->query->set('_captcha_token', $validQueryToken);
+        self::assertNotNull(
+            $postJsonVerifier->verifyRequest($postJsonOverrideGet, 'login'),
+            'Real POST JSON request overridden to GET must not read _captcha_token from query string.',
+        );
+
+        // 6. CaptchaVerifier::verify() handles float timestamps (32-bit PHP hrtime(true)) without TypeError
+        $recordMethod = new \ReflectionMethod(CaptchaVerifier::class, 'record');
+        $startedParam = $recordMethod->getParameters()[4];
+        self::assertStringContainsString('float', (string) $startedParam->getType());
+
+        // 7. Oversized whitespace-padded token is rejected before trim()
+        $paddedTurnstileCalls = 0;
+        $paddedClient = new MockHttpClient(static function () use (&$paddedTurnstileCalls): MockResponse {
+            ++$paddedTurnstileCalls;
+
+            return new MockResponse('{"success":true}');
+        });
+        $paddedTs = new TurnstileService(httpClient: $paddedClient);
+        self::assertFalse($paddedTs->verify('secret', str_repeat(' ', 5000) . 'tok'));
+        self::assertSame(0, $paddedTurnstileCalls);
+
+        // 8. Twig template must preserve form="0" and liveModel="0" attributes
+        $twig = new \Twig\Environment(new \Twig\Loader\FilesystemLoader(\dirname(__DIR__, 2) . '/templates'));
+        $twig->addExtension(new \Symfony\Bridge\Twig\Extension\TranslationExtension(new class implements TranslatorInterface {
+            /**
+             * @param array<string, mixed> $parameters
+             */
+            public function trans(string $id, array $parameters = [], ?string $domain = null, ?string $locale = null): string
+            {
+                return $id;
+            }
+
+            public function getLocale(): string
+            {
+                return 'en';
+            }
+        }));
+        $zeroFormWidget = new CaptchaWidget(
+            new StaticCaptchaSettingsProvider(new CaptchaSettings(provider: CaptchaProvider::ALTCHA, altchaDifficulty: 5000, enabledForms: ['*'])),
+            $altcha,
+        );
+        $zeroFormWidget->form = 'login';
+        $zeroFormWidget->formAttr = '0';
+        $zeroFormWidget->tokenName = '0';
+        $zeroFormWidget->liveModel = '0';
+        $zeroFormWidget->honeypotLiveModel = '0';
+        $zeroFormHtml = $twig->render('components/captcha_widget.html.twig', ['this' => $zeroFormWidget]);
+        self::assertSame(
+            2,
+            substr_count($zeroFormHtml, 'form="0"'),
+            'CaptchaWidget template must emit form="0" on both honeypot and hidden token inputs.',
+        );
+        self::assertSame(
+            2,
+            substr_count($zeroFormHtml, 'data-model="norender|0"'),
+            'CaptchaWidget template must emit data-model="norender|0" on both honeypot and hidden token inputs when liveModel and honeypotLiveModel are "0".',
+        );
+
+        // 9. Compile-time Configuration and CaptchaBundle reject whitespace- and normalized-path-colliding login_routes
+        $lrConfig = new Configuration();
+        $lrProcessor = new Processor();
+        foreach ([
+            ['/login' => 'login', ' /login ' => 'other_form'],
+            ['app_login' => 'login', 'app_login ' => 'other_form'],
+            ['/login' => 'login_a', '/login/' => 'login_b'],
+            ['//login' => 'login_a', '/%6cogin' => 'login_b'],
+        ] as $collidingRoutes) {
+            try {
+                $lrProcessor->processConfiguration($lrConfig, [['login_routes' => $collidingRoutes]]);
+                self::fail('Configuration must reject conflicting login_routes keys: ' . json_encode($collidingRoutes));
+            } catch (InvalidConfigurationException) {
+                $this->addToAssertionCount(1);
+            }
+        }
+
+        // 10. CaptchaVerifier::verifyRequest() and verify() reject > 4096-byte tokens as token_invalid without falling back to cf-turnstile-response
+        $padAltcha = new AltchaService('strong-secret', new ArrayAdapter(), 600);
+        $validPaddedTok = $this->solve($padAltcha->createChallenge(5000, 'login'));
+        self::assertNotNull($validPaddedTok);
+        $padVerifier = new CaptchaVerifier(
+            new StaticCaptchaSettingsProvider(new CaptchaSettings(provider: CaptchaProvider::ALTCHA, enabledForms: ['login'])),
+            $padAltcha,
+            new TurnstileService(new MockHttpClient()),
+        );
+        $padReq = Request::create('/login', 'POST', ['_captcha_token' => str_repeat(' ', 5000) . $validPaddedTok]);
+        $padRes = $padVerifier->verifyRequest($padReq, 'login');
+        self::assertSame('Security verification is invalid or expired. Please verify again.', $padRes, 'Oversized primary token must report token_invalid, not token_missing.');
+        self::assertSame('Security verification is invalid or expired. Please verify again.', $padVerifier->verify(str_repeat(' ', 5000) . $validPaddedTok, 'login'));
+
+        $tsFallbackClient = new MockHttpClient(static fn (): MockResponse => new MockResponse('{"success":true}'));
+        $tsOversizedVerifier = new CaptchaVerifier(
+            new StaticCaptchaSettingsProvider(new CaptchaSettings(
+                provider: CaptchaProvider::TURNSTILE,
+                turnstileSiteKey: 'site-key',
+                turnstileSecretKey: 'secret-key',
+                enabledForms: ['login'],
+            )),
+            $padAltcha,
+            new TurnstileService($tsFallbackClient),
+        );
+        $oversizedWithFallback = Request::create('/login', 'POST', [
+            '_captcha_token' => str_repeat('a', 4097),
+            'cf-turnstile-response' => 'valid-token',
+        ]);
+        self::assertSame(
+            'Security verification is invalid or expired. Please verify again.',
+            $tsOversizedVerifier->verifyRequest($oversizedWithFallback, 'login'),
+            'Oversized primary token must not fall back to cf-turnstile-response.',
+        );
+
+        // 11. CaptchaBundle::loadExtension() skips %env(...)% placeholders during compile-time login_routes conflict checks
+        $envContainer = new \Symfony\Component\DependencyInjection\ContainerBuilder(
+            new \Symfony\Component\DependencyInjection\ParameterBag\EnvPlaceholderParameterBag(),
+        );
+        $bundle = new \LiveUX\CaptchaBundle\CaptchaBundle();
+        $envContainer->registerExtension($bundle->getContainerExtension() ?? throw new \RuntimeException('Missing extension'));
+        $envContainer->loadFromExtension('liveux_captcha', [
+            'login_routes' => [
+                '/login' => 'login',
+                '/login/' => '%env(CAPTCHA_LOGIN_FORM)%',
+            ],
+        ]);
+        $envContainer->getCompilerPassConfig()->setOptimizationPasses([]);
+        $envContainer->getCompilerPassConfig()->setRemovingPasses([]);
+        $envContainer->compile();
+        $this->addToAssertionCount(1);
+
+        // 12. TurnstileService uses non-transitional UTS #46 IDNA mapping (preserving ß and ZWJ)
+        if (\function_exists('idn_to_ascii')) {
+            $idnaClient = new MockHttpClient(static fn (string $method, string $url): MockResponse => new MockResponse('{"success":true,"hostname":"strasse.de"}'));
+            $idnaService = new TurnstileService($idnaClient, allowedHostnames: ["stra\u{00DF}e.de"]);
+            self::assertFalse($idnaService->verify('secret-key', 'tok'), 'Non-transitional IDNA must not map straße.de to strasse.de.');
+
+            $idnaValidClient = new MockHttpClient(static fn (): MockResponse => new MockResponse('{"success":true,"hostname":"xn--strae-oqa.de"}'));
+            $idnaValidService = new TurnstileService($idnaValidClient, allowedHostnames: ["stra\u{00DF}e.de"]);
+            self::assertTrue($idnaValidService->verify('secret-key', 'tok'), 'Non-transitional IDNA must match straße.de against xn--strae-oqa.de.');
+
+            $zwjClient = new MockHttpClient(static fn (): MockResponse => new MockResponse('{"success":true,"hostname":"ex\u200dample.com"}'));
+            $zwjService = new TurnstileService($zwjClient, allowedHostnames: ['example.com']);
+            self::assertFalse($zwjService->verify('secret-key', 'tok'), 'Non-transitional IDNA must not strip ZWJ to match example.com.');
+        }
+
+        // 13. TurnstileService rejects non-null non-string action even when enforce_action is false
+        $badActionClient = new MockHttpClient(static fn (): MockResponse => new MockResponse('{"success":true,"hostname":"example.com","action":["unexpected"]}'));
+        $badActionService = new TurnstileService($badActionClient, allowedHostnames: ['example.com'], enforceAction: false);
+        self::assertFalse($badActionService->verify('secret-key', 'tok', expectedAction: 'login'), 'Non-string action in siteverify response must fail closed.');
+
+        // 14. CaptchaVerifier trims Content-Length strictly with RFC 9110 OWS (SP / HTAB), rejecting NUL
+        $hpOnlyVerifier = new CaptchaVerifier(
+            new StaticCaptchaSettingsProvider(new CaptchaSettings(provider: CaptchaProvider::DISABLED, honeypotEnabled: true)),
+            $padAltcha,
+            new TurnstileService(new MockHttpClient()),
+        );
+        $nulLengthReq = Request::create('/api/login', 'POST', [], [], [], [
+            'CONTENT_TYPE' => 'application/json',
+            'HTTP_CONTENT_LENGTH' => "18\x00",
+        ], '{"_hp_website":""}');
+        self::assertNotNull($hpOnlyVerifier->verifyRequest($nulLengthReq, 'login'), 'Malformed Content-Length containing NUL must fail closed.');
+
+        // 15. _format=json route with multipart/form-data and populated request bag must still inspect raw JSON body
+        $mpJsonReq = Request::create('/api/login', 'POST', ['x' => '1'], [], [], [
+            'CONTENT_TYPE' => 'multipart/form-data; boundary=abc',
+        ], '{"username":"a","password":"b","_hp_website":"bot"}');
+        $mpJsonReq->setRequestFormat('json');
+        self::assertNotNull($hpOnlyVerifier->verifyRequest($mpJsonReq, 'login'), '_format=json with multipart/form-data must still inspect raw JSON body for honeypot.');
+        $mpCleanReq = Request::create('/api/login', 'POST', ['x' => '1'], [], [], [
+            'CONTENT_TYPE' => 'multipart/form-data; boundary=abc',
+        ], "--abc\r\nContent-Disposition: form-data; name=\"x\"\r\n\r\n1\r\n--abc--\r\n");
+        $mpCleanReq->setRequestFormat('json');
+        self::assertNull($hpOnlyVerifier->verifyRequest($mpCleanReq, 'login'), 'Genuine multipart body on _format=json must still pass when honeypot is clean.');
+
+        // 16. Whitespace-padded > 64 KB JSON body and stream errors on _format=json + multipart/form-data must fail closed
+        $paddedMpJsonReq = Request::create('/api/login', 'POST', ['x' => '1'], [], [], [
+            'CONTENT_TYPE' => 'multipart/form-data; boundary=---abc',
+        ], str_repeat(' ', 65537) . '{"username":"a","password":"b","_hp_website":"bot"}');
+        $paddedMpJsonReq->setRequestFormat('json');
+        self::assertNotNull($hpOnlyVerifier->verifyRequest($paddedMpJsonReq, 'login'), 'Whitespace-padded > 64 KB JSON body on multipart _format=json must fail closed.');
+
+        $badStreamReq = new class([], ['x' => '1'], [], [], [], ['REQUEST_METHOD' => 'POST', 'REQUEST_URI' => '/api/login', 'CONTENT_TYPE' => 'multipart/form-data; boundary=---abc']) extends Request {
+            public function getContent(bool $asResource = false): string|false
+            {
+                return false;
+            }
+        };
+        $badStreamReq->setRequestFormat('json');
+        self::assertNotNull($hpOnlyVerifier->verifyRequest($badStreamReq, 'login'), 'Unreadable stream on multipart _format=json must fail closed.');
+
+        // 17. TurnstileService::normalizeAllowedHostname() rejects backslashes and ASCII control characters
+        foreach (['a\\b.com', "a\x00b.com", "a\x1fb.com", "a\x7fb.com"] as $invalidHost) {
+            try {
+                TurnstileService::normalizeAllowedHostname($invalidHost);
+                self::fail('Expected InvalidArgumentException for invalid hostname: ' . bin2hex($invalidHost));
+            } catch (\InvalidArgumentException) {
+                $this->addToAssertionCount(1);
+            }
+        }
+
+        // 18. _format=json + multipart/form-data accepts RFC 2046 preamble before boundary and rejects conflicting/malformed Content-Length headers
+        $preambleBody = "This is a multi-part message in MIME format.\r\n--abc\r\nContent-Disposition: form-data; name=\"username\"\r\n\r\nalice\r\n--abc--\r\n";
+        $preambleReq = Request::create('/api/login', 'POST', ['username' => 'alice'], [], [], [
+            'CONTENT_TYPE' => 'multipart/form-data; boundary=abc',
+        ], $preambleBody);
+        $preambleReq->setRequestFormat('json');
+        self::assertNull($hpOnlyVerifier->verifyRequest($preambleReq, 'login'), 'Valid RFC 2046 multipart preamble on _format=json must pass.');
+
+        $conflictClReq = Request::create('/api/login', 'POST', ['username' => 'alice'], [], [], [
+            'CONTENT_TYPE' => 'multipart/form-data; boundary=abc',
+        ], '');
+        $conflictClReq->headers->set('Content-Length', ['0', '21']);
+        $conflictClReq->setRequestFormat('json');
+        self::assertNotNull($hpOnlyVerifier->verifyRequest($conflictClReq, 'login'), 'Conflicting Content-Length headers on multipart _format=json must fail closed.');
+
+        $malformedClReq = Request::create('/api/login', 'POST', ['username' => 'alice'], [], [], [
+            'CONTENT_TYPE' => 'multipart/form-data; boundary=abc',
+            'HTTP_CONTENT_LENGTH' => '10, 20',
+        ], '');
+        $malformedClReq->setRequestFormat('json');
+        self::assertNotNull($hpOnlyVerifier->verifyRequest($malformedClReq, 'login'), 'Malformed Content-Length header on multipart _format=json must fail closed.');
+
+        // 19. extractMultipartBoundary() parses RFC 9110 quoted params, ltrim preserves NUL/VT, and boundary must be a full delimiter line
+        $quotedParamReq = Request::create('/api/login', 'POST', ['username' => 'alice'], [], [], [
+            'CONTENT_TYPE' => 'multipart/form-data; note="foo; boundary=fake; x=1"; boundary=real',
+        ], "This is a preamble\r\n--real\r\nContent-Disposition: form-data; name=\"username\"\r\n\r\nalice\r\n--real--\r\n");
+        $quotedParamReq->setRequestFormat('json');
+        self::assertNull($hpOnlyVerifier->verifyRequest($quotedParamReq, 'login'), 'Quoted param containing boundary= must not hide the real boundary.');
+
+        $fakeBoundaryReq = Request::create('/api/login', 'POST', ['username' => 'alice'], [], [], [
+            'CONTENT_TYPE' => 'multipart/form-data; note="foo; boundary=fake; x=1"',
+        ], "not-json\n--fake");
+        $fakeBoundaryReq->setRequestFormat('json');
+        self::assertNotNull($hpOnlyVerifier->verifyRequest($fakeBoundaryReq, 'login'), 'Fake boundary inside quoted parameter must not bypass JSON check.');
+
+        $nulMultipartReq = Request::create('/api/login', 'POST', ['username' => 'alice'], [], [], [
+            'CONTENT_TYPE' => 'multipart/form-data; boundary=real',
+        ], "\x00--not-multipart");
+        $nulMultipartReq->setRequestFormat('json');
+        self::assertNotNull($hpOnlyVerifier->verifyRequest($nulMultipartReq, 'login'), 'Leading NUL byte must not be stripped before -- multipart check.');
+
+        $prefixBoundaryReq = Request::create('/api/login', 'POST', ['username' => 'alice'], [], [], [
+            'CONTENT_TYPE' => 'multipart/form-data; boundary=real',
+        ], "not-json\n--real2");
+        $prefixBoundaryReq->setRequestFormat('json');
+        self::assertNotNull($hpOnlyVerifier->verifyRequest($prefixBoundaryReq, 'login'), 'Boundary prefix match (--real2) must not be accepted as delimiter line (--real).');
+
+        // 20. inspectMultipartJsonOverride() returns empty payload on error branches even when honeypotEnabled is false, handles truncated \z, empty/duplicate Content-Type params, and conflicting Content-Type headers
+        $noHpAltchaVerifier = new CaptchaVerifier(
+            new StaticCaptchaSettingsProvider(new CaptchaSettings(provider: CaptchaProvider::ALTCHA, honeypotEnabled: false, enabledForms: ['login'])),
+            $padAltcha,
+            new TurnstileService(new MockHttpClient()),
+        );
+        $validAltchaForMp = $this->solve($padAltcha->createChallenge(5000, 'login'));
+        self::assertNotNull($validAltchaForMp);
+        $clErrMpReq = Request::create('/api/login', 'POST', ['_captcha_token' => $validAltchaForMp], [], [], [
+            'CONTENT_TYPE' => 'multipart/form-data; boundary=abc',
+        ], '');
+        $clErrMpReq->headers->set('Content-Length', ['5', '99']);
+        $clErrMpReq->setRequestFormat('json');
+        self::assertNotNull($noHpAltchaVerifier->verifyRequest($clErrMpReq, 'login'), 'Conflicting Content-Length on multipart _format=json must drop $form token even when honeypotEnabled is false.');
+
+        $truncBoundaryReq = Request::create('/api/login', 'POST', ['x' => '1'], [], [], [
+            'CONTENT_TYPE' => 'multipart/form-data; boundary=abc',
+        ], str_repeat('x', 65530) . "\r\n--abcXYZ\r\n");
+        $truncBoundaryReq->setRequestFormat('json');
+        self::assertNotNull($hpOnlyVerifier->verifyRequest($truncBoundaryReq, 'login'), 'Truncated 65537-byte buffer must not match \\z as a delimiter line.');
+
+        $emptyParamReq = Request::create('/api/login', 'POST', ['username' => 'alice'], [], [], [
+            'CONTENT_TYPE' => 'multipart/form-data; ; boundary=abc',
+        ], "preamble\r\n--abc\r\nContent-Disposition: form-data; name=\"username\"\r\n\r\nalice\r\n--abc--\r\n");
+        $emptyParamReq->setRequestFormat('json');
+        self::assertNull($hpOnlyVerifier->verifyRequest($emptyParamReq, 'login'), 'RFC 9110 empty media-type parameters (; ;) must still locate boundary.');
+
+        $dupBoundaryReq = Request::create('/api/login', 'POST', ['username' => 'alice'], [], [], [
+            'CONTENT_TYPE' => 'multipart/form-data; boundary=first; boundary=second',
+        ], "preamble\r\n--first\r\n");
+        $dupBoundaryReq->setRequestFormat('json');
+        self::assertNotNull($hpOnlyVerifier->verifyRequest($dupBoundaryReq, 'login'), 'Duplicate boundary parameters must be rejected.');
+
+        $multiCtReq = Request::create('/api/login', 'POST', [], [], [], [], '{"_hp_website":"bot"}');
+        $multiCtReq->headers->set('Content-Type', ['multipart/form-data; boundary=abc', 'application/json']);
+        self::assertNotNull($hpOnlyVerifier->verifyRequest($multiCtReq, 'login'), 'Conflicting Content-Type headers must fail closed.');
+
+        // 21. Empty/parameter-only Content-Type before JSON, conflicting multipart boundaries, trailing OWS, and leading -- bypass
+        $emptyFirstCtReq = Request::create('/api/login', 'POST', [], [], [], [], '{"_hp_website":"bot"}');
+        $emptyFirstCtReq->headers->set('Content-Type', ['', 'application/json']);
+        self::assertNotNull($hpOnlyVerifier->verifyRequest($emptyFirstCtReq, 'login'), 'Empty Content-Type header before application/json must fail closed.');
+
+        $multiMpBoundaryReq = Request::create('/api/login', 'POST', ['username' => 'alice'], [], [], [], "preamble\r\n--abc\r\nContent-Disposition: form-data; name=\"username\"\r\n\r\nalice\r\n--abc--\r\n");
+        $multiMpBoundaryReq->headers->set('Content-Type', ['multipart/form-data; boundary=abc', 'multipart/form-data; boundary=xyz']);
+        $multiMpBoundaryReq->setRequestFormat('json');
+        self::assertNotNull($hpOnlyVerifier->verifyRequest($multiMpBoundaryReq, 'login'), 'Conflicting multipart boundary headers must fail closed.');
+
+        $trailingOwsReq = Request::create('/api/login', 'POST', ['username' => 'alice'], [], [], [
+            'CONTENT_TYPE' => "multipart/form-data; boundary=abc \t",
+        ], "preamble\r\n--abc\r\nContent-Disposition: form-data; name=\"username\"\r\n\r\nalice\r\n--abc--\r\n");
+        $trailingOwsReq->setRequestFormat('json');
+        self::assertNull($hpOnlyVerifier->verifyRequest($trailingOwsReq, 'login'), 'Trailing SP/HTAB OWS on Content-Type must be accepted.');
+
+        $leadingDashDupBoundaryReq = Request::create('/api/login', 'POST', ['username' => 'alice'], [], [], [
+            'CONTENT_TYPE' => 'multipart/form-data; boundary=first; boundary=second',
+        ], "--first\r\n");
+        $leadingDashDupBoundaryReq->setRequestFormat('json');
+        self::assertNotNull($hpOnlyVerifier->verifyRequest($leadingDashDupBoundaryReq, 'login'), 'Leading -- body must not short-circuit boundary validation.');
+
+        $leadingDashOversizedReq = Request::create('/api/login', 'POST', ['username' => 'alice'], [], [], [
+            'CONTENT_TYPE' => 'multipart/form-data; boundary=abc',
+        ], str_repeat(' ', 65535) . '--abc');
+        $leadingDashOversizedReq->setRequestFormat('json');
+        self::assertNotNull($hpOnlyVerifier->verifyRequest($leadingDashOversizedReq, 'login'), 'Oversized leading -- prefix without newline must fail closed.');
+
+        // 22. Conflicting/duplicate/invalid multipart boundary headers fail closed even on empty PHP-FPM body or valid JSON body
+        $emptyConflictingMpReq = Request::create('/api/login', 'POST', ['username' => 'alice'], [], [], [], '');
+        $emptyConflictingMpReq->headers->set('Content-Type', ['multipart/form-data; boundary=abc', 'multipart/form-data; boundary=xyz']);
+        $emptyConflictingMpReq->setRequestFormat('json');
+        self::assertNotNull($hpOnlyVerifier->verifyRequest($emptyConflictingMpReq, 'login'), 'Conflicting multipart boundary headers must fail closed even on empty body.');
+
+        $validJsonDupBoundaryReq = Request::create('/api/login', 'POST', ['username' => 'alice'], [], [], [
+            'CONTENT_TYPE' => 'multipart/form-data; boundary=abc; boundary=xyz',
+        ], '{"username":"alice"}');
+        $validJsonDupBoundaryReq->setRequestFormat('json');
+        self::assertNotNull($hpOnlyVerifier->verifyRequest($validJsonDupBoundaryReq, 'login'), 'Duplicate boundary parameters must fail closed even on valid JSON body.');
+
+        $invalidParamEmptyBodyReq = Request::create('/api/login', 'POST', ['username' => 'alice'], [], [], [
+            'CONTENT_TYPE' => 'multipart/form-data; boundary=abc; garbage',
+        ], '');
+        $invalidParamEmptyBodyReq->setRequestFormat('json');
+        self::assertNotNull($hpOnlyVerifier->verifyRequest($invalidParamEmptyBodyReq, 'login'), 'Invalid trailing multipart parameter must fail closed even on empty body.');
+    }
+
     /**
      * @param array{algorithm: string, challenge: string, maxnumber: int, salt: string, signature: string} $challenge
      */

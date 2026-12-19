@@ -59,7 +59,11 @@ final readonly class LoginCaptchaSubscriber implements EventSubscriberInterface
             if (str_starts_with($key, '/')) {
                 $key = self::normalizePath($key);
             }
-            $normalized[$key] = is_string($formCode) ? trim($formCode) : '';
+            $cleanFormCode = is_string($formCode) ? trim($formCode) : '';
+            if (array_key_exists($key, $normalized) && $normalized[$key] !== $cleanFormCode) {
+                throw new \InvalidArgumentException(sprintf('Duplicate normalized login_routes entry "%s" maps to conflicting form codes ("%s" and "%s").', $key, $normalized[$key], $cleanFormCode));
+            }
+            $normalized[$key] = $cleanFormCode;
         }
         $this->routeFormMap = $normalized;
     }
@@ -201,7 +205,10 @@ final readonly class LoginCaptchaSubscriber implements EventSubscriberInterface
         return false;
     }
 
-    private static function normalizePath(string $path): string
+    /**
+     * @internal
+     */
+    public static function normalizePath(string $path): string
     {
         $decoded = str_replace('\\', '/', rawurldecode($path));
         $collapsed = preg_replace('#/+#', '/', $decoded) ?? $decoded;

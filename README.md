@@ -51,7 +51,7 @@
 
 Automated scripts (bots) submit login, registration, password reset, and contact forms to send spam or guess passwords. This bundle protects forms with two layers:
 
-1. **Honeypot (invisible trap field):** A hidden text input (`_hp_website`) placed off-screen. Real users never see or fill it. Automated bots fill every input in the form, so any non-empty value rejects the submission immediately.
+1. **Honeypot (invisible trap field):** A hidden text input (`_hp_website`) wrapped in a container with `aria-hidden="true"` and HTML `hidden` (`display: none !important` in `captcha.css`). Real users never see or fill it. Automated bots fill every input in the form, so any non-empty value rejects the submission immediately.
 2. **Hybrid CAPTCHA Provider:** You choose one of three providers in configuration (or switch them at runtime from a database):
 
 | Provider | Value | External API Required | How It Works |
@@ -160,8 +160,8 @@ liveux_captcha:
     # Optional Symfony LockFactory service ID to prevent concurrent ALTCHA replay race conditions
     lock_factory: lock.default.factory
 
-    # Optional Symfony RateLimiterFactory service ID for /_captcha/altcha-challenge
-    rate_limiter: limiter.captcha_challenge
+    # Optional Symfony RateLimiterFactory service ID for /_captcha/altcha-challenge (complete Step 4 first)
+    # rate_limiter: limiter.captcha_challenge
 
     # Enable or disable the hidden honeypot input
     honeypot_enabled: true
@@ -360,10 +360,10 @@ ALTCHA supports four modes through `widget.mode` (global default) or the `mode` 
 ### Choosing a Skin
 
 - `default`: Neutral slate palette that works in any plain HTML or CSS project.
-- `shadcn`: Reads Shadcn / Tailwind CSS variables (`--background`, `--muted`, `--input`, `--foreground`, `--primary`, `--destructive`, `--radius`).
-- `bootstrap`: Reads Bootstrap 5.3+ CSS variables (`--bs-body-bg`, `--bs-tertiary-bg`, `--bs-border-color`, `--bs-body-color`, `--bs-primary`, `--bs-danger`, `--bs-border-radius`).
+- `shadcn`: Reads Tailwind v4 / Shadcn v2 CSS `<color>` variables (`--background`, `--muted`, `--muted-foreground`, `--accent` when `color-mix()` is unsupported, `--input`, `--border`, `--foreground`, `--primary`, `--destructive`, `--radius`; bare HSL channel triplets from Tailwind v3 / Shadcn v1 are not valid CSS `<color>` values).
+- `bootstrap`: Reads Bootstrap 5.3+ CSS variables (`--bs-body-bg`, `--bs-tertiary-bg`, `--bs-secondary-bg`, `--bs-border-color`, `--bs-body-color`, `--bs-secondary-color`, `--bs-primary`, `--bs-danger`, `--bs-border-radius`).
 - `minimal`: Transparent background with subtle border and hover state.
-- `unstyled`: Omits default `.liveux-captcha*` root classes so you can style the markup yourself.
+- `unstyled`: Omits default `.liveux-captcha*` root classes so you can style the markup yourself (inner elements keep `.liveux-captcha__*` classes, and `captcha.css` still hides `.liveux-captcha__honeypot[hidden]`, `.liveux-captcha__message[hidden]`, `.liveux-captcha__icon[hidden]`, and `.liveux-captcha__hidden`).
 
 ### Dark Mode
 
@@ -510,9 +510,18 @@ Alternatively, when rendering `<twig:LiveUX:CaptchaWidget />` directly inside a 
 
 ```php
 use LiveUX\CaptchaBundle\Service\CaptchaVerifier;
+use Symfony\Component\HttpFoundation\RequestStack;
 use Symfony\UX\LiveComponent\Attribute\LiveAction;
 use Symfony\UX\LiveComponent\Attribute\LiveProp;
 use Symfony\UX\LiveComponent\ComponentToolsTrait;
+
+// Inside your LiveComponent class:
+use ComponentToolsTrait;
+
+public function __construct(
+    private readonly RequestStack $requestStack,
+) {
+}
 
 #[LiveProp(writable: true)]
 public string $captchaToken = '';

@@ -232,6 +232,22 @@
     --liveux-captcha-radius: 0.5rem;
 }
 
+/* Honor explicit widget theme="light" / theme="dark" when JS detects a conflicting nearest ancestor, :root, or computed background token. */
+.liveux-captcha--skin-shadcn[data-liveux-theme-override="light"],
+.liveux-captcha--skin-shadcn[data-liveux-theme-override="dark"],
+.liveux-captcha--skin-bootstrap[data-liveux-theme-override="light"],
+.liveux-captcha--skin-bootstrap[data-liveux-theme-override="dark"] {
+    --liveux-captcha-bg: var(--_liveux-fb-bg);
+    --liveux-captcha-bg-hover: var(--_liveux-fb-bg-hover);
+    --liveux-captcha-surface: var(--_liveux-fb-surface);
+    --liveux-captcha-border: var(--_liveux-fb-border);
+    --liveux-captcha-checkbox-border: var(--_liveux-fb-checkbox-border);
+    --liveux-captcha-text: var(--_liveux-fb-text);
+    --liveux-captcha-muted: var(--_liveux-fb-muted);
+    --liveux-captcha-accent: var(--_liveux-fb-accent);
+    --liveux-captcha-error: var(--_liveux-fb-error);
+}
+
 /* ALTCHA Button / Card (scoped under :where(.liveux-captcha) so skin="unstyled" receives zero visual interference) */
 :where(.liveux-captcha) .liveux-captcha__altcha {
     display: flex;
@@ -432,6 +448,7 @@
     display: flex;
     align-items: center;
     justify-content: center;
+    justify-content: safe center;
     min-height: 65px;
     width: 100%;
     max-width: 100%;

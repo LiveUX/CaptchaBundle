@@ -43,15 +43,32 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
      *     deferredStrip: bool,
      *     spentTokens: array<string, true>,
      *     childErrors: list<array{holder: \WeakReference<FormInterface>, message: string}>,
+     *     probedTypes: array<string, int>,
+     *     probedObjects: array<int, object>,
+     *     wipedCaptchaNodes: array<int, \WeakReference<FormInterface>>,
      * }>
      */
     private static ?\WeakMap $capturedRootState = null;
+    /**
+     * @var ?\WeakMap<FormBuilderInterface, true>
+     */
+    private static ?\WeakMap $initializedBuilders = null;
+    /**
+     * @var ?\WeakMap<FormInterface, array{request: \WeakReference<object>, fields: array<string, array{verifier: \WeakReference<CaptchaVerifier>, value: array{token: string, honeypot: string}}>}>
+     */
+    private static ?\WeakMap $requestFieldsCache = null;
+    /**
+     * @var ?\WeakMap<FormInterface, list<list<int|string>>>
+     */
+    private static ?\WeakMap $deferredNestedSentinels = null;
     private static ?object $preserveSentinel = null;
 
     private readonly ServerParams $serverParams;
     private readonly ?RequestStack $requestStack;
     private readonly string $tokenField;
     private readonly string $honeypotField;
+    private readonly ?string $rawTokenField;
+    private readonly ?string $rawHoneypotField;
 
     public function __construct(
         ?ServerParams $serverParams = null,
@@ -64,13 +81,19 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
         $this->serverParams = $serverParams ?? new ServerParams($requestStack);
         $cleanToken = trim((string) $tokenField);
         $cleanHoneypot = trim((string) $honeypotField);
-        $this->tokenField = $cleanToken !== '' ? $cleanToken : '_captcha_token';
-        $this->honeypotField = $cleanHoneypot !== '' ? $cleanHoneypot : '_hp_website';
+        $this->rawTokenField = $cleanToken !== '' ? $cleanToken : null;
+        $this->rawHoneypotField = $cleanHoneypot !== '' ? $cleanHoneypot : null;
+        $this->tokenField = $this->rawTokenField ?? $captchaVerifier?->getTokenField() ?? '_captcha_token';
+        $this->honeypotField = $this->rawHoneypotField ?? $captchaVerifier?->getHoneypotField() ?? '_hp_website';
     }
 
     public static function getExtendedTypes(): iterable
     {
-        return [FormType::class];
+        yield FormType::class;
+        yield CollectionType::class;
+        if (class_exists('Symfony\\Component\\Form\\Extension\\Core\\Type\\PolymorphicCollectionType')) {
+            yield 'Symfony\\Component\\Form\\Extension\\Core\\Type\\PolymorphicCollectionType';
+        }
     }
 
     public function buildForm(FormBuilderInterface $builder, array $options): void
@@ -79,23 +102,97 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
             return;
         }
 
+        self::$initializedBuilders ??= new \WeakMap();
+        if (isset(self::$initializedBuilders[$builder])) {
+            // Second pass runs in the CollectionType / PolymorphicCollectionType slot right after ResizeFormListener (priority 0),
+            // stripping internal PATCH preservation sentinels recursively before priority (PHP_INT_MIN, 0) listeners and subsequent priority-0 listeners on allow_delete: true collections see them.
+            $builder->addEventListener(FormEvents::PRE_SUBMIT, static function (FormEvent $event): void {
+                $form = $event->getForm();
+                if ($form->isRoot() || self::$preserveSentinel === null) {
+                    return;
+                }
+                $data = $event->getData();
+                if (!is_array($data)) {
+                    return;
+                }
+                $nestedPaths = [];
+                $patched = self::stripSentinelsRecursively($data, self::$preserveSentinel, [], $nestedPaths);
+                if ($nestedPaths !== []) {
+                    self::$deferredNestedSentinels ??= new \WeakMap();
+                    self::$deferredNestedSentinels[$form] = $nestedPaths;
+                } elseif (self::$deferredNestedSentinels !== null) {
+                    unset(self::$deferredNestedSentinels[$form]);
+                }
+                if ($patched) {
+                    $event->setData($data);
+                }
+            }, 0);
+
+            // Re-insert stripped nested sentinels just before child forms submit so inner ResizeFormListener keeps non-CAPTCHA siblings.
+            $builder->addEventListener(FormEvents::PRE_SUBMIT, static function (FormEvent $event): void {
+                $form = $event->getForm();
+                if ($form->isRoot() || self::$preserveSentinel === null || self::$deferredNestedSentinels === null || !isset(self::$deferredNestedSentinels[$form])) {
+                    return;
+                }
+                $nestedPaths = self::$deferredNestedSentinels[$form];
+                unset(self::$deferredNestedSentinels[$form]);
+                $data = $event->getData();
+                if (!is_array($data) || !self::isClearMissingFalse($form) || self::isClearSubmissionFlowClick($form->getRoot())) {
+                    return;
+                }
+                if (self::restoreDeferredNestedSentinels($data, $nestedPaths, self::$preserveSentinel)) {
+                    $event->setData($data);
+                }
+            }, \PHP_INT_MIN);
+
+            return;
+        }
+        self::$initializedBuilders[$builder] = true;
+
         $serverParams = $this->serverParams;
         $tokenField = $this->tokenField;
         $honeypotField = $this->honeypotField;
+        $rawTokenField = $this->rawTokenField;
+        $rawHoneypotField = $this->rawHoneypotField;
 
         // Record initial CaptchaType presence before priority-0 user PRE_SUBMIT listeners run (e.g. a draft button removing CaptchaType).
         $builder->addEventListener(FormEvents::PRE_SUBMIT, static function (FormEvent $event): void {
             $form = $event->getForm();
             if (!$form->isRoot()) {
+                // Record regardless of priority-256 data so later PRE_SUBMIT listeners wiping the collection still fail closed.
+                if (self::isResizableCollectionWithDelete($form) && self::hasEnabledCaptchaDescendant($form, false)) {
+                    $root = $form->getRoot();
+                    $map = self::rootStateMap();
+                    $entry = $map[$root] ?? self::defaultRootStateEntry();
+                    $entry['wipedCaptchaNodes'][spl_object_id($form)] = \WeakReference::create($form);
+                    $map[$root] = $entry;
+                }
+
                 return;
             }
             $map = self::rootStateMap();
             unset($map[$form]);
-            if (self::hasEnabledCaptchaDescendant($form, true)) {
-                $entry = self::defaultRootStateEntry();
-                $entry['hadCaptchaAtPreSubmit'] = true;
-                $map[$form] = $entry;
+            if (self::$requestFieldsCache !== null) {
+                unset(self::$requestFieldsCache[$form]);
             }
+            $probedTypes = [];
+            $probedObjects = [];
+            $probedCycleDeps = [];
+            $activeKeys = [];
+            $activeTypeCounts = [];
+            $probeCount = 0;
+            $hitProbeBudget = false;
+            $hitTypeLimit = false;
+            $cycleDeps = [];
+            $hitDepthLimit = false;
+            $hadCaptcha = self::isCaptchaOrHasDescendant($form, true, $probedTypes, $hitDepthLimit, 0, $probedObjects, $activeKeys, $cycleDeps, $probedCycleDeps, $activeTypeCounts, $probeCount, $hitProbeBudget, $hitTypeLimit);
+            $entry = self::defaultRootStateEntry();
+            $entry['hadCaptchaAtPreSubmit'] = $hadCaptcha;
+            // Never reuse probe memoization across PRE_SUBMIT passes if probe budget or per-type recursion limit stopped exploration early.
+            $discardCache = $hitProbeBudget || $hitTypeLimit;
+            $entry['probedTypes'] = $discardCache ? [] : $probedTypes;
+            $entry['probedObjects'] = $discardCache ? [] : $probedObjects;
+            $map[$form] = $entry;
         }, 256);
 
         // Run at priority -256 so dynamic CaptchaType fields added by user PRE_SUBMIT listeners (priority 0) are also enforced on PATCH.
@@ -109,10 +206,16 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
                 && $serverParams->hasPostMaxSizeBeenExceeded()
                 && self::isInvokedByRequestHandler()
             ) {
+                self::clearRootProbeCache($form);
+
                 return;
             }
 
             if ($data !== null && !is_array($data)) {
+                if ($form->isRoot()) {
+                    self::clearRootProbeCache($form);
+                }
+
                 return;
             }
 
@@ -130,9 +233,21 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
             }
 
             if ($isArray && $form->isRoot()) {
-                $existingEntry = self::rootStateMap()[$form] ?? null;
+                $map = self::rootStateMap();
+                $existingEntry = $map[$form] ?? null;
                 $hadInitially = $existingEntry !== null && $existingEntry['hadCaptchaAtPreSubmit'];
-                $hasCaptchaNow = $hadInitially || self::hasEnabledCaptchaDescendant($form, true);
+                $probedTypes = $existingEntry['probedTypes'] ?? [];
+                $probedObjects = $existingEntry['probedObjects'] ?? [];
+                $wipedCaptchaNodes = $existingEntry['wipedCaptchaNodes'] ?? [];
+                $probedCycleDeps = [];
+                $activeKeys = [];
+                $activeTypeCounts = [];
+                $probeCount = 0;
+                $hitProbeBudget = false;
+                $hitTypeLimit = false;
+                $cycleDeps = [];
+                $hitDepthLimit = false;
+                $hasCaptchaNow = $hadInitially || self::isCaptchaOrHasDescendant($form, true, $probedTypes, $hitDepthLimit, 0, $probedObjects, $activeKeys, $cycleDeps, $probedCycleDeps, $activeTypeCounts, $probeCount, $hitProbeBudget, $hitTypeLimit);
                 $capturedHoneypot = '';
                 $hasPrimaryAux = false;
                 $primaryAux = '';
@@ -182,8 +297,8 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
                     $auxToken = $turnstileAux;
                 }
 
-                if ($hasCaptchaNow || $capturedHoneypot !== '' || $hasAuxToken || $foundAuxKey) {
-                    self::rootStateMap()[$form] = [
+                if ($hasCaptchaNow || $capturedHoneypot !== '' || $hasAuxToken || $foundAuxKey || $wipedCaptchaNodes !== []) {
+                    $map[$form] = [
                         'honeypot' => $capturedHoneypot,
                         'honeypotField' => $honeypotField,
                         'honeypotHandled' => false,
@@ -196,7 +311,12 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
                         'deferredStrip' => !$hasCaptchaNow && $foundAuxKey,
                         'spentTokens' => [],
                         'childErrors' => [],
+                        'probedTypes' => [],
+                        'probedObjects' => [],
+                        'wipedCaptchaNodes' => $wipedCaptchaNodes,
                     ];
+                } else {
+                    unset($map[$form]);
                 }
             }
 
@@ -235,12 +355,13 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
         // take effect before FormValidator and PasswordHasherListener inspect root form validity.
         $requestStack = $this->requestStack;
         $captchaVerifier = $this->captchaVerifier;
-        $builder->addEventListener(FormEvents::POST_SUBMIT, static function (FormEvent $event) use ($requestStack, $captchaVerifier, $tokenField, $honeypotField): void {
+        $builder->addEventListener(FormEvents::POST_SUBMIT, static function (FormEvent $event) use ($requestStack, $captchaVerifier, $tokenField, $honeypotField, $rawTokenField, $rawHoneypotField): void {
             $form = $event->getForm();
             if (!$form->isSubmitted() || $form->isDisabled() || !$form->isRoot()) {
                 return;
             }
 
+            self::clearRootProbeCache($form);
             $state = self::rootStateMap()[$form] ?? null;
             $hasCaptcha = ($state !== null && (
                 $state['hadCaptchaAtPreSubmit']
@@ -249,6 +370,7 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
                 || $state['auxTokenConsumed']
                 || $state['spentTokens'] !== []
                 || $state['childErrors'] !== []
+                || $state['wipedCaptchaNodes'] !== []
             )) || self::hasEnabledCaptchaDescendant($form, false);
             if (!$hasCaptcha) {
                 return;
@@ -274,7 +396,10 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
                 }
             }
 
-            self::enforceUnhandledRootHoneypot($form, $state, $requestStack, $captchaVerifier, $tokenField, $honeypotField);
+            self::enforceUnhandledRootHoneypot($form, $state, $requestStack, $captchaVerifier, $tokenField, $honeypotField, $rawTokenField, $rawHoneypotField);
+            if (self::$requestFieldsCache !== null) {
+                unset(self::$requestFieldsCache[$form]);
+            }
 
             if (count($form->getErrors(true)) === 0 && self::hasSkippedUnsynchronizedCaptchaSubform($form)) {
                 $form->addError(new FormError('Invalid form submission.'));
@@ -341,6 +466,8 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
         ?CaptchaVerifier $captchaVerifier,
         string $tokenField,
         string $honeypotField,
+        ?string $rawTokenField = null,
+        ?string $rawHoneypotField = null,
     ): void {
         if (!$form->isSynchronized() || ($state !== null && $state['honeypotHandled'])) {
             return;
@@ -350,7 +477,7 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
         $requestHoneypot = '';
         if ($currentRequest !== null) {
             if ($captchaVerifier !== null) {
-                $requestHoneypot = $captchaVerifier->extractHoneypotValue($currentRequest, $honeypotField, $tokenField);
+                $requestHoneypot = self::extractRequestFieldsCached($form, $currentRequest, $captchaVerifier, $rawTokenField, $rawHoneypotField)['honeypot'];
             } else {
                 $realIsQuery = in_array($currentRequest->getRealMethod(), ['GET', 'HEAD', 'OPTIONS', 'TRACE'], true);
                 $effectiveIsQuery = in_array($currentRequest->getMethod(), ['GET', 'HEAD', 'OPTIONS', 'TRACE'], true);
@@ -529,6 +656,9 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
      *     deferredStrip: bool,
      *     spentTokens: array<string, true>,
      *     childErrors: list<array{holder: \WeakReference<FormInterface>, message: string}>,
+     *     probedTypes: array<string, int>,
+     *     probedObjects: array<int, object>,
+     *     wipedCaptchaNodes: array<int, \WeakReference<FormInterface>>,
      * }
      */
     private static function defaultRootStateEntry(): array
@@ -546,6 +676,9 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
             'deferredStrip' => false,
             'spentTokens' => [],
             'childErrors' => [],
+            'probedTypes' => [],
+            'probedObjects' => [],
+            'wipedCaptchaNodes' => [],
         ];
     }
 
@@ -563,6 +696,9 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
      *     deferredStrip: bool,
      *     spentTokens: array<string, true>,
      *     childErrors: list<array{holder: \WeakReference<FormInterface>, message: string}>,
+     *     probedTypes: array<string, int>,
+     *     probedObjects: array<int, object>,
+     *     wipedCaptchaNodes: array<int, \WeakReference<FormInterface>>,
      * }>
      */
     private static function rootStateMap(): \WeakMap
@@ -582,6 +718,9 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
              *     deferredStrip: bool,
              *     spentTokens: array<string, true>,
              *     childErrors: list<array{holder: \WeakReference<FormInterface>, message: string}>,
+             *     probedTypes: array<string, int>,
+             *     probedObjects: array<int, object>,
+             *     wipedCaptchaNodes: array<int, \WeakReference<FormInterface>>,
              * }> $map
              */
             $map = new \WeakMap();
@@ -596,20 +735,37 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
         return self::$preserveSentinel ??= new \stdClass();
     }
 
+    private static function isResizableCollectionWithDelete(FormInterface $child): bool
+    {
+        $config = $child->getConfig();
+        if (!$config->hasOption('allow_delete') || $config->getOption('allow_delete') !== true) {
+            return false;
+        }
+        for ($type = $config->getType(); $type !== null; $type = $type->getParent()) {
+            $inner = $type->getInnerType();
+            if ($inner instanceof CollectionType || is_a($inner, 'Symfony\\Component\\Form\\Extension\\Core\\Type\\PolymorphicCollectionType')) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     /**
      * @return array<int|string, mixed>
      */
     private static function missingCompoundPlaceholder(FormInterface $child): array
     {
-        $innerType = $child->getConfig()->getType()->getInnerType();
-        if (!($innerType instanceof CollectionType || $child->getConfig()->hasOption('allow_delete'))) {
+        if (!self::isResizableCollectionWithDelete($child)) {
             return [];
         }
 
         $placeholder = [];
         $probedTypes = [];
+        $probedObjects = [];
+        $hitDepthLimit = false;
         foreach ($child->all() as $entryKey => $entryChild) {
-            if ($entryChild->isDisabled() || !self::isCaptchaOrHasDescendant($entryChild, false, $probedTypes)) {
+            if ($entryChild->isDisabled() || !self::isCaptchaOrHasDescendant($entryChild, false, $probedTypes, $hitDepthLimit, 0, $probedObjects)) {
                 $placeholder[$entryKey] = self::preserveEntrySentinel();
                 continue;
             }
@@ -630,6 +786,135 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
         return self::hasSkippedUnsynchronizedCaptchaInSynchronizedNode($rootForm);
     }
 
+    /**
+     * Caches CaptchaVerifier::extractRequestFields() per root form submit so multi-CAPTCHA JSON forms decode the body once.
+     *
+     * @internal
+     *
+     * @return array{token: string, honeypot: string}
+     */
+    public static function extractRequestFieldsCached(
+        FormInterface $root,
+        \Symfony\Component\HttpFoundation\Request $request,
+        CaptchaVerifier $verifier,
+        ?string $tokenField,
+        ?string $honeypotField,
+    ): array {
+        self::$requestFieldsCache ??= new \WeakMap();
+        $key = spl_object_id($verifier) . "\0" . ($tokenField ?? "\x01") . "\0" . ($honeypotField ?? "\x01");
+        $cached = self::$requestFieldsCache[$root] ?? null;
+        if (
+            $cached !== null
+            && $cached['request']->get() === $request
+            && isset($cached['fields'][$key])
+            && $cached['fields'][$key]['verifier']->get() === $verifier
+        ) {
+            return $cached['fields'][$key]['value'];
+        }
+
+        $extracted = $verifier->extractRequestFields($request, $tokenField, $honeypotField);
+        $fields = ($cached !== null && $cached['request']->get() === $request) ? $cached['fields'] : [];
+        $fields[$key] = [
+            'verifier' => \WeakReference::create($verifier),
+            'value' => $extracted,
+        ];
+        self::$requestFieldsCache[$root] = [
+            'request' => \WeakReference::create($request),
+            'fields' => $fields,
+        ];
+
+        return $extracted;
+    }
+
+    /**
+     * @param array<mixed>           $data
+     * @param list<int|string>       $prefix
+     * @param list<list<int|string>> $nestedPaths
+     */
+    private static function stripSentinelsRecursively(array &$data, object $sentinel, array $prefix, array &$nestedPaths): bool
+    {
+        $patched = false;
+        foreach ($data as $key => &$val) {
+            if ($val === $sentinel) {
+                unset($data[$key]);
+                if ($prefix !== []) {
+                    $path = $prefix;
+                    $path[] = $key;
+                    $nestedPaths[] = $path;
+                }
+                $patched = true;
+            } elseif (is_array($val)) {
+                $nextPrefix = $prefix;
+                $nextPrefix[] = $key;
+                if (self::stripSentinelsRecursively($val, $sentinel, $nextPrefix, $nestedPaths)) {
+                    $patched = true;
+                }
+            }
+        }
+        unset($val);
+
+        return $patched;
+    }
+
+    /**
+     * @param array<mixed>           $data
+     * @param list<list<int|string>> $nestedPaths
+     */
+    private static function restoreDeferredNestedSentinels(array &$data, array $nestedPaths, object $sentinel): bool
+    {
+        $restored = false;
+        foreach ($nestedPaths as $path) {
+            $lastIndex = count($path) - 1;
+            $cursor = &$data;
+            $valid = true;
+            for ($i = 0; $i < $lastIndex; ++$i) {
+                $segment = $path[$i];
+                if (!array_key_exists($segment, $cursor) || !is_array($cursor[$segment]) || $cursor[$segment] === []) {
+                    $valid = false;
+                    break;
+                }
+                $cursor = &$cursor[$segment];
+            }
+            if ($valid) {
+                $leaf = $path[$lastIndex];
+                if (!array_key_exists($leaf, $cursor)) {
+                    $cursor[$leaf] = $sentinel;
+                    $restored = true;
+                }
+            }
+            unset($cursor);
+        }
+
+        return $restored;
+    }
+
+    private static function clearRootProbeCache(FormInterface $root): void
+    {
+        $map = self::rootStateMap();
+        if (!isset($map[$root])) {
+            return;
+        }
+        $entry = $map[$root];
+        if ($entry['probedTypes'] === [] && $entry['probedObjects'] === []) {
+            return;
+        }
+        $entry['probedTypes'] = [];
+        $entry['probedObjects'] = [];
+        $map[$root] = $entry;
+    }
+
+    private static function isUnsynchronizedCaptchaNode(FormInterface $node): bool
+    {
+        if (self::hasEnabledCaptchaDescendant($node, true)) {
+            return true;
+        }
+        $root = $node->getRoot();
+        $wipedNodes = self::rootStateMap()[$root]['wipedCaptchaNodes'] ?? [];
+        $ref = $wipedNodes[spl_object_id($node)] ?? null;
+
+        return $ref !== null && $ref->get() === $node;
+    }
+
     private static function hasSkippedUnsynchronizedCaptchaInSynchronizedNode(FormInterface $node, bool $inheritedEmptyGroups = false): bool
     {
         if (!self::hasUnsynchronizedCaptchaBranch($node)) {
@@ -643,7 +928,13 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
 
         $childInheritsEmpty = $mode === 'skip_grandchildren';
         foreach ($node->all() as $child) {
-            if ($child->isDisabled() || !$child->getConfig()->getCompound() || !$child->isSynchronized()) {
+            if ($child->isDisabled() || !$child->getConfig()->getCompound()) {
+                continue;
+            }
+            if (!$child->isSynchronized()) {
+                if ($childInheritsEmpty && self::isUnsynchronizedCaptchaNode($child)) {
+                    return true;
+                }
                 continue;
             }
             if (self::hasSkippedUnsynchronizedCaptchaInSynchronizedNode($child, $childInheritsEmpty)) {
@@ -659,6 +950,11 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
      */
     private static function classifyEffectiveValidationGroups(FormInterface $node, bool $inheritedEmptyGroups): string
     {
+        // FormValidator passes resolvedGroups[$node] = [] from an ancestor GroupSequence([[]]) regardless of the child's own validation_groups.
+        if ($inheritedEmptyGroups) {
+            return 'skip_children';
+        }
+
         $clickedButton = method_exists($node, 'getClickedButton') ? $node->getClickedButton() : null;
         if ($clickedButton instanceof FormInterface && $clickedButton->getConfig()->hasOption('validation_groups')) {
             $btnGroups = $clickedButton->getConfig()->getOption('validation_groups');
@@ -674,7 +970,7 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
             }
         }
 
-        return $inheritedEmptyGroups ? 'skip_children' : 'descend';
+        return 'descend';
     }
 
     /**
@@ -700,6 +996,12 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
                 return 'skip_children';
             }
             foreach ($groups->groups as $step) {
+                if (is_object($step) && property_exists($step, 'groups') && is_array($step->groups)) {
+                    if (self::classifyResolvedValidationGroups($step, $node) === 'descend') {
+                        return 'descend';
+                    }
+                    continue;
+                }
                 if (((array) $step) !== []) {
                     return 'descend';
                 }
@@ -716,7 +1018,7 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
         if ($form->isDisabled()) {
             return false;
         }
-        if (!$form->isSynchronized() && self::hasEnabledCaptchaDescendant($form, true)) {
+        if (!$form->isSynchronized() && self::isUnsynchronizedCaptchaNode($form)) {
             return true;
         }
         foreach ($form->all() as $child) {
@@ -793,7 +1095,12 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
     }
 
     /**
-     * @param array<string, int> $probedTypes
+     * @param array<string, int>                 $probedTypes
+     * @param array<int, object>                 $probedObjects
+     * @param array<string, true>                $activeKeys
+     * @param array<string, true>                $cycleDeps
+     * @param array<string, array<string, true>> $probedCycleDeps
+     * @param array<string, int>                 $activeTypeCounts
      */
     private static function isCaptchaOrHasDescendant(
         FormInterface $form,
@@ -801,6 +1108,14 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
         array &$probedTypes,
         bool &$hitDepthLimit = false,
         int $probeDepth = 0,
+        array &$probedObjects = [],
+        array &$activeKeys = [],
+        array &$cycleDeps = [],
+        array &$probedCycleDeps = [],
+        array &$activeTypeCounts = [],
+        int &$probeCount = 0,
+        bool &$hitProbeBudget = false,
+        bool &$hitTypeLimit = false,
     ): bool {
         if ($form->isDisabled()) {
             return false;
@@ -812,7 +1127,7 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
             return false;
         }
 
-        return self::scanCaptchaDescendants($form, $includePrototypes, $probedTypes, $hitDepthLimit, $probeDepth);
+        return self::scanCaptchaDescendants($form, $includePrototypes, $probedTypes, $hitDepthLimit, $probeDepth, $probedObjects, $activeKeys, $cycleDeps, $probedCycleDeps, $activeTypeCounts, $probeCount, $hitProbeBudget, $hitTypeLimit);
     }
 
     private static function isCaptchaForm(FormInterface $form): bool
@@ -827,7 +1142,12 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
     }
 
     /**
-     * @param array<string, int> $probedTypes
+     * @param array<string, int>                 $probedTypes
+     * @param array<int, object>                 $probedObjects
+     * @param array<string, true>                $activeKeys
+     * @param array<string, true>                $cycleDeps
+     * @param array<string, array<string, true>> $probedCycleDeps
+     * @param array<string, int>                 $activeTypeCounts
      */
     private static function scanCaptchaDescendants(
         FormInterface $form,
@@ -835,25 +1155,37 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
         array &$probedTypes,
         bool &$hitDepthLimit,
         int $probeDepth = 0,
+        array &$probedObjects = [],
+        array &$activeKeys = [],
+        array &$cycleDeps = [],
+        array &$probedCycleDeps = [],
+        array &$activeTypeCounts = [],
+        int &$probeCount = 0,
+        bool &$hitProbeBudget = false,
+        bool &$hitTypeLimit = false,
     ): bool {
         foreach ($form->all() as $child) {
-            if (self::isCaptchaOrHasDescendant($child, $includePrototypes, $probedTypes, $hitDepthLimit, $probeDepth)) {
+            if (self::isCaptchaOrHasDescendant($child, $includePrototypes, $probedTypes, $hitDepthLimit, $probeDepth, $probedObjects, $activeKeys, $cycleDeps, $probedCycleDeps, $activeTypeCounts, $probeCount, $hitProbeBudget, $hitTypeLimit)) {
                 return true;
             }
         }
 
         if ($includePrototypes) {
             $config = $form->getConfig();
+            $canAdd = !$config->hasOption('allow_add') || $config->getOption('allow_add') !== false;
+            if (!$canAdd) {
+                return false;
+            }
             $prototype = $config->getAttribute('prototype');
             if ($prototype instanceof FormInterface) {
-                if (self::isCaptchaOrHasDescendant($prototype, true, $probedTypes, $hitDepthLimit, $probeDepth)) {
+                if (self::isCaptchaOrHasDescendant($prototype, true, $probedTypes, $hitDepthLimit, $probeDepth, $probedObjects, $activeKeys, $cycleDeps, $probedCycleDeps, $activeTypeCounts, $probeCount, $hitProbeBudget, $hitTypeLimit)) {
                     return true;
                 }
             } elseif ($config->hasOption('entry_type')) {
                 $entryOptions = $config->hasOption('entry_options') && is_array($config->getOption('entry_options'))
                     ? $config->getOption('entry_options')
                     : [];
-                if (self::entryTypeHasEnabledCaptcha($config, $config->getOption('entry_type'), $entryOptions, $probedTypes, $hitDepthLimit, $probeDepth)) {
+                if (self::entryTypeHasEnabledCaptcha($config, $config->getOption('entry_type'), $entryOptions, $probedTypes, $hitDepthLimit, $probeDepth, $probedObjects, $activeKeys, $cycleDeps, $probedCycleDeps, $activeTypeCounts, $probeCount, $hitProbeBudget, $hitTypeLimit)) {
                     return true;
                 }
             }
@@ -861,7 +1193,7 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
             $prototypes = $config->getAttribute('prototypes');
             if (is_array($prototypes)) {
                 foreach ($prototypes as $proto) {
-                    if ($proto instanceof FormInterface && self::isCaptchaOrHasDescendant($proto, true, $probedTypes, $hitDepthLimit, $probeDepth)) {
+                    if ($proto instanceof FormInterface && self::isCaptchaOrHasDescendant($proto, true, $probedTypes, $hitDepthLimit, $probeDepth, $probedObjects, $activeKeys, $cycleDeps, $probedCycleDeps, $activeTypeCounts, $probeCount, $hitProbeBudget, $hitTypeLimit)) {
                         return true;
                     }
                 }
@@ -873,7 +1205,7 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
                         : [];
                     foreach ($entryTypes as $key => $entryType) {
                         $perEntryOpts = is_array($entryOptionsMap[$key] ?? null) ? $entryOptionsMap[$key] : [];
-                        if (self::entryTypeHasEnabledCaptcha($config, $entryType, $perEntryOpts, $probedTypes, $hitDepthLimit, $probeDepth)) {
+                        if (self::entryTypeHasEnabledCaptcha($config, $entryType, $perEntryOpts, $probedTypes, $hitDepthLimit, $probeDepth, $probedObjects, $activeKeys, $cycleDeps, $probedCycleDeps, $activeTypeCounts, $probeCount, $hitProbeBudget, $hitTypeLimit)) {
                             return true;
                         }
                     }
@@ -885,8 +1217,13 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
     }
 
     /**
-     * @param array<mixed>       $options
-     * @param array<string, int> $probedTypes
+     * @param array<mixed>                       $options
+     * @param array<string, int>                 $probedTypes
+     * @param array<int, object>                 $probedObjects
+     * @param array<string, true>                $activeKeys
+     * @param array<string, true>                $cycleDeps
+     * @param array<string, array<string, true>> $probedCycleDeps
+     * @param array<string, int>                 $activeTypeCounts
      */
     private static function entryTypeHasEnabledCaptcha(
         FormConfigInterface $parentConfig,
@@ -895,8 +1232,24 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
         array &$probedTypes,
         bool &$hitDepthLimit,
         int $probeDepth = 0,
+        array &$probedObjects = [],
+        array &$activeKeys = [],
+        array &$cycleDeps = [],
+        array &$probedCycleDeps = [],
+        array &$activeTypeCounts = [],
+        int &$probeCount = 0,
+        bool &$hitProbeBudget = false,
+        bool &$hitTypeLimit = false,
     ): bool {
         if (!is_string($entryType) || $entryType === '' || ($options['disabled'] ?? false) === true) {
+            return false;
+        }
+        if (is_a($entryType, CaptchaType::class, true)) {
+            return true;
+        }
+        if ($probeCount >= 128) {
+            $hitProbeBudget = true;
+
             return false;
         }
         if ($probeDepth >= 16) {
@@ -904,20 +1257,39 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
 
             return false;
         }
-        $probeKey = self::buildProbeSignature($entryType, $options);
-        if (isset($probedTypes[$probeKey]) && $probedTypes[$probeKey] <= $probeDepth) {
+        $cacheable = true;
+        $probeKey = self::buildProbeSignature($entryType, $options, $probedObjects, $cacheable);
+        if ($cacheable && isset($activeKeys[$probeKey])) {
+            $cycleDeps[$probeKey] = true;
+
             return false;
         }
-        if (is_a($entryType, CaptchaType::class, true)) {
-            return true;
+        $typeKey = strtolower(ltrim($entryType, '\\'));
+        if (($activeTypeCounts[$typeKey] ?? 0) >= 2) {
+            $hitTypeLimit = true;
+
+            return false;
+        }
+        if ($cacheable && isset($probedTypes[$probeKey]) && $probedTypes[$probeKey] <= $probeDepth) {
+            if ($probedTypes[$probeKey] > 0) {
+                $hitDepthLimit = true;
+            } elseif (isset($probedCycleDeps[$probeKey])) {
+                foreach ($probedCycleDeps[$probeKey] as $depKey => $_) {
+                    $cycleDeps[$depKey] = true;
+                }
+                $cycleDeps[$probeKey] = true;
+            }
+
+            return false;
         }
         if (
-            str_starts_with($entryType, 'Symfony\\Component\\Form\\Extension\\Core\\Type\\')
-            && !in_array($entryType, [
-                FormType::class,
-                CollectionType::class,
-                'Symfony\\Component\\Form\\Extension\\Core\\Type\\PolymorphicCollectionType',
-                'Symfony\\Component\\Form\\Extension\\Core\\Type\\RepeatedType',
+            str_starts_with($typeKey, 'symfony\\component\\form\\extension\\core\\type\\')
+            && !in_array($typeKey, [
+                'symfony\\component\\form\\extension\\core\\type\\formtype',
+                'symfony\\component\\form\\extension\\core\\type\\boundstype',
+                'symfony\\component\\form\\extension\\core\\type\\collectiontype',
+                'symfony\\component\\form\\extension\\core\\type\\polymorphiccollectiontype',
+                'symfony\\component\\form\\extension\\core\\type\\repeatedtype',
             ], true)
         ) {
             return false;
@@ -927,61 +1299,158 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
         }
 
         $localHitLimit = false;
-        $probedTypes[$probeKey] = 0;
-        $factory = $parentConfig->getFormFactory();
-        /** @var array<string, mixed> $resolvedOptions */
-        $resolvedOptions = $options;
-        $probe = self::createEntryProbeForm($factory, $entryType, $resolvedOptions);
-        if ($probe === null) {
+        $localHitBudget = false;
+        $localHitTypeLimit = false;
+        $usedFallback = false;
+        $localCycleDeps = [];
+        if ($cacheable) {
+            $activeKeys[$probeKey] = true;
+        }
+        $activeTypeCounts[$typeKey] = ($activeTypeCounts[$typeKey] ?? 0) + 1;
+        ++$probeCount;
+        try {
+            $factory = $parentConfig->getFormFactory();
+            /** @var array<string, mixed> $resolvedOptions */
+            $resolvedOptions = $options;
+            $probe = self::createEntryProbeForm($factory, $entryType, $resolvedOptions, $usedFallback);
+            if ($probe === null) {
+                return false;
+            }
+
+            if (self::isCaptchaOrHasDescendant($probe, true, $probedTypes, $localHitLimit, $probeDepth + 1, $probedObjects, $activeKeys, $localCycleDeps, $probedCycleDeps, $activeTypeCounts, $probeCount, $localHitBudget, $localHitTypeLimit)) {
+                return true;
+            }
+        } finally {
+            if ($cacheable) {
+                unset($activeKeys[$probeKey]);
+            }
+            $nextCount = $activeTypeCounts[$typeKey] - 1;
+            if ($nextCount <= 0) {
+                unset($activeTypeCounts[$typeKey]);
+            } else {
+                $activeTypeCounts[$typeKey] = $nextCount;
+            }
+        }
+
+        if ($localHitBudget) {
+            // Budget cutoffs depend on sibling traversal order; do not poison $probedTypes with them.
+            $hitProbeBudget = true;
+
             return false;
         }
 
-        if (self::isCaptchaOrHasDescendant($probe, true, $probedTypes, $localHitLimit, $probeDepth + 1)) {
-            return true;
+        if ($localHitTypeLimit) {
+            // Per-type recursion cutoffs depend on active ancestor classes, so never store them in $probedTypes.
+            $hitTypeLimit = true;
+            foreach ($localCycleDeps as $depKey => $_) {
+                if (!isset($activeKeys[$depKey])) {
+                    unset($probedTypes[$depKey], $probedCycleDeps[$depKey]);
+                }
+                $cycleDeps[$depKey] = true;
+            }
+
+            return false;
+        }
+
+        if ($usedFallback) {
+            // Optionless fallback probes must not cache results under optioned keys.
+            foreach ($localCycleDeps as $depKey => $_) {
+                if ($localHitLimit && $depKey !== $probeKey && !isset($activeKeys[$depKey])) {
+                    unset($probedTypes[$depKey], $probedCycleDeps[$depKey]);
+                }
+                if ($depKey !== $probeKey) {
+                    $cycleDeps[$depKey] = true;
+                }
+            }
+            if ($localHitLimit) {
+                $hitDepthLimit = true;
+            }
+
+            return false;
         }
 
         if ($localHitLimit) {
-            $probedTypes[$probeKey] = $probeDepth;
+            $storedDepth = $probeDepth + 1;
+            if ($cacheable) {
+                // Store $probeDepth + 1 so 0 strictly means fully probed and CAPTCHA-free.
+                $probedTypes[$probeKey] = $storedDepth;
+                unset($probedCycleDeps[$probeKey]);
+            }
+            foreach ($localCycleDeps as $depKey => $_) {
+                if (!isset($activeKeys[$depKey]) && isset($probedTypes[$depKey])) {
+                    $probedTypes[$depKey] = max($probedTypes[$depKey], $storedDepth);
+                    unset($probedCycleDeps[$depKey]);
+                }
+                $cycleDeps[$depKey] = true;
+            }
             $hitDepthLimit = true;
+        } elseif ($localCycleDeps !== []) {
+            foreach ($localCycleDeps as $depKey => $_) {
+                if (!$cacheable || $depKey !== $probeKey) {
+                    $cycleDeps[$depKey] = true;
+                }
+            }
+            if ($cacheable) {
+                // Preserve active back-edge dependencies so cache hits and depth-capped ancestors raise $probeKey above 0.
+                $probedTypes[$probeKey] = 0;
+                unset($localCycleDeps[$probeKey]);
+                if ($localCycleDeps !== []) {
+                    $probedCycleDeps[$probeKey] = $localCycleDeps;
+                    $cycleDeps[$probeKey] = true;
+                }
+            }
+        } elseif ($cacheable) {
+            $probedTypes[$probeKey] = 0;
+            unset($probedCycleDeps[$probeKey]);
         }
 
         return false;
     }
 
     /**
-     * @param array<mixed> $options
+     * @param array<mixed>       $options
+     * @param array<int, object> $probedObjects
      */
-    private static function buildProbeSignature(string $entryType, array $options): string
+    private static function buildProbeSignature(string $entryType, array $options, array &$probedObjects = [], bool &$cacheable = true): string
     {
         if ($options === []) {
             return $entryType;
         }
 
-        return $entryType . '|' . hash('sha256', serialize(self::extractScalarOptionTree($options, 0)));
+        return $entryType . '|' . hash('sha256', serialize(self::extractScalarOptionTree($options, 0, $probedObjects, $cacheable)));
     }
 
     /**
-     * @param array<mixed> $options
+     * @param array<mixed>       $options
+     * @param array<int, object> $probedObjects
      *
      * @return array<int|string, mixed>
      */
-    private static function extractScalarOptionTree(array $options, int $depth): array
+    private static function extractScalarOptionTree(array $options, int $depth, array &$probedObjects = [], bool &$cacheable = true): array
     {
         if ($depth > 8) {
+            $cacheable = false;
+
             return [];
         }
         $out = [];
         foreach ($options as $key => $value) {
-            if ($value === null || is_scalar($value)) {
-                $out[$key] = $value;
+            if ($value === null) {
+                $out[$key] = ['n'];
+            } elseif (is_scalar($value)) {
+                $out[$key] = ['s', $value];
             } elseif ($value instanceof \UnitEnum) {
-                $out[$key] = $value::class . '::' . $value->name;
+                $out[$key] = ['e', $value::class, $value->name];
             } elseif (is_array($value)) {
-                $out[$key] = self::extractScalarOptionTree($value, $depth + 1);
+                $out[$key] = ['a', self::extractScalarOptionTree($value, $depth + 1, $probedObjects, $cacheable)];
             } elseif (is_object($value)) {
-                $out[$key] = $value::class . '#' . spl_object_id($value);
+                $objId = spl_object_id($value);
+                // Keep a strong reference for the duration of PRE_SUBMIT so PHP cannot recycle this object ID.
+                $probedObjects[$objId] = $value;
+                $out[$key] = ['o', $value::class, $objId];
             } else {
-                $out[$key] = get_debug_type($value);
+                $cacheable = false;
+                $out[$key] = ['r', get_debug_type($value)];
             }
         }
 
@@ -996,6 +1465,7 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
         \Symfony\Component\Form\FormFactoryInterface $factory,
         string $entryType,
         array $resolvedOptions,
+        bool &$usedFallback = false,
     ): ?FormInterface {
         try {
             return $factory->createNamedBuilder('__name__', $entryType, null, $resolvedOptions)->getForm();
@@ -1007,6 +1477,7 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
                 ->getForm();
         } catch (\Throwable) {
         }
+        $usedFallback = true;
         try {
             return $factory->createNamedBuilder('__name__', $entryType)->getForm();
         } catch (\Throwable) {

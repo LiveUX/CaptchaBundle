@@ -1822,7 +1822,7 @@ final class CaptchaTypeTest extends TestCase
             ->add('blocks', $polyContainerNoProtoType::class, ['entry_types' => $polyRegistry])
             ->getForm();
         $nonCaptchaRoot->submit(['blocks' => []]);
-        self::assertSame(12, $probeBuildCounter, 'Non-CAPTCHA root form must skip prototype probing in POST_SUBMIT (2 * 6 = 12, not 3 * 6 = 18).');
+        self::assertSame(6, $probeBuildCounter, 'Non-CAPTCHA root form must probe prototypes only once per submit (1 * 6 = 6, not 2 * 6 = 12 or 3 * 6 = 18).');
 
         // 12. CaptchaWidget template must pass explicit locale to |trans calls
         $widgetTemplate = (string) file_get_contents(dirname(__DIR__, 2) . '/templates/components/captcha_widget.html.twig');
@@ -1915,6 +1915,1306 @@ final class CaptchaTypeTest extends TestCase
 
         $this->expectException(InvalidOptionsException::class);
         $factory->createBuilder(CaptchaType::class, null, ['compound' => true]);
+    }
+
+    public function testLiveComponentFormIdentityAndFormExtensionEdgeCases(): void
+    {
+        $settings = new CaptchaSettings(
+            provider: CaptchaProvider::ALTCHA,
+            altchaDifficulty: 5000,
+            enabledForms: ['*'],
+            honeypotEnabled: true,
+        );
+        $altcha = new AltchaService('strong-secret', new ArrayAdapter(), 600);
+        $verifier = new CaptchaVerifier(new StaticCaptchaSettingsProvider($settings), $altcha, new TurnstileService());
+        $requestStack = new RequestStack();
+        $requestStack->push(Request::create('/contact', 'POST'));
+
+        // 1. Pre-built FormView LiveComponent ($form === null, $formView !== null, $formName === 'contact') must NOT falsely match a separate regular form named 'contact'
+        $preBuiltViewComponent = new class {
+            /** @var array<string, mixed> */
+            public array $formValues = [];
+            public bool $isValidated = false;
+            public ?string $formName = 'contact';
+            private ?\Symfony\Component\Form\FormInterface $form = null;
+            private ?\Symfony\Component\Form\FormView $formView = null;
+
+            public function setFormRef(?\Symfony\Component\Form\FormInterface $form): void
+            {
+                $this->form = $form;
+            }
+
+            public function setPreBuiltView(\Symfony\Component\Form\FormView $view): void
+            {
+                $this->formView = $view;
+            }
+
+            public function submitFormOnRender(): void
+            {
+            }
+
+            public function getFormName(): string
+            {
+                return (string) $this->formName;
+            }
+
+            public function getFormRef(): ?\Symfony\Component\Form\FormInterface
+            {
+                return $this->form;
+            }
+
+            public function getViewRef(): ?\Symfony\Component\Form\FormView
+            {
+                return $this->formView;
+            }
+        };
+        $preBuiltViewComponent->setFormRef(null);
+        $preBuiltViewComponent->setPreBuiltView(new \Symfony\Component\Form\FormView());
+
+        // 2. Earlier component with an uninitialized typed FormInterface property must NOT abort detection of the real LiveComponent behind it
+        $uninitComponent = new class {
+            /** @var array<string, mixed> */
+            public array $formValues = [];
+            public bool $isValidated = false;
+            public \Symfony\Component\Form\FormInterface $form;
+
+            public function submitFormOnRender(): void
+            {
+            }
+
+            public function getFormName(): string
+            {
+                return 'other';
+            }
+        };
+
+        $realOwner = new class {
+            /** @var array<string, mixed> */
+            public array $formValues = [];
+            public bool $isValidated = false;
+            public ?string $formName = 'real_live';
+            public ?\Symfony\Component\Form\FormInterface $form = null;
+
+            public function submitFormOnRender(): void
+            {
+            }
+
+            public function getFormName(): string
+            {
+                return (string) $this->formName;
+            }
+        };
+
+        $wrap = static fn (object $comp): object => new class($comp) {
+            public function __construct(private readonly object $component)
+            {
+            }
+
+            public function getComponent(): object
+            {
+                return $this->component;
+            }
+        };
+
+        $stack = new \ArrayObject([$wrap($preBuiltViewComponent)]);
+        $factory = Forms::createFormFactoryBuilder()
+            ->addExtension(new PreloadedExtension([new CaptchaType($verifier, $requestStack, componentStack: $stack)], [
+                FormType::class => [new CaptchaFormTypeExtension(null, $requestStack, captchaVerifier: $verifier)],
+            ]))
+            ->getFormFactory();
+
+        $separateRegularForm = $factory->createNamedBuilder('contact', FormType::class)
+            ->add('captcha', CaptchaType::class, ['form_code' => 'contact'])
+            ->getForm();
+        self::assertFalse(
+            $separateRegularForm->createView()['captcha']->vars['captcha_in_live_form'],
+            'Separate regular form named "contact" must not be misclassified as a LiveComponent whose $form is null.',
+        );
+
+        $realLiveForm = $factory->createNamedBuilder('real_live', FormType::class)
+            ->add('captcha', CaptchaType::class, ['form_code' => 'contact'])
+            ->getForm();
+        $realOwner->form = $realLiveForm;
+        $stack->exchangeArray([$wrap($uninitComponent), $wrap($realOwner)]);
+        self::assertTrue(
+            $realLiveForm->createView()['captcha']->vars['captcha_in_live_form'],
+            'Uninitialized typed property on an earlier mounted component must not abort LiveComponent detection.',
+        );
+
+        // 3. CollectionType with allow_add=false must not probe entry_type on PRE_SUBMIT, and allow_add=true must probe only once per submit
+        $countingType = new class extends \Symfony\Component\Form\AbstractType {
+            public int $buildCount = 0;
+
+            public function buildForm(\Symfony\Component\Form\FormBuilderInterface $builder, array $options): void
+            {
+                ++$this->buildCount;
+                $builder->add('label', TextType::class);
+            }
+        };
+        $probeFactory = Forms::createFormFactoryBuilder()
+            ->addExtension(new PreloadedExtension([
+                new CaptchaType($verifier, $requestStack),
+                $countingType,
+            ], [
+                FormType::class => [new CaptchaFormTypeExtension(null, $requestStack, captchaVerifier: $verifier)],
+            ]))
+            ->getFormFactory();
+
+        $noAddForm = $probeFactory->createNamedBuilder('noadd', FormType::class)
+            ->add('items', \Symfony\Component\Form\Extension\Core\Type\CollectionType::class, [
+                'entry_type' => $countingType::class,
+                'allow_add' => false,
+            ])
+            ->getForm();
+        $noAddForm->submit(['items' => []]);
+        self::assertSame(0, $countingType->buildCount, 'CollectionType with allow_add=false must not probe entry_type during PRE_SUBMIT.');
+
+        $allowAddForm = $probeFactory->createNamedBuilder('withadd', FormType::class)
+            ->add('items', \Symfony\Component\Form\Extension\Core\Type\CollectionType::class, [
+                'entry_type' => $countingType::class,
+                'allow_add' => true,
+                'prototype' => false,
+            ])
+            ->getForm();
+        $allowAddForm->submit(['items' => []]);
+        self::assertSame(1, $countingType->buildCount, 'PRE_SUBMIT priority 256 and -256 must share probe memoization so entry_type is built at most once per submit.');
+
+        // 4. GroupSequence([[]]) must mark root invalid before priority-0 POST_SUBMIT / POST_VALIDATE for both direct and nested unsynchronized CAPTCHA branches
+        $nestedEmptySeq = new class {
+            /** @var list<list<string>> */
+            public array $groups = [[]];
+        };
+        $vgFactory = Forms::createFormFactoryBuilder()
+            ->addExtension(new PreloadedExtension([
+                new CaptchaType($verifier, $requestStack),
+            ], [
+                FormType::class => [
+                    new CaptchaFormTypeExtension(null, $requestStack, captchaVerifier: $verifier),
+                    new class extends \Symfony\Component\Form\AbstractTypeExtension {
+                        public static function getExtendedTypes(): iterable
+                        {
+                            return [FormType::class];
+                        }
+
+                        public function configureOptions(\Symfony\Component\OptionsResolver\OptionsResolver $resolver): void
+                        {
+                            $resolver->setDefaults([
+                                'constraints' => [],
+                                'validation_groups' => null,
+                            ]);
+                        }
+                    },
+                ],
+            ]))
+            ->getFormFactory();
+
+        $seenValidDirect = null;
+        $directSeqSub = $vgFactory->createNamedBuilder('security', FormType::class)
+            ->add('captcha', CaptchaType::class, ['form_code' => 'profile']);
+        $directSeqRoot = $vgFactory->createNamedBuilder('account', FormType::class, null, [
+            'validation_groups' => $nestedEmptySeq,
+        ])
+            ->add($directSeqSub)
+            ->addEventListener(\Symfony\Component\Form\FormEvents::POST_SUBMIT, static function (\Symfony\Component\Form\FormEvent $e) use (&$seenValidDirect): void {
+                $seenValidDirect = $e->getForm()->getRoot()->isValid();
+            }, 0)
+            ->getForm();
+        $directSeqRoot->submit(['security' => 'scalar-bypass']);
+        self::assertFalse($seenValidDirect, 'GroupSequence([[]]) must reject direct unsynchronized CAPTCHA sub-form before priority-0 POST_SUBMIT / POST_VALIDATE.');
+
+        $seenValidGrand = null;
+        $grandCaptcha = $vgFactory->createNamedBuilder('grand', FormType::class)
+            ->add('captcha', CaptchaType::class, ['form_code' => 'profile']);
+        $midOverride = $vgFactory->createNamedBuilder('mid', FormType::class, null, [
+            'validation_groups' => ['Default'],
+        ])->add($grandCaptcha);
+        $grandSeqRoot = $vgFactory->createNamedBuilder('account', FormType::class, null, [
+            'validation_groups' => $nestedEmptySeq,
+        ])
+            ->add($midOverride)
+            ->addEventListener(\Symfony\Component\Form\FormEvents::POST_SUBMIT, static function (\Symfony\Component\Form\FormEvent $e) use (&$seenValidGrand): void {
+                $seenValidGrand = $e->getForm()->getRoot()->isValid();
+            }, 0)
+            ->getForm();
+        $grandSeqRoot->submit(['mid' => ['grand' => 'scalar-bypass']]);
+        self::assertFalse($seenValidGrand, 'GroupSequence([[]]) on root must override child validation_groups and reject unsynchronized grandchild before priority-0 POST_SUBMIT / POST_VALIDATE.');
+
+        // 5. Priority-0 PRE_SUBMIT listener on an omitted PATCH CollectionType (allow_delete=true) must never receive the internal stdClass sentinel
+        $seenEntryTypes = [];
+        $itemType = new class extends \Symfony\Component\Form\AbstractType {
+            public function buildForm(\Symfony\Component\Form\FormBuilderInterface $builder, array $options): void
+            {
+                $builder->add('name', TextType::class);
+                if ($options['with_captcha']) {
+                    $builder->add('captcha', CaptchaType::class, ['form_code' => 'profile']);
+                }
+            }
+
+            public function configureOptions(\Symfony\Component\OptionsResolver\OptionsResolver $resolver): void
+            {
+                $resolver->setDefault('with_captcha', false);
+            }
+        };
+        $patchExt = new CaptchaFormTypeExtension(null, $requestStack, captchaVerifier: $verifier);
+        $patchFactory = Forms::createFormFactoryBuilder()
+            ->addExtension(new PreloadedExtension([
+                new CaptchaType($verifier, $requestStack),
+                $itemType,
+            ], [
+                FormType::class => [$patchExt],
+                \Symfony\Component\Form\Extension\Core\Type\CollectionType::class => [$patchExt],
+            ]))
+            ->getFormFactory();
+        $patchItemsBuilder = $patchFactory->createNamedBuilder('items', \Symfony\Component\Form\Extension\Core\Type\CollectionType::class, null, [
+            'entry_type' => $itemType::class,
+            'allow_delete' => true,
+        ]);
+        $patchItemsBuilder->addEventListener(\Symfony\Component\Form\FormEvents::PRE_SUBMIT, static function (\Symfony\Component\Form\FormEvent $e) use (&$seenEntryTypes): void {
+            $d = $e->getData();
+            if (is_array($d)) {
+                foreach ($d as $k => $v) {
+                    $seenEntryTypes[$k] = get_debug_type($v);
+                }
+            }
+        }, 0);
+        $patchRoot = $patchFactory->createNamedBuilder('profile', FormType::class)
+            ->setMethod('PATCH')
+            ->add($patchItemsBuilder)
+            ->getForm();
+        $patchRoot->get('items')->add('0', $itemType::class, ['with_captcha' => false]);
+        $patchRoot->get('items')->add('1', $itemType::class, ['with_captcha' => true]);
+        $patchRoot->submit([], false);
+        self::assertFalse($patchRoot->isValid(), 'Omitted PATCH collection entry with CaptchaType must still fail validation.');
+        self::assertTrue($patchRoot->get('items')->has('0'), 'Non-CAPTCHA sibling entry must still be preserved by ResizeFormListener.');
+        self::assertArrayNotHasKey(0, $seenEntryTypes, 'Internal stdClass sentinel must not leak into priority-0 PRE_SUBMIT listeners.');
+
+        // 6. Custom non-CollectionType with allow_delete=false must not receive stdClass sentinel in priority-0 PRE_SUBMIT listener
+        $nonCollSeen = null;
+        $allowDeleteSub = new class extends \Symfony\Component\Form\AbstractType {
+            public function buildForm(\Symfony\Component\Form\FormBuilderInterface $builder, array $options): void
+            {
+                $builder->add('title', TextType::class);
+                $builder->add('captcha', CaptchaType::class, ['form_code' => 'profile']);
+            }
+
+            public function configureOptions(\Symfony\Component\OptionsResolver\OptionsResolver $resolver): void
+            {
+                $resolver->setDefault('allow_delete', false);
+            }
+        };
+        $nonCollExt = new CaptchaFormTypeExtension(null, $requestStack, captchaVerifier: $verifier);
+        $nonCollFactory = Forms::createFormFactoryBuilder()
+            ->addExtension(new PreloadedExtension([
+                new CaptchaType($verifier, $requestStack),
+                $allowDeleteSub,
+            ], [
+                FormType::class => [$nonCollExt],
+                \Symfony\Component\Form\Extension\Core\Type\CollectionType::class => [$nonCollExt],
+            ]))
+            ->getFormFactory();
+        $nonCollBuilder = $nonCollFactory->createNamedBuilder('settings', $allowDeleteSub::class);
+        $nonCollBuilder->addEventListener(\Symfony\Component\Form\FormEvents::PRE_SUBMIT, static function (\Symfony\Component\Form\FormEvent $e) use (&$nonCollSeen): void {
+            $nonCollSeen = $e->getData();
+        }, 0);
+        $nonCollRoot = $nonCollFactory->createNamedBuilder('profile', FormType::class)
+            ->setMethod('PATCH')
+            ->add($nonCollBuilder)
+            ->getForm();
+        $nonCollRoot->submit([], false);
+        self::assertFalse($nonCollRoot->isValid());
+        self::assertSame([], $nonCollSeen, 'Non-CollectionType with allow_delete=false must receive [] instead of stdClass sentinels.');
+
+        // 7. Priority-256 probedTypes holds strong object references so spl_object_id() reuse during priority-0 replacement cannot hide a new CaptchaType
+        $dynamicOptClass = new class(false) {
+            public function __construct(public bool $withCaptcha)
+            {
+            }
+        };
+        $optClassName = $dynamicOptClass::class;
+        $dynamicEntry = new class extends \Symfony\Component\Form\AbstractType {
+            public function buildForm(\Symfony\Component\Form\FormBuilderInterface $builder, array $options): void
+            {
+                $builder->add('name', TextType::class);
+                $cb = $options['cb'];
+                if (is_object($cb) && property_exists($cb, 'withCaptcha') && $cb->withCaptcha) {
+                    $builder->add('captcha', CaptchaType::class, ['form_code' => 'profile']);
+                }
+            }
+
+            public function configureOptions(\Symfony\Component\OptionsResolver\OptionsResolver $resolver): void
+            {
+                $resolver->setDefault('cb', null);
+            }
+        };
+        $objReuseExt = new CaptchaFormTypeExtension(null, $requestStack, captchaVerifier: $verifier);
+        $objReuseFactory = Forms::createFormFactoryBuilder()
+            ->addExtension(new PreloadedExtension([
+                new CaptchaType($verifier, $requestStack),
+                $dynamicEntry,
+            ], [
+                FormType::class => [$objReuseExt],
+                \Symfony\Component\Form\Extension\Core\Type\CollectionType::class => [$objReuseExt],
+            ]))
+            ->getFormFactory();
+        $oldCb = new $optClassName(false);
+        $oldCbId = spl_object_id($oldCb);
+        $reusedNewId = null;
+        $reuseRoot = $objReuseFactory->createNamedBuilder('', FormType::class)
+            ->add('items', \Symfony\Component\Form\Extension\Core\Type\CollectionType::class, [
+                'entry_type' => $dynamicEntry::class,
+                'allow_add' => true,
+                'prototype' => false,
+                'entry_options' => ['cb' => $oldCb],
+            ])
+            ->addEventListener(\Symfony\Component\Form\FormEvents::PRE_SUBMIT, static function (\Symfony\Component\Form\FormEvent $e) use ($dynamicEntry, $optClassName, $oldCbId, &$reusedNewId): void {
+                $form = $e->getForm();
+                $form->remove('items');
+                $replacement = new $optClassName(true);
+                $reusedNewId = spl_object_id($replacement);
+                $form->add('items', \Symfony\Component\Form\Extension\Core\Type\CollectionType::class, [
+                    'entry_type' => $dynamicEntry::class,
+                    'allow_add' => true,
+                    'prototype' => false,
+                    'entry_options' => ['cb' => $replacement],
+                ]);
+                self::assertNotSame($oldCbId, $reusedNewId, 'Strong ref in probedObjects must prevent spl_object_id() reuse during PRE_SUBMIT.');
+            }, 0)
+            ->getForm();
+        unset($oldCb);
+        $reuseRoot->submit(['_hp_website' => 'spam', '_captcha_token' => 'tok']);
+        self::assertInstanceOf(\Symfony\Component\Form\Form::class, $reuseRoot);
+        self::assertSame([], $reuseRoot->getExtraData(), 'Newly added CaptchaType entry_type must strip aux keys from extraData.');
+
+        // 8. Custom non-CollectionType with allow_delete=true must NOT receive stdClass sentinel in priority-0 PRE_SUBMIT listener
+        $customTrueSeen = null;
+        $allowDeleteTrueSub = new class extends \Symfony\Component\Form\AbstractType {
+            public function buildForm(\Symfony\Component\Form\FormBuilderInterface $builder, array $options): void
+            {
+                $builder->add('title', TextType::class);
+                $builder->add('captcha', CaptchaType::class, ['form_code' => 'profile']);
+            }
+
+            public function configureOptions(\Symfony\Component\OptionsResolver\OptionsResolver $resolver): void
+            {
+                $resolver->setDefault('allow_delete', true);
+            }
+        };
+        $trueExt = new CaptchaFormTypeExtension(null, $requestStack, captchaVerifier: $verifier);
+        $trueFactory = Forms::createFormFactoryBuilder()
+            ->addExtension(new PreloadedExtension([
+                new CaptchaType($verifier, $requestStack),
+                $allowDeleteTrueSub,
+            ], [
+                FormType::class => [$trueExt],
+                \Symfony\Component\Form\Extension\Core\Type\CollectionType::class => [$trueExt],
+            ]))
+            ->getFormFactory();
+        $trueBuilder = $trueFactory->createNamedBuilder('settings', $allowDeleteTrueSub::class);
+        $trueBuilder->addEventListener(\Symfony\Component\Form\FormEvents::PRE_SUBMIT, static function (\Symfony\Component\Form\FormEvent $e) use (&$customTrueSeen): void {
+            $customTrueSeen = $e->getData();
+        }, 0);
+        $trueRoot = $trueFactory->createNamedBuilder('profile', FormType::class)
+            ->setMethod('PATCH')
+            ->add($trueBuilder)
+            ->getForm();
+        $trueRoot->submit([], false);
+        self::assertFalse($trueRoot->isValid());
+        self::assertSame([], $customTrueSeen, 'Non-collection type with allow_delete=true must not receive stdClass sentinel at priority 0.');
+
+        // 9. Scalar submission wiping CollectionType(allow_add=false, allow_delete=true) must stay marked unsynchronized-CAPTCHA
+        $wipedItemType = new class extends \Symfony\Component\Form\AbstractType {
+            public function buildForm(\Symfony\Component\Form\FormBuilderInterface $builder, array $options): void
+            {
+                $builder->add('captcha', CaptchaType::class, ['form_code' => 'profile']);
+            }
+        };
+        $wipedExt = new CaptchaFormTypeExtension(null, $requestStack, captchaVerifier: $verifier);
+        $wipedFactory = Forms::createFormFactoryBuilder()
+            ->addExtension(new PreloadedExtension([
+                new CaptchaType($verifier, $requestStack),
+                $wipedItemType,
+            ], [
+                \Symfony\Component\Form\Extension\Core\Type\CollectionType::class => [$wipedExt],
+                FormType::class => [
+                    $wipedExt,
+                    new class extends \Symfony\Component\Form\AbstractTypeExtension {
+                        public static function getExtendedTypes(): iterable
+                        {
+                            return [FormType::class];
+                        }
+
+                        public function configureOptions(\Symfony\Component\OptionsResolver\OptionsResolver $resolver): void
+                        {
+                            $resolver->setDefaults(['constraints' => [], 'validation_groups' => null]);
+                        }
+                    },
+                ],
+            ]))
+            ->getFormFactory();
+        $wipedSeenValid = null;
+        $wipedRoot = $wipedFactory->createNamedBuilder('profile', FormType::class, ['items' => [['captcha' => '']]], [
+            'validation_groups' => false,
+        ])
+            ->add('items', \Symfony\Component\Form\Extension\Core\Type\CollectionType::class, [
+                'entry_type' => $wipedItemType::class,
+                'allow_add' => false,
+                'allow_delete' => true,
+            ])
+            ->addEventListener(\Symfony\Component\Form\FormEvents::POST_SUBMIT, static function (\Symfony\Component\Form\FormEvent $e) use (&$wipedSeenValid): void {
+                $wipedSeenValid = $e->getForm()->getRoot()->isValid();
+            }, 0)
+            ->getForm();
+        $wipedRoot->submit(['items' => 'scalar-wipe']);
+        self::assertFalse($wipedSeenValid, 'Scalar submission wiping allow_add=false/allow_delete=true CollectionType containing CaptchaType must fail closed before POST_VALIDATE.');
+
+        // 10. GroupSequence([[]]) + scalar wipe on CollectionType(allow_add=false, allow_delete=true) must fail before POST_VALIDATE (priority 0)
+        $gsWipedSeq = new class {
+            /** @var list<list<string>> */
+            public array $groups = [[]];
+        };
+        $gsWipedValid = null;
+        $gsWipedRoot = $wipedFactory->createNamedBuilder('profile', FormType::class, ['items' => [['captcha' => '']]], [
+            'validation_groups' => $gsWipedSeq,
+        ])
+            ->add('items', \Symfony\Component\Form\Extension\Core\Type\CollectionType::class, [
+                'entry_type' => $wipedItemType::class,
+                'allow_add' => false,
+                'allow_delete' => true,
+            ])
+            ->addEventListener(\Symfony\Component\Form\FormEvents::POST_SUBMIT, static function (\Symfony\Component\Form\FormEvent $e) use (&$gsWipedValid): void {
+                $gsWipedValid = $e->getForm()->getRoot()->isValid();
+            }, 0)
+            ->getForm();
+        $gsWipedRoot->submit(['items' => 'scalar-wipe']);
+        self::assertFalse($gsWipedValid, 'GroupSequence([[]]) must fail closed at priority 0 when allow_add=false/allow_delete=true CollectionType is scalar-wiped.');
+
+        // 11. Two-branch recursive FormType with Closure in entry_options must not explode into exponential probing, and null/scalar submit clears probedObjects
+        $closureProbeCount = 0;
+        $recursiveClosureType = new class($closureProbeCount) extends \Symfony\Component\Form\AbstractType {
+            private int $count;
+
+            public function __construct(int &$count)
+            {
+                $this->count = &$count;
+            }
+
+            public function buildForm(\Symfony\Component\Form\FormBuilderInterface $builder, array $options): void
+            {
+                ++$this->count;
+                $builder
+                    ->add('left', \Symfony\Component\Form\Extension\Core\Type\CollectionType::class, [
+                        'entry_type' => self::class,
+                        'entry_options' => ['cb' => static fn (): bool => true],
+                        'allow_add' => true,
+                        'prototype' => false,
+                    ])
+                    ->add('right', \Symfony\Component\Form\Extension\Core\Type\CollectionType::class, [
+                        'entry_type' => self::class,
+                        'entry_options' => ['cb' => static fn (): bool => true],
+                        'allow_add' => true,
+                        'prototype' => false,
+                    ]);
+            }
+
+            public function configureOptions(\Symfony\Component\OptionsResolver\OptionsResolver $resolver): void
+            {
+                $resolver->setDefault('cb', null);
+            }
+        };
+        $recExt = new CaptchaFormTypeExtension(null, $requestStack, captchaVerifier: $verifier);
+        $recFactory = Forms::createFormFactoryBuilder()
+            ->addExtension(new PreloadedExtension([
+                new CaptchaType($verifier, $requestStack),
+                $recursiveClosureType,
+            ], [
+                FormType::class => [$recExt],
+                \Symfony\Component\Form\Extension\Core\Type\CollectionType::class => [$recExt],
+            ]))
+            ->getFormFactory();
+        $recForm = $recFactory->createNamedBuilder('rec_root', FormType::class)
+            ->add('node', \Symfony\Component\Form\Extension\Core\Type\CollectionType::class, [
+                'entry_type' => $recursiveClosureType::class,
+                'entry_options' => ['cb' => static fn (): bool => true],
+                'allow_add' => true,
+                'prototype' => false,
+            ])
+            ->getForm();
+        $recForm->submit('scalar-not-array');
+        self::assertLessThan(10, $closureProbeCount, 'Two-branch recursive FormType with non-capturing closures must hit cycle detection instead of exponential probing.');
+
+        $stateProp = new \ReflectionProperty(CaptchaFormTypeExtension::class, 'capturedRootState');
+        /** @var ?\WeakMap<\Symfony\Component\Form\FormInterface, array{probedObjects: array<int, object>}> $stateMap */
+        $stateMap = $stateProp->getValue();
+        self::assertSame([], $stateMap[$recForm]['probedObjects'] ?? [], 'Scalar submit must clear probedObjects cache.');
+
+        // 12. entry_options differing only at depth > 8 must not collide in probedTypes and bypass root honeypot on unnamed root forms
+        $deepOptionType = new class extends \Symfony\Component\Form\AbstractType {
+            public function buildForm(\Symfony\Component\Form\FormBuilderInterface $builder, array $options): void
+            {
+                $cursor = $options['meta'] ?? null;
+                foreach (['l1', 'l2', 'l3', 'l4', 'l5', 'l6', 'l7', 'l8', 'has_captcha'] as $step) {
+                    $cursor = is_array($cursor) ? ($cursor[$step] ?? null) : null;
+                }
+                if ($cursor === true) {
+                    $builder->add('captcha', CaptchaType::class, ['form_code' => 'deep']);
+                }
+            }
+
+            public function configureOptions(\Symfony\Component\OptionsResolver\OptionsResolver $resolver): void
+            {
+                $resolver->setDefault('meta', []);
+            }
+        };
+        $deepExt = new CaptchaFormTypeExtension(null, $requestStack, captchaVerifier: $verifier);
+        $deepFactory = Forms::createFormFactoryBuilder()
+            ->addExtension(new PreloadedExtension([
+                new CaptchaType($verifier, $requestStack),
+                $deepOptionType,
+            ], [
+                FormType::class => [$deepExt],
+                \Symfony\Component\Form\Extension\Core\Type\CollectionType::class => [$deepExt],
+            ]))
+            ->getFormFactory();
+        $makeDeepMeta = static fn (bool $flag): array => [
+            'l1' => ['l2' => ['l3' => ['l4' => ['l5' => ['l6' => ['l7' => ['l8' => ['has_captcha' => $flag]]]]]]]],
+        ];
+        $deepRoot = $deepFactory->createBuilder(FormType::class)
+            ->add('col_plain', \Symfony\Component\Form\Extension\Core\Type\CollectionType::class, [
+                'entry_type' => $deepOptionType::class,
+                'entry_options' => ['meta' => $makeDeepMeta(false)],
+                'allow_add' => true,
+                'prototype' => false,
+            ])
+            ->add('col_captcha', \Symfony\Component\Form\Extension\Core\Type\CollectionType::class, [
+                'entry_type' => $deepOptionType::class,
+                'entry_options' => ['meta' => $makeDeepMeta(true)],
+                'allow_add' => true,
+                'prototype' => false,
+            ])
+            ->getForm();
+        $deepRoot->submit(['_hp_website' => 'https://bot.example']);
+        self::assertFalse($deepRoot->isValid(), 'entry_options differing past depth 8 must not collide and bypass root honeypot enforcement.');
+        self::assertSame([], $deepRoot->getExtraData(), 'Honeypot extraData must be stripped even when entry_options differ past depth 8.');
+
+        // 13. CaptchaWidget template must preserve literal serverError="0"
+        $twigZeroErr = new \Twig\Environment(new \Twig\Loader\FilesystemLoader(__DIR__ . '/../../templates'));
+        $twigZeroErr->addExtension(new \Symfony\Bridge\Twig\Extension\TranslationExtension(new class implements \Symfony\Contracts\Translation\TranslatorInterface {
+            /**
+             * @param array<string, mixed> $parameters
+             */
+            public function trans(string $id, array $parameters = [], ?string $domain = null, ?string $locale = null): string
+            {
+                return $id;
+            }
+
+            public function getLocale(): string
+            {
+                return 'en';
+            }
+        }));
+        $zeroErrWidget = new \LiveUX\CaptchaBundle\Twig\Components\CaptchaWidget(
+            new StaticCaptchaSettingsProvider(new CaptchaSettings(provider: CaptchaProvider::ALTCHA, enabledForms: ['login'])),
+            new AltchaService('strong-secret', new ArrayAdapter(), 600),
+        );
+        $zeroErrWidget->form = 'login';
+        $zeroErrWidget->serverError = '0';
+        $zeroErrHtml = $twigZeroErr->render('components/captcha_widget.html.twig', ['this' => $zeroErrWidget]);
+        self::assertStringContainsString('data-liveux--captcha-server-error-value="0"', $zeroErrHtml);
+
+        // 14. CaptchaWidget template must preserve class="0" on styled skins
+        $zeroErrWidget->class = '0';
+        $zeroClassHtml = $twigZeroErr->render('components/captcha_widget.html.twig', ['this' => $zeroErrWidget]);
+        self::assertStringContainsString('liveux-captcha--mode-checkbox 0"', $zeroClassHtml);
+
+        // 15. Distinct Closure instances capturing different $this state must not collide in probedTypes
+        $makeGate = static function (bool $enable): \Closure {
+            $holder = new class($enable) {
+                public function __construct(public bool $enable)
+                {
+                }
+
+                public function check(): bool
+                {
+                    return $this->enable;
+                }
+            };
+
+            return \Closure::fromCallable([$holder, 'check']);
+        };
+        $closureGateType = new class extends \Symfony\Component\Form\AbstractType {
+            public function buildForm(\Symfony\Component\Form\FormBuilderInterface $builder, array $options): void
+            {
+                $gate = $options['gate'] ?? null;
+                if (is_callable($gate) && $gate() === true) {
+                    $builder->add('captcha', CaptchaType::class, ['form_code' => 'closure_gate']);
+                }
+            }
+
+            public function configureOptions(\Symfony\Component\OptionsResolver\OptionsResolver $resolver): void
+            {
+                $resolver->setDefault('gate', null);
+            }
+        };
+        $cgExt = new CaptchaFormTypeExtension(null, $requestStack, captchaVerifier: $verifier);
+        $cgFactory = Forms::createFormFactoryBuilder()
+            ->addExtension(new PreloadedExtension([
+                new CaptchaType($verifier, $requestStack),
+                $closureGateType,
+            ], [
+                FormType::class => [$cgExt],
+                \Symfony\Component\Form\Extension\Core\Type\CollectionType::class => [$cgExt],
+            ]))
+            ->getFormFactory();
+        $cgRoot = $cgFactory->createBuilder(FormType::class)
+            ->add('c1', \Symfony\Component\Form\Extension\Core\Type\CollectionType::class, [
+                'entry_type' => $closureGateType::class,
+                'entry_options' => ['gate' => $makeGate(false)],
+                'allow_add' => true,
+                'prototype' => false,
+            ])
+            ->add('c2', \Symfony\Component\Form\Extension\Core\Type\CollectionType::class, [
+                'entry_type' => $closureGateType::class,
+                'entry_options' => ['gate' => $makeGate(true)],
+                'allow_add' => true,
+                'prototype' => false,
+            ])
+            ->getForm();
+        $cgRoot->submit(['_hp_website' => 'https://bot.example']);
+        self::assertFalse($cgRoot->isValid(), 'Closure instances with different $this state must not collide in probedTypes.');
+
+        // 16. Nested recursive uncacheable (depth > 8) option tree must not collide with itself in $activeKeys
+        $deepRecType = new class extends \Symfony\Component\Form\AbstractType {
+            public function buildForm(\Symfony\Component\Form\FormBuilderInterface $builder, array $options): void
+            {
+                $cursor = $options['meta'] ?? null;
+                foreach (['l1', 'l2', 'l3', 'l4', 'l5', 'l6', 'l7', 'l8', 'cap'] as $step) {
+                    $cursor = is_array($cursor) ? ($cursor[$step] ?? null) : null;
+                }
+                if ($cursor === true) {
+                    $builder->add('captcha', CaptchaType::class, ['form_code' => 'deep_rec']);
+                } elseif ($cursor === false) {
+                    $builder->add('inner', \Symfony\Component\Form\Extension\Core\Type\CollectionType::class, [
+                        'entry_type' => self::class,
+                        'entry_options' => ['meta' => ['l1' => ['l2' => ['l3' => ['l4' => ['l5' => ['l6' => ['l7' => ['l8' => ['cap' => true]]]]]]]]]],
+                        'allow_add' => true,
+                        'prototype' => false,
+                    ]);
+                }
+            }
+
+            public function configureOptions(\Symfony\Component\OptionsResolver\OptionsResolver $resolver): void
+            {
+                $resolver->setDefault('meta', []);
+            }
+        };
+        $drExt = new CaptchaFormTypeExtension(null, $requestStack, captchaVerifier: $verifier);
+        $drFactory = Forms::createFormFactoryBuilder()
+            ->addExtension(new PreloadedExtension([
+                new CaptchaType($verifier, $requestStack),
+                $deepRecType,
+            ], [
+                FormType::class => [$drExt],
+                \Symfony\Component\Form\Extension\Core\Type\CollectionType::class => [$drExt],
+            ]))
+            ->getFormFactory();
+        $drRoot = $drFactory->createBuilder(FormType::class)
+            ->add('outer', \Symfony\Component\Form\Extension\Core\Type\CollectionType::class, [
+                'entry_type' => $deepRecType::class,
+                'entry_options' => ['meta' => ['l1' => ['l2' => ['l3' => ['l4' => ['l5' => ['l6' => ['l7' => ['l8' => ['cap' => false]]]]]]]]]],
+                'allow_add' => true,
+                'prototype' => false,
+            ])
+            ->getForm();
+        $drRoot->submit(['_hp_website' => 'https://bot.example']);
+        self::assertFalse($drRoot->isValid(), 'Uncacheable depth > 8 nested option trees must not falsely hit $activeKeys and skip probing.');
+
+        // 17. Nested GroupSequence([new GroupSequence([])]) must fail closed at POST_SUBMIT priority 0 on scalar-wiped collection
+        $innerEmptySeq = new class {
+            /** @var list<mixed> */
+            public array $groups = [];
+        };
+        $outerSeq = new class($innerEmptySeq) {
+            /** @var list<object> */
+            public array $groups;
+
+            public function __construct(object $inner)
+            {
+                $this->groups = [$inner];
+            }
+        };
+        $nestedGsValid = null;
+        $nestedGsRoot = $wipedFactory->createNamedBuilder('profile', FormType::class, ['items' => [['captcha' => '']]], [
+            'validation_groups' => $outerSeq,
+        ])
+            ->add('items', \Symfony\Component\Form\Extension\Core\Type\CollectionType::class, [
+                'entry_type' => $wipedItemType::class,
+                'allow_add' => false,
+                'allow_delete' => true,
+            ])
+            ->addEventListener(\Symfony\Component\Form\FormEvents::POST_SUBMIT, static function (\Symfony\Component\Form\FormEvent $e) use (&$nestedGsValid): void {
+                $nestedGsValid = $e->getForm()->getRoot()->isValid();
+            }, 0)
+            ->getForm();
+        $nestedGsRoot->submit(['items' => 'scalar-wipe']);
+        self::assertFalse($nestedGsValid, 'Nested empty GroupSequence must fail closed at priority 0.');
+
+        // 18. Per-type recursion limit (activeTypeCounts >= 2) must not poison sibling branch probing at deeper depth
+        $recDepthType = new class extends \Symfony\Component\Form\AbstractType {
+            public function buildForm(\Symfony\Component\Form\FormBuilderInterface $builder, array $options): void
+            {
+                $step = $options['step'] ?? 0;
+                if ($step === 0) {
+                    $builder->add('next', \Symfony\Component\Form\Extension\Core\Type\CollectionType::class, [
+                        'entry_type' => self::class,
+                        'entry_options' => ['step' => 1],
+                        'allow_add' => true,
+                        'prototype' => false,
+                    ]);
+                } elseif ($step === 1) {
+                    $builder->add('next', \Symfony\Component\Form\Extension\Core\Type\CollectionType::class, [
+                        'entry_type' => self::class,
+                        'entry_options' => ['step' => 2],
+                        'allow_add' => true,
+                        'prototype' => false,
+                    ]);
+                } else {
+                    $builder->add('captcha', CaptchaType::class, ['form_code' => 'type_limit']);
+                }
+            }
+
+            public function configureOptions(\Symfony\Component\OptionsResolver\OptionsResolver $resolver): void
+            {
+                $resolver->setDefault('step', 0);
+            }
+        };
+        $wrap2Type = new class($recDepthType::class) extends \Symfony\Component\Form\AbstractType {
+            public function __construct(private readonly string $target)
+            {
+            }
+
+            public function buildForm(\Symfony\Component\Form\FormBuilderInterface $builder, array $options): void
+            {
+                $builder->add('rec', \Symfony\Component\Form\Extension\Core\Type\CollectionType::class, [
+                    'entry_type' => $this->target,
+                    'entry_options' => ['step' => 1],
+                    'allow_add' => true,
+                    'prototype' => false,
+                ]);
+            }
+        };
+        $wrap1Type = new class($wrap2Type::class) extends \Symfony\Component\Form\AbstractType {
+            public function __construct(private readonly string $target)
+            {
+            }
+
+            public function buildForm(\Symfony\Component\Form\FormBuilderInterface $builder, array $options): void
+            {
+                $builder->add('w2', \Symfony\Component\Form\Extension\Core\Type\CollectionType::class, [
+                    'entry_type' => $this->target,
+                    'allow_add' => true,
+                    'prototype' => false,
+                ]);
+            }
+        };
+        $tlExt = new CaptchaFormTypeExtension(null, $requestStack, captchaVerifier: $verifier);
+        $tlFactory = Forms::createFormFactoryBuilder()
+            ->addExtension(new PreloadedExtension([
+                new CaptchaType($verifier, $requestStack),
+                $recDepthType,
+                $wrap2Type,
+                $wrap1Type,
+            ], [
+                FormType::class => [$tlExt],
+                \Symfony\Component\Form\Extension\Core\Type\CollectionType::class => [$tlExt],
+            ]))
+            ->getFormFactory();
+        $tlRoot = $tlFactory->createBuilder(FormType::class)
+            ->add('col1', \Symfony\Component\Form\Extension\Core\Type\CollectionType::class, [
+                'entry_type' => $recDepthType::class,
+                'entry_options' => ['step' => 0],
+                'allow_add' => true,
+                'prototype' => false,
+            ])
+            ->add('col2', \Symfony\Component\Form\Extension\Core\Type\CollectionType::class, [
+                'entry_type' => $wrap1Type::class,
+                'allow_add' => true,
+                'prototype' => false,
+            ])
+            ->getForm();
+        $tlRoot->submit(['_captcha_token' => 'tok', '_hp_website' => 'spam']);
+        self::assertFalse($tlRoot->isValid(), 'Per-type recursion limit must not poison sibling branch probing.');
+        self::assertSame([], $tlRoot->getExtraData());
+
+        // 19. extractRequestFieldsCached() scopes cache entries by verifier identity (WeakReference)
+        $vA = new CaptchaVerifier(new StaticCaptchaSettingsProvider($settings), $altcha, new TurnstileService(), tokenField: 'tok_a', honeypotField: 'hp_a');
+        $vB = new CaptchaVerifier(new StaticCaptchaSettingsProvider($settings), $altcha, new TurnstileService(), tokenField: 'tok_b', honeypotField: 'hp_b');
+        $multiVerReq = Request::create('/x', 'POST', ['tok_a' => 'AAA', 'hp_a' => '', 'tok_b' => 'BBB', 'hp_b' => 'BOT']);
+        $multiVerRoot = $tlFactory->createNamedBuilder('mv', FormType::class)->getForm();
+        self::assertSame(['token' => 'AAA', 'honeypot' => ''], CaptchaFormTypeExtension::extractRequestFieldsCached($multiVerRoot, $multiVerReq, $vA, null, null));
+        self::assertSame(['token' => 'BBB', 'honeypot' => 'BOT'], CaptchaFormTypeExtension::extractRequestFieldsCached($multiVerRoot, $multiVerReq, $vB, null, null));
+
+        // 20. PRE_SUBMIT priority-1 listener turning an allow_delete=true CaptchaType collection into a scalar must still fail closed under validation_groups=false
+        $lateWipeRoot = $wipedFactory->createNamedBuilder('profile', FormType::class, ['items' => [['captcha' => '']]], [
+            'validation_groups' => false,
+        ])
+            ->add('items', \Symfony\Component\Form\Extension\Core\Type\CollectionType::class, [
+                'entry_type' => $wipedItemType::class,
+                'allow_add' => false,
+                'allow_delete' => true,
+            ])
+            ->getForm();
+        $lateWipeItems = $lateWipeRoot->get('items');
+        $lateWipeBuilder = $wipedFactory->createNamedBuilder('profile', FormType::class, ['items' => [['captcha' => '']]], [
+            'validation_groups' => false,
+        ]);
+        $lateItemsBuilder = $wipedFactory->createNamedBuilder('items', \Symfony\Component\Form\Extension\Core\Type\CollectionType::class, null, [
+            'entry_type' => $wipedItemType::class,
+            'allow_add' => false,
+            'allow_delete' => true,
+        ]);
+        $lateItemsBuilder->addEventListener(\Symfony\Component\Form\FormEvents::PRE_SUBMIT, static function (\Symfony\Component\Form\FormEvent $e): void {
+            $e->setData('not-an-array');
+        }, 1);
+        $lateWipeForm = $lateWipeBuilder->add($lateItemsBuilder)->getForm();
+        $lateWipeForm->submit(['items' => [['captcha' => '']]]);
+        unset($lateWipeRoot, $lateWipeItems);
+        self::assertFalse($lateWipeForm->isValid(), 'Collection wiped to scalar at PRE_SUBMIT priority 1 must still fail closed under validation_groups=false.');
+
+        // 21. Type-tagged option signatures prevent UnitEnum vs string collisions in probedTypes
+        $enumToggleType = new class extends \Symfony\Component\Form\AbstractType {
+            public function buildForm(\Symfony\Component\Form\FormBuilderInterface $builder, array $options): void
+            {
+                if (($options['flag'] ?? null) === CaptchaProvider::ALTCHA) {
+                    $builder->add('captcha', CaptchaType::class, ['form_code' => 'enum_tag']);
+                }
+            }
+
+            public function configureOptions(\Symfony\Component\OptionsResolver\OptionsResolver $resolver): void
+            {
+                $resolver->setDefault('flag', null);
+            }
+        };
+        $etExt = new CaptchaFormTypeExtension(null, $requestStack, captchaVerifier: $verifier);
+        $etFactory = Forms::createFormFactoryBuilder()
+            ->addExtension(new PreloadedExtension([
+                new CaptchaType($verifier, $requestStack),
+                $enumToggleType,
+            ], [
+                FormType::class => [$etExt],
+                \Symfony\Component\Form\Extension\Core\Type\CollectionType::class => [$etExt],
+            ]))
+            ->getFormFactory();
+        $etRoot = $etFactory->createBuilder(FormType::class)
+            ->add('c1', \Symfony\Component\Form\Extension\Core\Type\CollectionType::class, [
+                'entry_type' => $enumToggleType::class,
+                'entry_options' => ['flag' => CaptchaProvider::class . '::ALTCHA'],
+                'allow_add' => true,
+                'prototype' => false,
+            ])
+            ->add('c2', \Symfony\Component\Form\Extension\Core\Type\CollectionType::class, [
+                'entry_type' => $enumToggleType::class,
+                'entry_options' => ['flag' => CaptchaProvider::ALTCHA],
+                'allow_add' => true,
+                'prototype' => false,
+            ])
+            ->getForm();
+        $etRoot->submit(['_hp_website' => 'spam']);
+        self::assertFalse($etRoot->isValid(), 'String option matching UnitEnum::class::name must not collide with UnitEnum in probedTypes.');
+
+        // 22. Nested CollectionType (allow_delete=true) must not leak stdClass sentinel to priority <= 0 listeners on outer collection while still preserving inner non-CAPTCHA sibling
+        $nestedInner0 = new class extends \Symfony\Component\Form\AbstractType {
+            public function buildForm(\Symfony\Component\Form\FormBuilderInterface $builder, array $options): void
+            {
+                $builder->add('name', TextType::class);
+            }
+        };
+        $nestedInner1 = new class extends \Symfony\Component\Form\AbstractType {
+            public function buildForm(\Symfony\Component\Form\FormBuilderInterface $builder, array $options): void
+            {
+                $builder->add('captcha', CaptchaType::class, ['form_code' => 'nested_sentinel']);
+            }
+        };
+        $seenNestedAt0 = null;
+        $seenNestedAtNeg100 = null;
+        $nsExt = new CaptchaFormTypeExtension(null, $requestStack, captchaVerifier: $verifier);
+        $nsFactory = Forms::createFormFactoryBuilder()
+            ->addExtension(new PreloadedExtension([
+                new CaptchaType($verifier, $requestStack),
+                $nestedInner0,
+                $nestedInner1,
+            ], [
+                FormType::class => [$nsExt],
+                \Symfony\Component\Form\Extension\Core\Type\CollectionType::class => [$nsExt],
+            ]))
+            ->getFormFactory();
+        $outerBuilder = $nsFactory->createNamedBuilder('outer', \Symfony\Component\Form\Extension\Core\Type\CollectionType::class, null, [
+            'allow_add' => true,
+            'allow_delete' => true,
+        ]);
+        $outerBuilder->addEventListener(\Symfony\Component\Form\FormEvents::PRE_SUBMIT, static function (\Symfony\Component\Form\FormEvent $e) use (&$seenNestedAt0): void {
+            $seenNestedAt0 = $e->getData();
+        }, 0);
+        $outerBuilder->addEventListener(\Symfony\Component\Form\FormEvents::PRE_SUBMIT, static function (\Symfony\Component\Form\FormEvent $e) use (&$seenNestedAtNeg100): void {
+            $seenNestedAtNeg100 = $e->getData();
+        }, -100);
+        $nsRoot = $nsFactory->createNamedBuilder('ns_root', FormType::class)
+            ->setMethod('PATCH')
+            ->add($outerBuilder)
+            ->getForm();
+        $innerColForm = $nsFactory->createNamedBuilder('0', \Symfony\Component\Form\Extension\Core\Type\CollectionType::class, null, [
+            'allow_add' => true,
+            'allow_delete' => true,
+            'auto_initialize' => false,
+        ])->getForm();
+        $nsRoot->get('outer')->add($innerColForm);
+        $innerColForm->add($nsFactory->createNamedBuilder('0', $nestedInner0::class, ['name' => 'keep'], ['auto_initialize' => false])->getForm());
+        $innerColForm->add($nsFactory->createNamedBuilder('1', $nestedInner1::class, null, ['auto_initialize' => false])->getForm());
+        $nsRoot->submit([], false);
+        self::assertFalse($nsRoot->isValid());
+        self::assertTrue($nsRoot->get('outer')->get('0')->has('0'), 'Inner non-CAPTCHA sibling must be preserved on PATCH.');
+        self::assertIsArray($seenNestedAt0);
+        self::assertIsArray($seenNestedAtNeg100);
+        self::assertArrayNotHasKey('0', is_array($seenNestedAt0['0'] ?? null) ? $seenNestedAt0['0'] : [], 'Nested stdClass sentinel must be stripped before priority 0 listener on outer collection.');
+        self::assertArrayNotHasKey('0', is_array($seenNestedAtNeg100['0'] ?? null) ? $seenNestedAtNeg100['0'] : [], 'Nested stdClass sentinel must be stripped before priority -100 listener on outer collection.');
+
+        // 23. CaptchaFormTypeExtension with null field overrides inherits custom CaptchaVerifier field names cleanly
+        $customHpVerifier = new CaptchaVerifier(new StaticCaptchaSettingsProvider($settings), $altcha, new TurnstileService(), tokenField: 'custom_tok', honeypotField: 'custom_hp');
+        $customHpRs = new RequestStack();
+        $customHpReq = Request::create('/x', 'POST', ['_hp_website' => 'unrelated_field']);
+        $customHpRs->push($customHpReq);
+        $customHpExt = new CaptchaFormTypeExtension(null, $customHpRs, null, null, $customHpVerifier);
+        $customHpFactory = Forms::createFormFactoryBuilder()
+            ->addExtension(new PreloadedExtension([
+                new CaptchaType($customHpVerifier, $customHpRs),
+            ], [
+                FormType::class => [$customHpExt],
+                \Symfony\Component\Form\Extension\Core\Type\CollectionType::class => [$customHpExt],
+            ]))
+            ->getFormFactory();
+        $customHpRoot = $customHpFactory->createNamedBuilder('', FormType::class)
+            ->add('col', \Symfony\Component\Form\Extension\Core\Type\CollectionType::class, [
+                'entry_type' => CaptchaType::class,
+                'allow_add' => true,
+                'allow_delete' => true,
+            ])
+            ->getForm();
+        $customHpRoot->submit($customHpReq->request->all());
+        self::assertTrue($customHpRoot->isValid(), 'Unrelated _hp_website field must not falsely trip custom_hp verifier when CaptchaFormTypeExtension receives null overrides.');
+
+        // 24. Lowercased Core compound entry_type is probed, and PreloadedExtension type instances do not collide with leading-backslash/lowercased aliases
+        $lowerColRoot = $nsFactory->createBuilder(FormType::class)
+            ->add('outer', \Symfony\Component\Form\Extension\Core\Type\CollectionType::class, [
+                'entry_type' => 'Symfony\\Component\\Form\\Extension\\Core\\Type\\collectiontype',
+                'entry_options' => [
+                    'entry_type' => CaptchaType::class,
+                    'entry_options' => ['form_code' => 'default'],
+                    'allow_add' => true,
+                    'prototype' => false,
+                ],
+                'allow_add' => true,
+                'prototype' => false,
+            ])
+            ->getForm();
+        $lowerColRoot->submit(['outer' => [], '_captcha_token' => 'tok', '_hp_website' => '']);
+        self::assertSame([], $lowerColRoot->getExtraData(), 'Lowercased CollectionType entry_type must still be probed.');
+
+        $cfgEntry = new class(true) extends \Symfony\Component\Form\AbstractType {
+            public function __construct(private readonly bool $withCaptcha = false)
+            {
+            }
+
+            public function buildForm(\Symfony\Component\Form\FormBuilderInterface $builder, array $options): void
+            {
+                if ($this->withCaptcha) {
+                    $builder->add('captcha', CaptchaType::class, ['form_code' => 'cfg_di']);
+                }
+            }
+        };
+        $cfgExt = new CaptchaFormTypeExtension(null, $requestStack, captchaVerifier: $verifier);
+        $cfgFactory = Forms::createFormFactoryBuilder()
+            ->addExtension(new PreloadedExtension([
+                new CaptchaType($verifier, $requestStack),
+                $cfgEntry,
+            ], [
+                FormType::class => [$cfgExt],
+                \Symfony\Component\Form\Extension\Core\Type\CollectionType::class => [$cfgExt],
+            ]))
+            ->getFormFactory();
+        $cfgRoot = $cfgFactory->createBuilder(FormType::class)
+            ->add('a', \Symfony\Component\Form\Extension\Core\Type\CollectionType::class, [
+                'entry_type' => '\\' . $cfgEntry::class,
+                'allow_add' => true,
+                'prototype' => false,
+            ])
+            ->add('b', \Symfony\Component\Form\Extension\Core\Type\CollectionType::class, [
+                'entry_type' => $cfgEntry::class,
+                'allow_add' => true,
+                'prototype' => false,
+            ])
+            ->getForm();
+        $cfgRoot->submit(['a' => [], 'b' => [], '_captcha_token' => 'tok', '_hp_website' => '']);
+        self::assertSame([], $cfgRoot->getExtraData(), 'Leading-backslash alias must not poison PreloadedExtension probe key.');
+
+        // 25. Symfony 8.2 BoundsType inside prototype-less CollectionType must be probed
+        if (class_exists('Symfony\\Component\\Form\\Extension\\Core\\Type\\BoundsType')) {
+            $boundsClass = 'Symfony\\Component\\Form\\Extension\\Core\\Type\\BoundsType';
+            $boundsRoot = $nsFactory->createBuilder(FormType::class)
+                ->add('items', \Symfony\Component\Form\Extension\Core\Type\CollectionType::class, [
+                    'entry_type' => $boundsClass,
+                    'entry_options' => [
+                        'type' => CaptchaType::class,
+                        'options' => ['form_code' => 'bounds_form'],
+                    ],
+                    'allow_add' => true,
+                    'prototype' => false,
+                ])
+                ->getForm();
+            $boundsRoot->submit(['items' => [], '_hp_website' => 'bot']);
+            self::assertFalse($boundsRoot->isValid(), 'BoundsType wrapping CaptchaType inside prototype-less CollectionType must be probed.');
+            self::assertSame([], $boundsRoot->getExtraData());
+        }
+
+        // 26. Optionless fallback hitting depth limit must still raise inactive cycle-dependent children above 0 in $probedTypes
+        $fbCapWrap = new class extends \Symfony\Component\Form\AbstractType {
+            public function buildForm(\Symfony\Component\Form\FormBuilderInterface $builder, array $options): void
+            {
+                $builder->add('captcha', CaptchaType::class, ['form_code' => 'fb_depth']);
+            }
+        };
+        $makeHop = static function (string $next): \Symfony\Component\Form\FormTypeInterface {
+            return new class($next) extends \Symfony\Component\Form\AbstractType {
+                public function __construct(private readonly string $next)
+                {
+                }
+
+                public function buildForm(\Symfony\Component\Form\FormBuilderInterface $builder, array $options): void
+                {
+                    $builder->add('next', \Symfony\Component\Form\Extension\Core\Type\CollectionType::class, [
+                        'entry_type' => $this->next,
+                        'allow_add' => true,
+                        'prototype' => false,
+                    ]);
+                }
+            };
+        };
+        $fbD13 = $makeHop($fbCapWrap::class);
+        $fbD12 = new class($fbD13::class) extends \Symfony\Component\Form\AbstractType {
+            public function __construct(private readonly string $next)
+            {
+            }
+
+            public function buildForm(\Symfony\Component\Form\FormBuilderInterface $builder, array $options): void
+            {
+                $builder->add('next', \Symfony\Component\Form\Extension\Core\Type\CollectionType::class, ['entry_type' => $this->next, 'allow_add' => true, 'prototype' => false]);
+            }
+        };
+        $fbD11 = new class($fbD12::class) extends \Symfony\Component\Form\AbstractType {
+            public function __construct(private readonly string $next)
+            {
+            }
+
+            public function buildForm(\Symfony\Component\Form\FormBuilderInterface $builder, array $options): void
+            {
+                $builder->add('next', \Symfony\Component\Form\Extension\Core\Type\CollectionType::class, ['entry_type' => $this->next, 'allow_add' => true, 'prototype' => false]);
+            }
+        };
+        $fbD10 = new class($fbD11::class) extends \Symfony\Component\Form\AbstractType {
+            public function __construct(private readonly string $next)
+            {
+            }
+
+            public function buildForm(\Symfony\Component\Form\FormBuilderInterface $builder, array $options): void
+            {
+                $builder->add('next', \Symfony\Component\Form\Extension\Core\Type\CollectionType::class, ['entry_type' => $this->next, 'allow_add' => true, 'prototype' => false]);
+            }
+        };
+        $fbD9 = new class($fbD10::class) extends \Symfony\Component\Form\AbstractType {
+            public function __construct(private readonly string $next)
+            {
+            }
+
+            public function buildForm(\Symfony\Component\Form\FormBuilderInterface $builder, array $options): void
+            {
+                $builder->add('next', \Symfony\Component\Form\Extension\Core\Type\CollectionType::class, ['entry_type' => $this->next, 'allow_add' => true, 'prototype' => false]);
+            }
+        };
+        $fbD8 = new class($fbD9::class) extends \Symfony\Component\Form\AbstractType {
+            public function __construct(private readonly string $next)
+            {
+            }
+
+            public function buildForm(\Symfony\Component\Form\FormBuilderInterface $builder, array $options): void
+            {
+                $builder->add('next', \Symfony\Component\Form\Extension\Core\Type\CollectionType::class, ['entry_type' => $this->next, 'allow_add' => true, 'prototype' => false]);
+            }
+        };
+        $fbD7 = new class($fbD8::class) extends \Symfony\Component\Form\AbstractType {
+            public function __construct(private readonly string $next)
+            {
+            }
+
+            public function buildForm(\Symfony\Component\Form\FormBuilderInterface $builder, array $options): void
+            {
+                $builder->add('next', \Symfony\Component\Form\Extension\Core\Type\CollectionType::class, ['entry_type' => $this->next, 'allow_add' => true, 'prototype' => false]);
+            }
+        };
+        $fbD6 = new class($fbD7::class) extends \Symfony\Component\Form\AbstractType {
+            public function __construct(private readonly string $next)
+            {
+            }
+
+            public function buildForm(\Symfony\Component\Form\FormBuilderInterface $builder, array $options): void
+            {
+                $builder->add('next', \Symfony\Component\Form\Extension\Core\Type\CollectionType::class, ['entry_type' => $this->next, 'allow_add' => true, 'prototype' => false]);
+            }
+        };
+        $fbD5 = new class($fbD6::class) extends \Symfony\Component\Form\AbstractType {
+            public function __construct(private readonly string $next)
+            {
+            }
+
+            public function buildForm(\Symfony\Component\Form\FormBuilderInterface $builder, array $options): void
+            {
+                $builder->add('next', \Symfony\Component\Form\Extension\Core\Type\CollectionType::class, ['entry_type' => $this->next, 'allow_add' => true, 'prototype' => false]);
+            }
+        };
+        $fbD4 = new class($fbD5::class) extends \Symfony\Component\Form\AbstractType {
+            public function __construct(private readonly string $next)
+            {
+            }
+
+            public function buildForm(\Symfony\Component\Form\FormBuilderInterface $builder, array $options): void
+            {
+                $builder->add('next', \Symfony\Component\Form\Extension\Core\Type\CollectionType::class, ['entry_type' => $this->next, 'allow_add' => true, 'prototype' => false]);
+            }
+        };
+        $fbD3 = new class($fbD4::class) extends \Symfony\Component\Form\AbstractType {
+            public function __construct(private readonly string $next)
+            {
+            }
+
+            public function buildForm(\Symfony\Component\Form\FormBuilderInterface $builder, array $options): void
+            {
+                $builder->add('next', \Symfony\Component\Form\Extension\Core\Type\CollectionType::class, ['entry_type' => $this->next, 'allow_add' => true, 'prototype' => false]);
+            }
+        };
+        $fbD2 = new class($fbD3::class) extends \Symfony\Component\Form\AbstractType {
+            public function __construct(private readonly string $next)
+            {
+            }
+
+            public function buildForm(\Symfony\Component\Form\FormBuilderInterface $builder, array $options): void
+            {
+                $builder->add('next', \Symfony\Component\Form\Extension\Core\Type\CollectionType::class, ['entry_type' => $this->next, 'allow_add' => true, 'prototype' => false]);
+            }
+        };
+        $fbD1 = new class($fbD2::class) extends \Symfony\Component\Form\AbstractType {
+            public function __construct(private readonly string $next)
+            {
+            }
+
+            public function buildForm(\Symfony\Component\Form\FormBuilderInterface $builder, array $options): void
+            {
+                $builder->add('next', \Symfony\Component\Form\Extension\Core\Type\CollectionType::class, ['entry_type' => $this->next, 'allow_add' => true, 'prototype' => false]);
+            }
+        };
+        $fbChainObjects = [$fbD1, $fbD2, $fbD3, $fbD4, $fbD5, $fbD6, $fbD7, $fbD8, $fbD9, $fbD10, $fbD11, $fbD12, $fbD13];
+        $fbD1Class = $fbD1::class;
+        $fbA = new class($fbD1Class) extends \Symfony\Component\Form\AbstractType {
+            public static string $bClass = '';
+
+            public function __construct(private readonly string $d1)
+            {
+            }
+
+            public function buildForm(\Symfony\Component\Form\FormBuilderInterface $builder, array $options): void
+            {
+                $builder
+                    ->add('b', \Symfony\Component\Form\Extension\Core\Type\CollectionType::class, [
+                        'entry_type' => self::$bClass,
+                        'allow_add' => true,
+                        'prototype' => false,
+                    ])
+                    ->add('d', \Symfony\Component\Form\Extension\Core\Type\CollectionType::class, [
+                        'entry_type' => $this->d1,
+                        'allow_add' => true,
+                        'prototype' => false,
+                    ]);
+            }
+        };
+        $fbB = new class($fbA::class) extends \Symfony\Component\Form\AbstractType {
+            public function __construct(private readonly string $a)
+            {
+            }
+
+            public function buildForm(\Symfony\Component\Form\FormBuilderInterface $builder, array $options): void
+            {
+                $builder->add('a', \Symfony\Component\Form\Extension\Core\Type\CollectionType::class, [
+                    'entry_type' => $this->a,
+                    'entry_options' => ['bad' => 1],
+                    'allow_add' => true,
+                    'prototype' => false,
+                ]);
+            }
+        };
+        $fbA::$bClass = $fbB::class;
+        $fbP2 = new class($fbA::class) extends \Symfony\Component\Form\AbstractType {
+            public function __construct(private readonly string $a)
+            {
+            }
+
+            public function buildForm(\Symfony\Component\Form\FormBuilderInterface $builder, array $options): void
+            {
+                $builder->add('a', \Symfony\Component\Form\Extension\Core\Type\CollectionType::class, [
+                    'entry_type' => $this->a,
+                    'entry_options' => ['bad' => 1],
+                    'allow_add' => true,
+                    'prototype' => false,
+                ]);
+            }
+        };
+        $fbP1 = new class($fbP2::class) extends \Symfony\Component\Form\AbstractType {
+            public function __construct(private readonly string $p2)
+            {
+            }
+
+            public function buildForm(\Symfony\Component\Form\FormBuilderInterface $builder, array $options): void
+            {
+                $builder->add('p2', \Symfony\Component\Form\Extension\Core\Type\CollectionType::class, [
+                    'entry_type' => $this->p2,
+                    'entry_options' => ['bad' => 1],
+                    'allow_add' => true,
+                    'prototype' => false,
+                ]);
+            }
+        };
+        $fbExt = new CaptchaFormTypeExtension(null, $requestStack, captchaVerifier: $verifier);
+        $fbFactory = Forms::createFormFactoryBuilder()
+            ->addExtension(new PreloadedExtension(
+                array_merge([new CaptchaType($verifier, $requestStack), $fbCapWrap, $fbA, $fbB, $fbP2, $fbP1], $fbChainObjects),
+                [
+                    FormType::class => [$fbExt],
+                    \Symfony\Component\Form\Extension\Core\Type\CollectionType::class => [$fbExt],
+                ],
+            ))
+            ->getFormFactory();
+        $fbRoot = $fbFactory->createBuilder(FormType::class)
+            ->setMethod('PATCH')
+            ->add('col1', \Symfony\Component\Form\Extension\Core\Type\CollectionType::class, [
+                'entry_type' => $fbP1::class,
+                'entry_options' => ['bad' => 1],
+                'allow_add' => true,
+                'prototype' => false,
+            ])
+            ->add('col2', \Symfony\Component\Form\Extension\Core\Type\CollectionType::class, [
+                'entry_type' => $fbB::class,
+                'allow_add' => true,
+                'prototype' => false,
+            ])
+            ->getForm();
+        $fbRoot->submit(['_hp_website' => 'bot'], false);
+        self::assertFalse($fbRoot->isValid(), 'Fallback depth cutoff must raise inactive cycle-dependent child above 0 in probedTypes.');
+        self::assertSame([], $fbRoot->getExtraData());
     }
 
     /**

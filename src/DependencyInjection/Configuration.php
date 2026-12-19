@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace LiveUX\CaptchaBundle\DependencyInjection;
 
 use LiveUX\CaptchaBundle\Enum\CaptchaProvider;
+use LiveUX\CaptchaBundle\EventSubscriber\LoginCaptchaSubscriber;
+use LiveUX\CaptchaBundle\Service\TurnstileService;
 use Symfony\Component\Config\Definition\Builder\ArrayNodeDefinition;
 use Symfony\Component\Config\Definition\Builder\TreeBuilder;
 use Symfony\Component\Config\Definition\ConfigurationInterface;
@@ -213,6 +215,31 @@ final class Configuration implements ConfigurationInterface
                 })
                 ->thenInvalid('login_routes must map non-empty route names or URL paths to form codes (e.g. "app_login: login"), not a numeric list.')
             ->end();
+        $loginRoutesNode
+            ->validate()
+                ->always(static function (mixed $routes): mixed {
+                    if (!is_array($routes)) {
+                        return $routes;
+                    }
+                    $seen = [];
+                    foreach ($routes as $route => $formCode) {
+                        if (!is_string($route) || !is_string($formCode) || self::isEnvPlaceholder($formCode)) {
+                            continue;
+                        }
+                        $key = trim($route);
+                        if (str_starts_with($key, '/')) {
+                            $key = LoginCaptchaSubscriber::normalizePath($key);
+                        }
+                        $cleanCode = trim($formCode);
+                        if (array_key_exists($key, $seen) && $seen[$key] !== $cleanCode) {
+                            throw new \InvalidArgumentException(sprintf('Duplicate normalized login_routes entry "%s" maps to conflicting form codes ("%s" and "%s").', $key, $seen[$key], $cleanCode));
+                        }
+                        $seen[$key] = $cleanCode;
+                    }
+
+                    return $routes;
+                })
+            ->end();
 
         $altchaChildren = $children->arrayNode('altcha')
             ->addDefaultsIfNotSet()
@@ -294,9 +321,7 @@ final class Configuration implements ConfigurationInterface
                             throw new \InvalidArgumentException('turnstile.allowed_hostnames entries must be exact bare hostnames without leading dots, wildcards, scheme, port, or path (e.g. "example.com").');
                         }
                         foreach ($parts as $part) {
-                            if (str_starts_with($part, '.') || str_contains($part, '..') || trim($part, '.') === '' || preg_match('#[/:?\s*\#@]#', $part) === 1) {
-                                throw new \InvalidArgumentException('turnstile.allowed_hostnames entries must be exact bare hostnames without leading or consecutive dots, wildcards, scheme, port, or path (e.g. "example.com").');
-                            }
+                            TurnstileService::normalizeAllowedHostname($part);
                         }
 
                         return $v;
