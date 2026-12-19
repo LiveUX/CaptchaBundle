@@ -1886,12 +1886,13 @@
             addLog(false, overrideScope, 'turnstile', 'action_mismatch', `expected="${overrideScope}", actual="login"`, dt);
             return;
           }
-          if (state.replayEnabled && state.usedSignatures.has(token)) {
+          const replayKey = `turnstile:${seq}:${token}`;
+          if (state.replayEnabled && state.usedSignatures.has(replayKey)) {
             showAlert('err', t('alertReplay'));
             addLog(false, overrideScope, 'turnstile', 'replay_blocked', 'Cloudflare Turnstile token already spent', dt);
             return;
           }
-          state.usedSignatures.add(token);
+          state.usedSignatures.add(replayKey);
           showAlert('ok', t('alertVerified'));
           addLog(true, overrideScope, 'turnstile', 'verified', `action="login" · token=${token.slice(0, 14)}...`, dt);
         }
@@ -2065,14 +2066,16 @@
           showAlert('warn', t('alertNeedToken'));
           return;
         }
-        let sigKey = token;
-        try {
-          const decoded = JSON.parse(atob(token));
-          if (decoded && typeof decoded.signature === 'string') {
-            sigKey = decoded.signature;
-          }
-        } catch {}
         const seq = mountSeq;
+        let sigKey = state.provider === 'turnstile' ? `turnstile:${seq}:${token}` : token;
+        if (state.provider !== 'turnstile') {
+          try {
+            const decoded = JSON.parse(atob(token));
+            if (decoded && typeof decoded.signature === 'string') {
+              sigKey = decoded.signature;
+            }
+          } catch {}
+        }
         // First call consumes it if not yet consumed; second call demonstrates replay rejection
         if (!state.usedSignatures.has(sigKey)) {
           await handleVerifySubmit('login', token);

@@ -1185,6 +1185,186 @@ test('Stimulus controller executes solveAltcha, #setToken, reset, and disconnect
         legCtrl.disconnect();
     }
 
+    // 8. solveAltcha() must clear stale serverError banner & preservation flags before loading/failing
+    {
+        const retryRoot = createElementMock();
+        const retryMsg = createElementMock();
+        retryMsg.hidden = false;
+        retryMsg.textContent = 'Stale server error.';
+        const retryToken = createElementMock();
+        const retryCtrl = new sandbox.CaptchaController(retryRoot);
+        retryCtrl.providerValue = 'altcha';
+        retryCtrl.modeValue = 'checkbox';
+        retryCtrl.hasChallengeUrlValue = false;
+        retryCtrl.hasChallengeValue = false;
+        retryCtrl.hasTokenInputTarget = true;
+        retryCtrl.tokenInputTarget = retryToken;
+        retryCtrl.hasMessageTarget = true;
+        retryCtrl.messageTarget = retryMsg;
+        retryCtrl.connect();
+        retryCtrl._preserveResetError = true;
+        retryCtrl._hasActiveServerError = true;
+        assert.equal(await retryCtrl.solveAltcha(), false);
+        assert.equal(retryMsg.textContent, '', 'solveAltcha() retry must clear stale server error banner');
+        assert.equal(retryMsg.hidden, true, 'solveAltcha() retry must hide stale server error banner');
+        assert.equal(retryCtrl._preserveResetError, false);
+        assert.equal(retryCtrl._hasActiveServerError, false);
+        retryCtrl.disconnect();
+    }
+
+    // 9. #mountTurnstile() remount (e.g. themeValueChanged) must clear stale client error banner when no serverError is active
+    {
+        const tmRoot = createElementMock();
+        const tmBox = createElementMock();
+        tmBox.replaceChildren = () => {};
+        const tmToken = createElementMock();
+        const tmMsg = createElementMock();
+        tmMsg.hidden = true;
+        const prevTsTm = sandbox.window.turnstile;
+        sandbox.window.turnstile = {
+            render: () => 'wid-tm-clean',
+            reset: () => {},
+            remove: () => {},
+        };
+        const tmCtrl = new sandbox.CaptchaController(tmRoot);
+        tmCtrl.providerValue = 'turnstile';
+        tmCtrl.themeValue = 'light';
+        tmCtrl.hasSiteKeyValue = true;
+        tmCtrl.siteKeyValue = '1x00000000000000000000AA';
+        tmCtrl.hasTurnstileBoxTarget = true;
+        tmCtrl.turnstileBoxTarget = tmBox;
+        tmCtrl.hasTokenInputTarget = true;
+        tmCtrl.tokenInputTarget = tmToken;
+        tmCtrl.hasMessageTarget = true;
+        tmCtrl.messageTarget = tmMsg;
+        tmCtrl.errorMissingValue = 'Please complete verification.';
+        tmCtrl.connect();
+        await new Promise((r) => setTimeout(r, 0));
+        // Simulate submit before solving -> sets client error message
+        tmCtrl._onFormSubmit({
+            defaultPrevented: false,
+            preventDefault() { this.defaultPrevented = true; },
+            stopImmediatePropagation() {},
+        });
+        assert.equal(tmMsg.textContent, 'Please complete verification.');
+        // Toggle theme -> remounts Turnstile and must clear stale client error banner
+        tmCtrl.themeValue = 'dark';
+        tmCtrl.themeValueChanged();
+        await new Promise((r) => setTimeout(r, 0));
+        assert.equal(tmMsg.textContent, '', '#mountTurnstile() remount must clear stale client error banner');
+        assert.equal(tmMsg.hidden, true);
+        tmCtrl.disconnect();
+        sandbox.window.turnstile = prevTsTm;
+    }
+
+    // 10. _onFormSubmit must clear _pendingAutoSubmit before calling requestSubmit() so re-entrant submits are not silently dropped
+    {
+        const reSubRoot = createElementMock();
+        const reSubToken = createElementMock();
+        const reSubFormHandlers = [];
+        let reSubSeenPendingDuringRequestSubmit = null;
+        const reSubForm = {
+            addEventListener: (t, fn) => { if (t === 'submit') reSubFormHandlers.push(fn); },
+            removeEventListener: () => {},
+            requestSubmit: () => {
+                reSubSeenPendingDuringRequestSubmit = reSubCtrl._pendingAutoSubmit;
+            },
+        };
+        reSubToken.form = reSubForm;
+        const reSubSalt = `223344556677889900aabbcc?expires=${Math.floor(Date.now() / 1000) + 300}&s=1&`;
+        const reSubCtrl = new sandbox.CaptchaController(reSubRoot);
+        reSubCtrl.providerValue = 'altcha';
+        reSubCtrl.modeValue = 'auto';
+        reSubCtrl.hasChallengeUrlValue = false;
+        reSubCtrl.hasChallengeValue = true;
+        reSubCtrl.challengeValue = JSON.stringify({
+            algorithm: 'SHA-256',
+            challenge: crypto.createHash('sha256').update(reSubSalt + 3).digest('hex'),
+            maxnumber: 50,
+            salt: reSubSalt,
+            signature: signatureHex,
+        });
+        reSubCtrl.hasTokenInputTarget = true;
+        reSubCtrl.tokenInputTarget = reSubToken;
+        reSubCtrl.connect();
+        reSubFormHandlers[0]({
+            defaultPrevented: false,
+            preventDefault() { this.defaultPrevented = true; },
+            stopImmediatePropagation() {},
+        });
+        await new Promise((r) => setTimeout(r, 40));
+        assert.equal(reSubSeenPendingDuringRequestSubmit, false, '_pendingAutoSubmit must be cleared before calling requestSubmit()');
+        reSubCtrl.disconnect();
+    }
+
+    // 11. _onTurboMorphElement preserving a valid ALTCHA token must restore verified button/ARIA state if Idiomorph reset the inner DOM
+    {
+        const vmRoot = createElementMock();
+        const vmBtn = createElementMock();
+        const vmToken = createElementMock();
+        const vmSalt = `3344556677889900aabbccdd?expires=${Math.floor(Date.now() / 1000) + 300}&s=1&`;
+        const vmCtrl = new sandbox.CaptchaController(vmRoot);
+        vmCtrl.providerValue = 'altcha';
+        vmCtrl.modeValue = 'checkbox';
+        vmCtrl.labelVerifiedValue = 'Verified';
+        vmCtrl.statusVerifiedValue = 'Done';
+        vmCtrl.hasTokenInputTarget = true;
+        vmCtrl.tokenInputTarget = vmToken;
+        vmCtrl.hasAltchaButtonTarget = true;
+        vmCtrl.altchaButtonTarget = vmBtn;
+        vmCtrl.connect();
+        vmToken.value = btoa(JSON.stringify({
+            algorithm: 'SHA-256',
+            challenge: 'a'.repeat(64),
+            number: 1,
+            salt: vmSalt,
+            signature: signatureHex,
+        }));
+        vmRoot.classList.remove('liveux-captcha--verified');
+        vmBtn.setAttribute('aria-pressed', 'false');
+        vmCtrl._onTurboMorphElement({ target: vmRoot });
+        await new Promise((r) => queueMicrotask(r));
+        assert.equal(vmRoot.classList.contains('liveux-captcha--verified'), true, '_onTurboMorphElement with valid token must restore liveux-captcha--verified');
+        assert.equal(vmBtn.getAttribute('aria-pressed'), 'true', '_onTurboMorphElement with valid token must restore aria-pressed=true');
+        vmCtrl.disconnect();
+    }
+
+    // 12. reset() auto-solving ALTCHA must disarm previously attached focusin listeners on document and form
+    {
+        const rf2FormListeners = new Map();
+        const rf2Form = {
+            id: 'rf2-form',
+            contains: () => false,
+            addEventListener: (t, fn) => rf2FormListeners.set(t, fn),
+            removeEventListener: (t) => rf2FormListeners.delete(t),
+        };
+        const rf2Root = createElementMock();
+        rf2Root.closest = (sel) => (sel === 'form' ? rf2Form : null);
+        const rf2Token = createElementMock();
+        rf2Token.form = rf2Form;
+        const rf2Salt = `44556677889900aabbccddee?expires=${Math.floor(Date.now() / 1000) + 300}&s=1&`;
+        const rf2Ctrl = new sandbox.CaptchaController(rf2Root);
+        rf2Ctrl.providerValue = 'altcha';
+        rf2Ctrl.modeValue = 'auto';
+        rf2Ctrl.hasChallengeUrlValue = false;
+        rf2Ctrl.hasChallengeValue = true;
+        rf2Ctrl.challengeValue = JSON.stringify({
+            algorithm: 'SHA-256',
+            challenge: crypto.createHash('sha256').update(rf2Salt + 2).digest('hex'),
+            maxnumber: 50,
+            salt: rf2Salt,
+            signature: signatureHex,
+        });
+        rf2Ctrl.hasTokenInputTarget = true;
+        rf2Ctrl.tokenInputTarget = rf2Token;
+        rf2Ctrl.connect();
+        assert.equal(rf2FormListeners.has('focusin'), true, 'Unfocused auto-mode form arms focusin listener');
+        rf2Ctrl.reset();
+        assert.equal(rf2FormListeners.has('focusin'), false, 'reset() immediately auto-solving ALTCHA must disarm dangling focusin listeners');
+        await rf2Ctrl._solvePromise;
+        rf2Ctrl.disconnect();
+    }
+
     // Checkbox mode: clicking Submit while solveAltcha() is actively in-flight must await completion and call requestSubmit() without error flash
     const formListeners = new Map();
     let requestSubmitCount = 0;
@@ -4211,5 +4391,35 @@ test('Interactive playground index.html cancels in-flight ALTCHA worker solves o
     assert.equal(playgroundHtml.includes("id === undefined || id === null || id === ''"), true, 'index.html must reject empty/null/undefined Turnstile widget IDs');
     assert.equal(playgroundHtml.includes('.innerHTML'), false, 'index.html must not assign .innerHTML so it stays compatible with strict Trusted Types');
     assert.match(playgroundHtml, /try\s*\{[\s\S]{0,200}s\.src\s*=/, 'index.html loadTurnstile() must wrap s.src assignment in try/catch to prevent watchdog timer leak and poisoned promise under Trusted Types');
-    assert.match(playgroundHtml, /simReplayBtn[\s\S]{0,650}const seq = mountSeq;[\s\S]{0,300}if \(seq !== mountSeq\) return;/, 'index.html #simReplayBtn must guard its second handleVerifySubmit() with mountSeq check');
+    assert.match(playgroundHtml, /simReplayBtn[\s\S]{0,650}const seq = mountSeq;[\s\S]{0,600}if \(seq !== mountSeq\) return;/, 'index.html #simReplayBtn must guard its second handleVerifySubmit() with mountSeq check');
+
+    // (l) Turnstile dummy token "XXXX.DUMMY.TOKEN.XXXX" must still pass after Reset / remount while replay on the same mount is rejected
+    const resetBtn = byId.get('resetWidgetBtn');
+    const prevTsPg = pgSandbox.window.turnstile;
+    pgSandbox.window.turnstile = {
+        render: (_box, opts) => {
+            opts.callback('XXXX.DUMMY.TOKEN.XXXX');
+            return 'pg-ts-1';
+        },
+        remove: () => {},
+        reset: () => {},
+    };
+    try {
+        const beforePass = Number(byId.get('metricPass').textContent || '0');
+        const beforeFail = Number(byId.get('metricFail').textContent || '0');
+        await byId.get('providerSeg').dispatch('click', { target: turnstileProviderBtn });
+        await waitUntil(() => byId.get('captchaTokenInput').value === 'XXXX.DUMMY.TOKEN.XXXX');
+        await byId.get('demoForm').dispatch('submit');
+        assert.equal(Number(byId.get('metricPass').textContent), beforePass + 1, 'First Turnstile submit must pass');
+        // Second submit on the same mount must be blocked as replay
+        await byId.get('demoForm').dispatch('submit');
+        assert.equal(Number(byId.get('metricFail').textContent), beforeFail + 1, 'Replay on the same Turnstile mount must be blocked');
+        // Clicking Reset mounts a fresh Turnstile widget; same Cloudflare dummy token must pass on the new mount
+        await resetBtn.dispatch('click');
+        await waitUntil(() => byId.get('captchaTokenInput').value === 'XXXX.DUMMY.TOKEN.XXXX');
+        await byId.get('demoForm').dispatch('submit');
+        assert.equal(Number(byId.get('metricPass').textContent), beforePass + 2, 'Turnstile submit after Reset must not permanently fail as replay_blocked on Cloudflare dummy token');
+    } finally {
+        pgSandbox.window.turnstile = prevTsPg;
+    }
 });

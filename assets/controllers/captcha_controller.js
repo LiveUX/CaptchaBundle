@@ -1106,6 +1106,13 @@ export default class extends Controller {
                     const hasEndpoint = this.hasChallengeUrlValue && Boolean(this.challengeUrlValue);
                     if (existingSalt && (!hasEndpoint || this.#isChallengeFresh(existingSalt, 5))) {
                         this._lastSolvedToken = this.tokenInputTarget.value;
+                        if (!this.element.classList.contains('liveux-captcha--verified')) {
+                            const preserveErr = this._hasActiveServerError;
+                            this.#setAltchaState('verified', this.labelVerifiedValue, this.statusVerifiedValue);
+                            if (preserveErr) {
+                                this.element.classList.add('liveux-captcha--error');
+                            }
+                        }
                         this.#scheduleTokenExpiry(existingSalt);
                     } else if (existingSalt) {
                         this.#setToken('');
@@ -1237,6 +1244,7 @@ export default class extends Controller {
                         if (!this._pendingAutoSubmit || this._autoSubmitSeq !== submitSeq || this._cachedForTurbo || this._disconnected) {
                             return;
                         }
+                        this._pendingAutoSubmit = false;
                         if (ok && this._form) {
                             const validSubmitter = submitter
                                 && submitter.isConnected
@@ -1473,6 +1481,7 @@ export default class extends Controller {
         this._hasActiveServerError = false;
         this._turnstileFailed = false;
         this._altchaError = false;
+        this.#disarmAutoFocusListeners();
         this.#abortInFlight();
         this.#setToken('', true);
         this.#showMessage('');
@@ -1648,6 +1657,9 @@ export default class extends Controller {
             return true;
         }
 
+        this._preserveResetError = false;
+        this._hasActiveServerError = false;
+        this.#showMessage('');
         this.#setAltchaState('loading', this.labelLoadingValue, this.statusLoadingValue);
         const controller = new AbortController();
         this._abortController = controller;
@@ -2332,6 +2344,7 @@ export default class extends Controller {
             this.element.classList.remove('liveux-captcha--verified');
             if (!this._preserveResetError && !this._hasActiveServerError) {
                 this.element.classList.remove('liveux-captcha--error');
+                this.#showMessage('');
             }
             this.#setToken('');
             this.turnstileBoxTarget.replaceChildren();
