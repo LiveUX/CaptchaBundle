@@ -1122,8 +1122,12 @@ export default class extends Controller {
                         }
                         this.#scheduleTokenExpiry(existingSalt);
                     } else if (existingSalt) {
+                        const preserveErr = this._hasActiveServerError;
                         this.#setToken('');
                         this.#setAltchaState('idle', this.labelIdleValue, this.statusIdleValue);
+                        if (preserveErr) {
+                            this.element.classList.add('liveux-captcha--error');
+                        }
                         this.#rearmAutoAltchaIfNeeded();
                     }
                 }
@@ -1142,12 +1146,15 @@ export default class extends Controller {
             }
         };
         this._onFormReset = (event) => {
+            if (this._disconnected || this._cachedForTurbo) {
+                return;
+            }
             if (this._resetCheckTimer !== null) {
                 clearTimeout(this._resetCheckTimer);
             }
             this._resetCheckTimer = setTimeout(() => {
                 this._resetCheckTimer = null;
-                if (!this._disconnected && !event.defaultPrevented) {
+                if (!this._disconnected && !this._cachedForTurbo && !event.defaultPrevented) {
                     this.reset();
                 }
             }, 0);
@@ -1559,6 +1566,10 @@ export default class extends Controller {
 
     #resetForCache() {
         this._cachedForTurbo = true;
+        if (this._resetCheckTimer !== null) {
+            clearTimeout(this._resetCheckTimer);
+            this._resetCheckTimer = null;
+        }
         this.#disarmAutoFocusListeners();
         this._mountGen = (this._mountGen || 0) + 1;
         this._mountingTurnstile = false;

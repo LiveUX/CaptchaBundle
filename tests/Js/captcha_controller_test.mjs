@@ -1483,6 +1483,80 @@ test('Stimulus controller executes solveAltcha, #setToken, reset, and disconnect
         sandbox.window.turnstile = prevTsFail;
     }
 
+    // 16. _onFormReset / _resetCheckTimer must NOT fire reset() while cached (_cachedForTurbo) or after #resetForCache()
+    {
+        let cacheResetRenderCount = 0;
+        const prevTsCache = sandbox.window.turnstile;
+        sandbox.window.turnstile = {
+            render: () => {
+                cacheResetRenderCount += 1;
+                return `wid-cache-${cacheResetRenderCount}`;
+            },
+            remove: () => {},
+            reset: () => {},
+        };
+        const crRoot = createElementMock();
+        const crBox = createElementMock();
+        crBox.replaceChildren = () => {};
+        const crToken = createElementMock();
+        const crCtrl = new sandbox.CaptchaController(crRoot);
+        crCtrl.providerValue = 'turnstile';
+        crCtrl.hasSiteKeyValue = true;
+        crCtrl.siteKeyValue = '1x00000000000000000000AA';
+        crCtrl.hasTurnstileBoxTarget = true;
+        crCtrl.turnstileBoxTarget = crBox;
+        crCtrl.hasTokenInputTarget = true;
+        crCtrl.tokenInputTarget = crToken;
+        crCtrl.connect();
+        await new Promise((r) => setTimeout(r, 0));
+        assert.equal(cacheResetRenderCount, 1);
+        // Case A: form.reset() fires right before turbo:before-cache on the same tick
+        crCtrl._onFormReset({ defaultPrevented: false });
+        documentListeners.get('turbo:before-cache')();
+        assert.equal(crCtrl._resetCheckTimer, null, '#resetForCache() must cancel pending _resetCheckTimer');
+        // Case B: application turbo:before-cache listener calls form.reset() after #resetForCache()
+        crCtrl._onFormReset({ defaultPrevented: false });
+        await new Promise((r) => setTimeout(r, 10));
+        assert.equal(crCtrl._cachedForTurbo, true, '_onFormReset must not clear _cachedForTurbo while cached');
+        assert.equal(cacheResetRenderCount, 1, '_onFormReset during turbo:before-cache must not remount Turnstile while cached');
+        crCtrl.disconnect();
+        sandbox.window.turnstile = prevTsCache;
+    }
+
+    // 17. _onTurboMorphElement expired-token branch must preserve liveux-captcha--error when serverErrorValue is active
+    {
+        const expMorphRoot = createElementMock();
+        const expMorphToken = createElementMock();
+        const expMorphMsg = createElementMock();
+        expMorphMsg.hidden = true;
+        const expMorphCtrl = new sandbox.CaptchaController(expMorphRoot);
+        expMorphCtrl.providerValue = 'altcha';
+        expMorphCtrl.modeValue = 'checkbox';
+        expMorphCtrl.hasChallengeUrlValue = true;
+        expMorphCtrl.challengeUrlValue = '/_captcha/altcha-challenge?form=login';
+        expMorphCtrl.hasServerErrorValue = true;
+        expMorphCtrl.serverErrorValue = 'Verification expired.';
+        expMorphCtrl.hasTokenInputTarget = true;
+        expMorphCtrl.tokenInputTarget = expMorphToken;
+        expMorphCtrl.hasMessageTarget = true;
+        expMorphCtrl.messageTarget = expMorphMsg;
+        expMorphCtrl.connect();
+        const expiredSalt = `778899001122334455667788?expires=${Math.floor(Date.now() / 1000) - 60}&s=1&`;
+        expMorphToken.value = btoa(JSON.stringify({
+            algorithm: 'SHA-256',
+            challenge: 'a'.repeat(64),
+            number: 1,
+            salt: expiredSalt,
+            signature: signatureHex,
+        }));
+        expMorphCtrl._onTurboMorphElement({ target: expMorphRoot });
+        await new Promise((r) => queueMicrotask(r));
+        assert.equal(expMorphToken.value, '', 'Expired token must be cleared on morph');
+        assert.equal(expMorphRoot.classList.contains('liveux-captcha--error'), true, '_onTurboMorphElement expired-token branch must keep liveux-captcha--error when serverErrorValue is active');
+        assert.equal(expMorphMsg.textContent, 'Verification expired.');
+        expMorphCtrl.disconnect();
+    }
+
     // Checkbox mode: clicking Submit while solveAltcha() is actively in-flight must await completion and call requestSubmit() without error flash
     const formListeners = new Map();
     let requestSubmitCount = 0;
