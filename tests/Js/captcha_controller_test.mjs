@@ -1909,8 +1909,10 @@ test('Stimulus controller executes solveAltcha, #setToken, reset, and disconnect
         for (const fn of multiSubmitListeners) {
             if (blockedEvent._stopped) break;
             fn(blockedEvent);
+            // Simulate WHATWG HTML §8.1.5.2 per-listener microtask checkpoint on native user clicks
+            await new Promise((r) => queueMicrotask(r));
         }
-        await new Promise((r) => queueMicrotask(r));
+        await new Promise((r) => setTimeout(r, 0));
         assert.equal(blockedEvent.defaultPrevented, true);
         assert.equal(w1._inlineChallengeSubmitted, false, 'Sibling CAPTCHA blocking submit must not mark Widget 1 inline challenge as spent');
 
@@ -1932,8 +1934,9 @@ test('Stimulus controller executes solveAltcha, #setToken, reset, and disconnect
         for (const fn of multiSubmitListeners) {
             if (formNoValidateEvent._stopped) break;
             fn(formNoValidateEvent);
+            await new Promise((r) => queueMicrotask(r));
         }
-        await new Promise((r) => queueMicrotask(r));
+        await new Promise((r) => setTimeout(r, 0));
         assert.equal(formNoValidateEvent.defaultPrevented, false, 'formnovalidate submitter (e.g. FormFlow Previous/Reset button) must not be blocked client-side');
         assert.equal(w1._inlineChallengeSubmitted, false, 'formnovalidate navigation submit must not mark inline challenge as spent');
 
@@ -1952,11 +1955,25 @@ test('Stimulus controller executes solveAltcha, #setToken, reset, and disconnect
         for (const fn of multiSubmitListeners) {
             if (externalCancelEvent._stopped) break;
             fn(externalCancelEvent);
+            await new Promise((r) => queueMicrotask(r));
         }
-        // Simulate a bubble-phase listener cancelling the submit after capture-phase _onFormSubmit ran
+        // Simulate a bubble-phase listener cancelling the submit after capture-phase _onFormSubmit ran and its microtask checkpoint flushed
         externalCancelEvent.preventDefault();
-        await new Promise((r) => queueMicrotask(r));
+        await new Promise((r) => setTimeout(r, 0));
         assert.equal(w1._inlineChallengeSubmitted, false, 'External submit listener calling preventDefault() must not mark inline challenge as spent');
+
+        // Native form reset event cancelled by a later listener after per-listener microtask checkpoint must NOT reset w1
+        const cancelledResetEvent = {
+            defaultPrevented: false,
+            preventDefault() {
+                this.defaultPrevented = true;
+            },
+        };
+        w1._onFormReset(cancelledResetEvent);
+        await new Promise((r) => queueMicrotask(r));
+        cancelledResetEvent.preventDefault();
+        await new Promise((r) => setTimeout(r, 0));
+        assert.ok(w1Token.value !== '', 'Native reset event cancelled by a later listener must not reset solved CAPTCHA token');
 
         const okEvent = {
             defaultPrevented: false,
@@ -1970,8 +1987,9 @@ test('Stimulus controller executes solveAltcha, #setToken, reset, and disconnect
         for (const fn of multiSubmitListeners) {
             if (okEvent._stopped) break;
             fn(okEvent);
+            await new Promise((r) => queueMicrotask(r));
         }
-        await new Promise((r) => queueMicrotask(r));
+        await new Promise((r) => setTimeout(r, 0));
         assert.equal(okEvent.defaultPrevented, false);
         assert.equal(w1._inlineChallengeSubmitted, true, 'Unblocked submit must mark Widget 1 inline challenge as spent');
 
@@ -3434,7 +3452,7 @@ test('Stimulus controller executes solveAltcha, #setToken, reset, and disconnect
             preventDefault: () => {},
             stopImmediatePropagation: () => {},
         });
-        await Promise.resolve();
+        await new Promise((r) => setTimeout(r, 0));
         documentListeners.get('turbo:before-cache')();
         assert.equal(raceAttrRemoved, true, 'Spent inline challenge2 must be stripped on turbo:before-cache even when challengeValueChanged ran after resetNonceValueChanged');
 
@@ -4539,5 +4557,37 @@ test('Interactive playground index.html cancels in-flight ALTCHA worker solves o
         assert.equal(Number(byId.get('metricPass').textContent), beforePass + 2, 'Turnstile submit after Reset must not permanently fail as replay_blocked on Cloudflare dummy token');
     } finally {
         pgSandbox.window.turnstile = prevTsPg;
+    }
+
+    // (m) Double-submitting #demoForm while an ALTCHA PoW solve is in-flight must NOT trigger a false replay_blocked error
+    {
+        const beforePass = Number(byId.get('metricPass').textContent || '0');
+        const beforeFail = Number(byId.get('metricFail').textContent || '0');
+        const checkboxModeBtn = makePgEl('BUTTON');
+        checkboxModeBtn.dataset.mode = 'checkbox';
+        await byId.get('providerSeg').dispatch('click', { target: altchaProviderBtn });
+        await byId.get('modeSeg').dispatch('click', { target: checkboxModeBtn });
+        const altchaRoot = byId.get('altchaRoot');
+        let releaseSolve;
+        const origSolve = altchaRoot._solve;
+        altchaRoot._solve = () => {
+            if (altchaRoot._solvePromise) return altchaRoot._solvePromise;
+            altchaRoot._solvePromise = new Promise((r) => {
+                releaseSolve = async () => {
+                    altchaRoot._solvePromise = null;
+                    r(await origSolve());
+                };
+            });
+            return altchaRoot._solvePromise;
+        };
+        // Start an in-flight solve and fire two rapid submit events
+        void altchaRoot._solve();
+        void byId.get('demoForm').dispatch('submit');
+        void byId.get('demoForm').dispatch('submit');
+        await releaseSolve();
+        await waitUntil(() => Number(byId.get('metricPass').textContent) === beforePass + 1);
+        await new Promise((r) => setTimeout(r, 20));
+        assert.equal(Number(byId.get('metricPass').textContent), beforePass + 1, 'First submit must pass once the in-flight solve finishes');
+        assert.equal(Number(byId.get('metricFail').textContent), beforeFail, 'Second rapid submit during in-flight ALTCHA solve must not trigger a false replay_blocked');
     }
 });

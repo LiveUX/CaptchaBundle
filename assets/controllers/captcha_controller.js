@@ -873,6 +873,8 @@ export default class extends Controller {
         this._liveComponent = null;
         this._focusRoot = null;
         this._altchaError = false;
+        this._submitCheckTimer = null;
+        this._resetCheckTimer = null;
         const elemProto = typeof Element !== 'undefined' ? Element : null;
         const tokenHasAttrFn = this.hasTokenInputTarget ? getUnclobberedMethod(this.tokenInputTarget, 'hasAttribute', elemProto) : null;
         const tokenGetAttrFn = this.hasTokenInputTarget ? getUnclobberedMethod(this.tokenInputTarget, 'getAttribute', elemProto) : null;
@@ -1140,11 +1142,15 @@ export default class extends Controller {
             }
         };
         this._onFormReset = (event) => {
-            queueMicrotask(() => {
+            if (this._resetCheckTimer !== null) {
+                clearTimeout(this._resetCheckTimer);
+            }
+            this._resetCheckTimer = setTimeout(() => {
+                this._resetCheckTimer = null;
                 if (!this._disconnected && !event.defaultPrevented) {
                     this.reset();
                 }
-            });
+            }, 0);
         };
         this._onFormFocus = () => {
             const activeMode = this.#resolvedMode();
@@ -1221,16 +1227,21 @@ export default class extends Controller {
             if (!this.hasTokenInputTarget || this.tokenInputTarget.value !== '') {
                 if (this._inlineChallengeUsed) {
                     const submittedChallenge = this._lastInlineChallenge;
-                    queueMicrotask(() => {
+                    if (this._submitCheckTimer !== null) {
+                        clearTimeout(this._submitCheckTimer);
+                    }
+                    this._submitCheckTimer = setTimeout(() => {
+                        this._submitCheckTimer = null;
                         if (
-                            !event.defaultPrevented
+                            !this._disconnected
+                            && !event.defaultPrevented
                             && !BLOCKED_SUBMIT_EVENTS.has(event)
                             && this._inlineChallengeUsed
                             && this._lastInlineChallenge === submittedChallenge
                         ) {
                             this._inlineChallengeSubmitted = true;
                         }
-                    });
+                    }, 0);
                 }
                 return;
             }
@@ -1399,6 +1410,14 @@ export default class extends Controller {
         this._disconnected = true;
         this._pendingAutoSubmit = false;
         this._remountTurnstileQueued = false;
+        if (this._submitCheckTimer !== null) {
+            clearTimeout(this._submitCheckTimer);
+            this._submitCheckTimer = null;
+        }
+        if (this._resetCheckTimer !== null) {
+            clearTimeout(this._resetCheckTimer);
+            this._resetCheckTimer = null;
+        }
         this.#abortInFlight();
         const evtProto = typeof EventTarget !== 'undefined' ? EventTarget : null;
         window.removeEventListener('liveux:captcha:reset', this._onReset);

@@ -1050,6 +1050,7 @@
         lastPayload: null,
         usedSignatures: new Set(),
         turnstileWidgetId: null,
+        pendingSubmitSeq: null,
         worker: null,
         abortWorker: null,
         demoHmacSecret: 'liveux-playground-ephemeral-secret-' + Math.random().toString(36).slice(2),
@@ -1672,6 +1673,7 @@
           try { state.worker.terminate(); } catch {}
           state.worker = null;
         }
+        state.pendingSubmitSeq = null;
         const mount = $('widgetMount');
         state.lastPayload = null;
         $('captchaTokenInput').value = '';
@@ -1839,7 +1841,15 @@
         if (overrideToken === null && token === '' && state.provider === 'altcha') {
           const altchaRoot = $('altchaRoot');
           if (altchaRoot && (altchaRoot._solvePromise || state.mode === 'auto' || state.mode === 'invisible') && altchaRoot._solve) {
-            await altchaRoot._solve();
+            if (state.pendingSubmitSeq === seq) return;
+            state.pendingSubmitSeq = seq;
+            try {
+              await altchaRoot._solve();
+            } finally {
+              if (state.pendingSubmitSeq === seq) {
+                state.pendingSubmitSeq = null;
+              }
+            }
             if (seq !== mountSeq) return;
             token = $('captchaTokenInput').value.trim();
           }
