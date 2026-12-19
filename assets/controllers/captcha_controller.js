@@ -1017,7 +1017,7 @@ export default class extends Controller {
             this._cachedForTurbo = false;
             const activeProvider = this.#resolvedProvider();
             if (activeProvider === 'turnstile') {
-                if ((this._widgetId === null || !this.#turnstileBoxHasMountedWidget()) && !this._mountingTurnstile) {
+                if (!this._turnstileFailed && (this._widgetId === null || !this.#turnstileBoxHasMountedWidget()) && !this._mountingTurnstile) {
                     if (this._widgetId !== null) {
                         const turnstile = getTurnstileApi();
                         if (turnstile && typeof turnstile.remove === 'function') {
@@ -1072,6 +1072,11 @@ export default class extends Controller {
                     this._hasActiveServerError = true;
                     this.element.classList.add('liveux-captcha--error');
                     this.#showMessage(this.serverErrorValue);
+                } else {
+                    this._preserveResetError = false;
+                    this._hasActiveServerError = false;
+                    this.element.classList.remove('liveux-captcha--error');
+                    this.#showMessage('');
                 }
                 const activeProvider = this.#resolvedProvider();
                 if (activeProvider === 'turnstile') {

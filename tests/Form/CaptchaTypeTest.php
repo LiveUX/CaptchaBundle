@@ -1828,6 +1828,91 @@ final class CaptchaTypeTest extends TestCase
         $widgetTemplate = (string) file_get_contents(dirname(__DIR__, 2) . '/templates/components/captcha_widget.html.twig');
         self::assertSame(0, preg_match('/\|trans(?![\s\S]{0,1}\()/', $widgetTemplate), 'All |trans filters in captcha_widget.html.twig must pass explicit this.locale.');
 
+        // 13. Custom form type with getParent() => CaptchaType::class must be enforced on PATCH, empty CollectionType honeypot, and validation_groups=false
+        $customCaptchaType = new class extends \Symfony\Component\Form\AbstractType {
+            public function getParent(): string
+            {
+                return CaptchaType::class;
+            }
+
+            public function configureOptions(\Symfony\Component\OptionsResolver\OptionsResolver $resolver): void
+            {
+                $resolver->setDefaults(['form_code' => 'profile']);
+            }
+        };
+        $customCaptchaFactory = Forms::createFormFactoryBuilder()
+            ->addExtension(new PreloadedExtension(
+                [new CaptchaType($verifier, $workerStack), $customCaptchaType],
+                [FormType::class => [new CaptchaFormTypeExtension(null, $workerStack, null, null, $verifier)]],
+            ))
+            ->getFormFactory();
+
+        // 13a. Direct PATCH (clearMissing=false) omitting custom CaptchaType child must fail
+        $customPatchForm = $customCaptchaFactory->createNamedBuilder('contact', FormType::class)
+            ->setMethod('PATCH')
+            ->add('email', TextType::class)
+            ->add('captcha', $customCaptchaType::class)
+            ->getForm();
+        $customPatchForm->submit(['email' => 'bot@evil.com'], false);
+        self::assertFalse($customPatchForm->isValid(), 'PATCH omitting a custom form type whose getParent() is CaptchaType::class must fail validation.');
+
+        // 13b. Empty prototype=false CollectionType with custom CaptchaType entry must enforce root honeypot and strip extraData
+        $customColForm = $customCaptchaFactory->createNamedBuilder('', FormType::class)
+            ->add('email', TextType::class)
+            ->add('items', \Symfony\Component\Form\Extension\Core\Type\CollectionType::class, [
+                'entry_type' => $customCaptchaType::class,
+                'allow_add' => true,
+                'prototype' => false,
+            ])
+            ->getForm();
+        $customColForm->submit(['email' => 'bot@evil.com', 'items' => [], '_hp_website' => 'https://bot.example']);
+        self::assertFalse($customColForm->isValid(), 'Empty CollectionType with getParent()=CaptchaType::class entry must reject filled root honeypot.');
+        self::assertSame([], $customColForm->getExtraData(), 'Auxiliary honeypot key must be stripped from extraData when entry_type inherits from CaptchaType::class.');
+
+        // 14. captcha_widget.html.twig must fall back to English labels when optional symfony/translation is absent (identity translator)
+        $twig = new \Twig\Environment(new \Twig\Loader\FilesystemLoader(dirname(__DIR__, 2) . '/templates'));
+        $twig->addExtension(new \Symfony\Bridge\Twig\Extension\TranslationExtension(new class implements \Symfony\Contracts\Translation\TranslatorInterface {
+            /**
+             * @param array<string, mixed> $parameters
+             */
+            public function trans(string $id, array $parameters = [], ?string $domain = null, ?string $locale = null): string
+            {
+                return $id;
+            }
+
+            public function getLocale(): string
+            {
+                return 'en';
+            }
+        }));
+        $noTransSettings = new StaticCaptchaSettingsProvider(new CaptchaSettings(
+            provider: CaptchaProvider::ALTCHA,
+            altchaDifficulty: 5000,
+            enabledForms: ['*'],
+        ));
+        $noTransWidget = new \LiveUX\CaptchaBundle\Twig\Components\CaptchaWidget($noTransSettings, $altcha);
+        $noTransWidget->form = 'profile';
+        $renderedNoTrans = $twig->render('components/captcha_widget.html.twig', ['this' => $noTransWidget]);
+        self::assertStringNotContainsString('widget.altcha.label_idle', $renderedNoTrans, 'Widget template must not leak raw dotted translation keys when symfony/translation is not installed.');
+        self::assertStringContainsString('not a robot', $renderedNoTrans, 'Widget template must render English fallback labels when symfony/translation is absent.');
+        self::assertStringNotContainsString('error.token_missing', $renderedNoTrans);
+        self::assertStringContainsString('Please complete the security verification.', $renderedNoTrans);
+
+        // 15. CaptchaVerifier::extractRequestFields() extracts token and honeypot in a single call
+        $jsonSingleReadReq = Request::create(
+            '/api/contact',
+            'POST',
+            [],
+            [],
+            [],
+            ['CONTENT_TYPE' => 'application/json'],
+            json_encode(['_captcha_token' => 'tok-once', '_hp_website' => 'hp-once'], \JSON_THROW_ON_ERROR),
+        );
+        self::assertSame(
+            ['token' => 'tok-once', 'honeypot' => 'hp-once'],
+            $verifier->extractRequestFields($jsonSingleReadReq),
+        );
+
         $this->expectException(InvalidOptionsException::class);
         $factory->createBuilder(CaptchaType::class, null, ['compound' => true]);
     }

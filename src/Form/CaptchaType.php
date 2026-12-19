@@ -80,9 +80,10 @@ final class CaptchaType extends AbstractType
             ) {
                 return;
             }
-            $requestHoneypot = $request !== null
-                ? $this->captchaVerifier->extractHoneypotValue($request, $this->honeypotField, $this->tokenField)
-                : '';
+            $requestFields = $request !== null
+                ? $this->captchaVerifier->extractRequestFields($request, $this->tokenField, $this->honeypotField)
+                : ['token' => '', 'honeypot' => ''];
+            $requestHoneypot = $requestFields['honeypot'];
             $capturedHoneypot = CaptchaFormTypeExtension::getCapturedHoneypot($rootForm, $this->honeypotField);
             $honeypot = $requestHoneypot !== '' ? $requestHoneypot : $capturedHoneypot;
             if ($honeypot !== '') {
@@ -141,7 +142,12 @@ final class CaptchaType extends AbstractType
                     honeypotValue: $honeypot,
                 );
             } elseif ($request !== null && !$requestFallbackConsumed) {
-                if ($honeypot !== '' && $requestHoneypot === '' && $this->isHoneypotSettingActive()) {
+                $isRequired = $this->captchaVerifier->isRequiredForForm($formCode);
+                $candidateToken = $requestFields['token'];
+                if ($isRequired) {
+                    $this->consumeFallbackSlot($request, $rootForm);
+                }
+                if ($isRequired && $candidateToken !== '' && $this->isTokenAlreadySpent($candidateToken, $request, $rootForm)) {
                     $error = $this->captchaVerifier->verify(
                         token: '',
                         formCode: $formCode,
@@ -149,29 +155,15 @@ final class CaptchaType extends AbstractType
                         honeypotValue: $honeypot,
                     );
                 } else {
-                    $isRequired = $this->captchaVerifier->isRequiredForForm($formCode);
-                    $candidateToken = $this->captchaVerifier->extractTokenValue($request, $this->tokenField);
-                    if ($isRequired) {
-                        $this->consumeFallbackSlot($request, $rootForm);
+                    if ($isRequired && $candidateToken !== '') {
+                        $this->markTokenSpent($candidateToken, $request, $rootForm);
                     }
-                    if ($isRequired && $candidateToken !== '' && $this->isTokenAlreadySpent($candidateToken, $request, $rootForm)) {
-                        $error = $this->captchaVerifier->verify(
-                            token: '',
-                            formCode: $formCode,
-                            clientIp: $request->getClientIp(),
-                            honeypotValue: $honeypot,
-                        );
-                    } else {
-                        if ($isRequired && $candidateToken !== '') {
-                            $this->markTokenSpent($candidateToken, $request, $rootForm);
-                        }
-                        $error = $this->captchaVerifier->verifyRequest(
-                            request: $request,
-                            formCode: $formCode,
-                            tokenField: $this->tokenField,
-                            honeypotField: $this->honeypotField,
-                        );
-                    }
+                    $error = $this->captchaVerifier->verify(
+                        token: $candidateToken,
+                        formCode: $formCode,
+                        clientIp: $request->getClientIp(),
+                        honeypotValue: $honeypot,
+                    );
                 }
             } else {
                 $error = $this->captchaVerifier->verify(
@@ -287,15 +279,6 @@ final class CaptchaType extends AbstractType
             foreach ($mainRequest !== null && $mainRequest !== $request ? [$request, $mainRequest] : [$request] as $targetRequest) {
                 $targetRequest->attributes->set(self::FALLBACK_CONSUMED_ATTRIBUTE, true);
             }
-        }
-    }
-
-    private function isHoneypotSettingActive(): bool
-    {
-        try {
-            return $this->captchaVerifier->getSettings()->honeypotEnabled;
-        } catch (\Throwable) {
-            return false;
         }
     }
 

@@ -1,3 +1,7 @@
+{% macro tf(translated, key, fallback) -%}
+    {%- set clean = translated|trim -%}
+    {{- (clean == '' or clean == key) ? fallback : clean -}}
+{%- endmacro %}
 {% trans_default_domain 'LiveUXCaptchaBundle' %}
 {% set settings = this.settings %}
 {% set active = this.captchaEnabled %}
@@ -13,7 +17,7 @@
 {% if this.honeypotEnabled %}
     {% set hpInputId = this.honeypotInputId %}
     <div aria-hidden="true" hidden class="liveux-captcha__honeypot">
-        <label for="{{ hpInputId }}">{{ 'widget.honeypot.label'|trans({}, 'LiveUXCaptchaBundle', transLocale) }}</label>
+        <label for="{{ hpInputId }}">{{ _self.tf('widget.honeypot.label'|trans({}, 'LiveUXCaptchaBundle', transLocale), 'widget.honeypot.label', 'Website') }}</label>
         <input
             id="{{ hpInputId }}"
             type="text"
@@ -45,7 +49,7 @@
         data-liveux--captcha-mode-value="{{ widgetMode }}"
         data-liveux--captcha-theme-value="{{ widgetTheme }}"
         data-liveux--captcha-locale-value="{{ widgetLocale }}"
-        data-liveux--captcha-error-missing-value="{{ 'error.token_missing'|trans({}, 'LiveUXCaptchaBundle', transLocale) }}"
+        data-liveux--captcha-error-missing-value="{{ _self.tf('error.token_missing'|trans({}, 'LiveUXCaptchaBundle', transLocale), 'error.token_missing', 'Please complete the security verification.') }}"
         {% set resetNonce = this.resetNonce %}
         {% if resetNonce %}
             data-liveux--captcha-reset-nonce-value="{{ resetNonce }}"
@@ -56,16 +60,16 @@
         {% if provider.value == 'turnstile' %}
             data-liveux--captcha-site-key-value="{{ settings.turnstileSiteKey|default('')|trim }}"
             data-liveux--captcha-turnstile-size-value="{{ widgetTurnstileSize }}"
-            data-liveux--captcha-turnstile-error-value="{{ 'widget.turnstile.load_error'|trans({}, 'LiveUXCaptchaBundle', transLocale) }}"
+            data-liveux--captcha-turnstile-error-value="{{ _self.tf('widget.turnstile.load_error'|trans({}, 'LiveUXCaptchaBundle', transLocale), 'widget.turnstile.load_error', 'Security verification could not be loaded. Please refresh the page.') }}"
         {% elseif provider.value == 'altcha' %}
-            data-liveux--captcha-label-idle-value="{{ 'widget.altcha.label_idle'|trans({}, 'LiveUXCaptchaBundle', transLocale) }}"
-            data-liveux--captcha-status-idle-value="{{ 'widget.altcha.status_idle'|trans({}, 'LiveUXCaptchaBundle', transLocale) }}"
-            data-liveux--captcha-label-loading-value="{{ 'widget.altcha.label_loading'|trans({}, 'LiveUXCaptchaBundle', transLocale) }}"
-            data-liveux--captcha-status-loading-value="{{ 'widget.altcha.status_loading'|trans({}, 'LiveUXCaptchaBundle', transLocale) }}"
-            data-liveux--captcha-label-verified-value="{{ 'widget.altcha.label_verified'|trans({}, 'LiveUXCaptchaBundle', transLocale) }}"
-            data-liveux--captcha-status-verified-value="{{ 'widget.altcha.status_verified'|trans({}, 'LiveUXCaptchaBundle', transLocale) }}"
-            data-liveux--captcha-label-error-value="{{ 'widget.altcha.label_error'|trans({}, 'LiveUXCaptchaBundle', transLocale) }}"
-            data-liveux--captcha-status-error-value="{{ 'widget.altcha.status_error'|trans({}, 'LiveUXCaptchaBundle', transLocale) }}"
+            data-liveux--captcha-label-idle-value="{{ _self.tf('widget.altcha.label_idle'|trans({}, 'LiveUXCaptchaBundle', transLocale), 'widget.altcha.label_idle', "I'm not a robot") }}"
+            data-liveux--captcha-status-idle-value="{{ _self.tf('widget.altcha.status_idle'|trans({}, 'LiveUXCaptchaBundle', transLocale), 'widget.altcha.status_idle', 'Click to verify') }}"
+            data-liveux--captcha-label-loading-value="{{ _self.tf('widget.altcha.label_loading'|trans({}, 'LiveUXCaptchaBundle', transLocale), 'widget.altcha.label_loading', 'Verifying...') }}"
+            data-liveux--captcha-status-loading-value="{{ _self.tf('widget.altcha.status_loading'|trans({}, 'LiveUXCaptchaBundle', transLocale), 'widget.altcha.status_loading', 'Running security check') }}"
+            data-liveux--captcha-label-verified-value="{{ _self.tf('widget.altcha.label_verified'|trans({}, 'LiveUXCaptchaBundle', transLocale), 'widget.altcha.label_verified', 'Verified') }}"
+            data-liveux--captcha-status-verified-value="{{ _self.tf('widget.altcha.status_verified'|trans({}, 'LiveUXCaptchaBundle', transLocale), 'widget.altcha.status_verified', 'Security check complete') }}"
+            data-liveux--captcha-label-error-value="{{ _self.tf('widget.altcha.label_error'|trans({}, 'LiveUXCaptchaBundle', transLocale), 'widget.altcha.label_error', 'Verification failed - Try again') }}"
+            data-liveux--captcha-status-error-value="{{ _self.tf('widget.altcha.status_error'|trans({}, 'LiveUXCaptchaBundle', transLocale), 'widget.altcha.status_error', 'Connection or verification error') }}"
             {% set inlineChallenge = this.inlineChallengeJson %}
             {% set challengeUrl = this.challengeUrl %}
             {% if inlineChallenge %}
@@ -91,7 +95,7 @@
         <div data-live-ignore>
             {% if provider.value == 'turnstile' %}
                 <div data-liveux--captcha-target="turnstileBox" class="liveux-captcha__turnstile">
-                    <span class="liveux-captcha__turnstile-loading">{{ 'widget.turnstile.loading'|trans({}, 'LiveUXCaptchaBundle', transLocale) }}</span>
+                    <span class="liveux-captcha__turnstile-loading">{{ _self.tf('widget.turnstile.loading'|trans({}, 'LiveUXCaptchaBundle', transLocale), 'widget.turnstile.loading', 'Loading security verification...') }}</span>
                 </div>
             {% elseif provider.value == 'altcha' %}
                 <button
@@ -122,8 +126,8 @@
                             <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>
                         </span>
                         <span class="liveux-captcha__text">
-                            <span data-liveux--captcha-target="altchaLabel" class="liveux-captcha__label">{{ 'widget.altcha.label_idle'|trans({}, 'LiveUXCaptchaBundle', transLocale) }}</span>
-                            <span data-liveux--captcha-target="altchaStatus" class="liveux-captcha__status" aria-live="polite">{{ 'widget.altcha.status_idle'|trans({}, 'LiveUXCaptchaBundle', transLocale) }}</span>
+                            <span data-liveux--captcha-target="altchaLabel" class="liveux-captcha__label">{{ _self.tf('widget.altcha.label_idle'|trans({}, 'LiveUXCaptchaBundle', transLocale), 'widget.altcha.label_idle', "I'm not a robot") }}</span>
+                            <span data-liveux--captcha-target="altchaStatus" class="liveux-captcha__status" aria-live="polite">{{ _self.tf('widget.altcha.status_idle'|trans({}, 'LiveUXCaptchaBundle', transLocale), 'widget.altcha.status_idle', 'Click to verify') }}</span>
                         </span>
                     </span>
                     <span class="liveux-captcha__badge">

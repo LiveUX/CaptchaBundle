@@ -137,6 +137,22 @@ final readonly class CaptchaVerifier
     }
 
     /**
+     * @internal extracts both the primary/Turnstile token and honeypot value in a single request payload read
+     *
+     * @return array{token: string, honeypot: string}
+     */
+    public function extractRequestFields(Request $request, ?string $tokenField = null, ?string $honeypotField = null): array
+    {
+        $payload = $this->payloadOf($request);
+        [$activeTokenField, $token] = $this->extractTokenFromPayload($payload, $tokenField);
+
+        return [
+            'token' => $token,
+            'honeypot' => $this->extractHoneypotFromRequest($request, $payload, $honeypotField, $activeTokenField),
+        ];
+    }
+
+    /**
      * Safely extracts the honeypot value without throwing BadRequestException on array payloads.
      */
     public function extractHoneypotValue(Request $request, ?string $honeypotField = null, ?string $tokenField = null): string

@@ -213,7 +213,7 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
                     continue;
                 }
 
-                if ($child->getConfig()->getType()->getInnerType() instanceof CaptchaType) {
+                if (self::isCaptchaForm($child)) {
                     $data = $isArray ? $data : [];
                     $isArray = true;
                     $data[$name] = '';
@@ -805,7 +805,7 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
         if ($form->isDisabled()) {
             return false;
         }
-        if ($form->getConfig()->getType()->getInnerType() instanceof CaptchaType) {
+        if (self::isCaptchaForm($form)) {
             return true;
         }
         if (!$form->getConfig()->getCompound()) {
@@ -813,6 +813,17 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
         }
 
         return self::scanCaptchaDescendants($form, $includePrototypes, $probedTypes, $hitDepthLimit, $probeDepth);
+    }
+
+    private static function isCaptchaForm(FormInterface $form): bool
+    {
+        for ($type = $form->getConfig()->getType(); $type !== null; $type = $type->getParent()) {
+            if ($type->getInnerType() instanceof CaptchaType) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /**

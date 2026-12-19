@@ -1409,6 +1409,80 @@ test('Stimulus controller executes solveAltcha, #setToken, reset, and disconnect
         }
     }
 
+    // 14. Clean Turbo 8 morph (_onTurboMorphElement without serverErrorValue) must clear stale _preserveResetError and error UI
+    {
+        const tm2Root = createElementMock();
+        const tm2Msg = createElementMock();
+        tm2Msg.hidden = true;
+        const tm2Token = createElementMock();
+        const tm2Ctrl = new sandbox.CaptchaController(tm2Root);
+        tm2Ctrl.providerValue = 'altcha';
+        tm2Ctrl.modeValue = 'checkbox';
+        tm2Ctrl.hasTokenInputTarget = true;
+        tm2Ctrl.tokenInputTarget = tm2Token;
+        tm2Ctrl.hasMessageTarget = true;
+        tm2Ctrl.messageTarget = tm2Msg;
+        tm2Ctrl.connect();
+        tm2Ctrl.hasServerErrorValue = true;
+        tm2Ctrl.serverErrorValue = 'Security verification failed.';
+        tm2Ctrl.resetNonceValueChanged('n-morph-1');
+        assert.equal(tm2Ctrl._preserveResetError, true);
+        assert.equal(tm2Msg.textContent, 'Security verification failed.');
+        // Clean Turbo 8 morph omits serverErrorValue
+        tm2Ctrl.serverErrorValue = '';
+        tm2Ctrl.serverErrorValueChanged('');
+        tm2Ctrl._onTurboMorphElement({ target: tm2Root });
+        await new Promise((r) => queueMicrotask(r));
+        assert.equal(tm2Ctrl._preserveResetError, false, 'Clean Turbo 8 morph must clear stale _preserveResetError');
+        assert.equal(tm2Root.classList.contains('liveux-captcha--error'), false, 'Clean Turbo 8 morph must remove liveux-captcha--error');
+        assert.equal(tm2Msg.textContent, '', 'Clean Turbo 8 morph must clear stale error message');
+        assert.equal(tm2Msg.hidden, true);
+        tm2Ctrl.disconnect();
+    }
+
+    // 15. _onTurboResume must NOT repeatedly retry a failed Turnstile mount on unrelated turbo:load / turbo:render / turbo:morph events
+    {
+        let renderAttempts = 0;
+        const prevTsFail = sandbox.window.turnstile;
+        sandbox.window.turnstile = {
+            render: () => {
+                renderAttempts += 1;
+                return undefined;
+            },
+            remove: () => {},
+            reset: () => {},
+        };
+        const tfRoot = createElementMock();
+        const tfBox = createElementMock();
+        tfBox.replaceChildren = () => {};
+        const tfToken = createElementMock();
+        const tfCtrl = new sandbox.CaptchaController(tfRoot);
+        tfCtrl.providerValue = 'turnstile';
+        tfCtrl.hasSiteKeyValue = true;
+        tfCtrl.siteKeyValue = '1x00000000000000000000AA';
+        tfCtrl.hasTurnstileBoxTarget = true;
+        tfCtrl.turnstileBoxTarget = tfBox;
+        tfCtrl.hasTokenInputTarget = true;
+        tfCtrl.tokenInputTarget = tfToken;
+        tfCtrl.connect();
+        await new Promise((r) => setTimeout(r, 0));
+        assert.equal(renderAttempts, 1);
+        assert.equal(tfCtrl._turnstileFailed, true);
+        // Unrelated turbo:load / turbo:render / turbo:morph must NOT re-attempt mounting Turnstile
+        documentListeners.get('turbo:load')();
+        documentListeners.get('turbo:render')();
+        documentListeners.get('turbo:morph')();
+        await new Promise((r) => setTimeout(r, 0));
+        assert.equal(renderAttempts, 1, 'Failed Turnstile mount must not retry on unrelated turbo:load/render/morph events');
+        // After turbo:before-cache clears _turnstileFailed, returning via turbo:load DOES recover
+        documentListeners.get('turbo:before-cache')();
+        documentListeners.get('turbo:load')();
+        await new Promise((r) => setTimeout(r, 0));
+        assert.equal(renderAttempts, 2, 'Turnstile must still recover on turbo:load after turbo:before-cache');
+        tfCtrl.disconnect();
+        sandbox.window.turnstile = prevTsFail;
+    }
+
     // Checkbox mode: clicking Submit while solveAltcha() is actively in-flight must await completion and call requestSubmit() without error flash
     const formListeners = new Map();
     let requestSubmitCount = 0;
