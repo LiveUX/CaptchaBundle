@@ -449,6 +449,15 @@ final class CaptchaType extends AbstractType
         $resolver->setNormalizer('theme', $normalizeEnum);
         $resolver->setAllowedValues('turnstile_size', $allowEnum(['normal', 'compact', 'flexible']));
         $resolver->setNormalizer('turnstile_size', $normalizeEnum);
+        $resolver->setNormalizer('locale', static function (Options $options, ?string $v): ?string {
+            if ($v === null) {
+                return null;
+            }
+
+            $clean = trim($v);
+
+            return $clean !== '' ? $clean : null;
+        });
         $resolver->setAllowedValues('compound', [false]);
         $resolver->setAllowedValues('inherit_data', [false]);
     }

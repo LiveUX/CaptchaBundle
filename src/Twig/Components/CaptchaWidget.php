@@ -241,6 +241,28 @@ final class CaptchaWidget
         return in_array($candidate, ['normal', 'compact', 'flexible'], true) ? $candidate : 'normal';
     }
 
+    public function getResolvedLocale(): ?string
+    {
+        if ($this->locale === null) {
+            return null;
+        }
+
+        $clean = trim($this->locale);
+
+        return $clean !== '' ? $clean : null;
+    }
+
+    public function getResolvedTranslationLocale(): ?string
+    {
+        $clean = $this->getResolvedLocale();
+        if ($clean === null || strtolower($clean) === 'auto') {
+            return null;
+        }
+
+        // Matches Symfony LocaleFallbackProvider::validateLocale() so invalid locale strings never throw HTTP 500.
+        return preg_match('/^[a-z0-9@_\.\-]+\z/i', $clean) === 1 ? $clean : null;
+    }
+
     public function isInlineChallengeEnabled(): bool
     {
         return $this->inlineChallenge ?? $this->defaultInlineChallenge;

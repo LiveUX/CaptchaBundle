@@ -1423,42 +1423,44 @@
       function loadTurnstile() {
         if (window.turnstile) return Promise.resolve(window.turnstile);
         if (turnstilePromise) return turnstilePromise;
-        turnstilePromise = new Promise((resolve, reject) => {
+        let settledRejected = false;
+        const promise = new Promise((resolve, reject) => {
           const s = document.createElement('script');
           let settled = false;
-          const watchdog = setTimeout(() => {
+          const fail = (err) => {
             if (settled) return;
             settled = true;
+            settledRejected = true;
+            clearTimeout(watchdog);
             turnstilePromise = null;
             s.remove();
-            reject(new Error('Load timeout'));
-          }, 15000);
-          s.src = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit';
-          s.async = true;
-          s.defer = true;
+            reject(err);
+          };
+          const watchdog = setTimeout(() => fail(new Error('Load timeout')), 15000);
           s.onload = () => {
             if (settled) return;
-            settled = true;
-            clearTimeout(watchdog);
             if (window.turnstile) {
+              settled = true;
+              clearTimeout(watchdog);
               resolve(window.turnstile);
             } else {
-              turnstilePromise = null;
-              s.remove();
-              reject(new Error('No turnstile'));
+              fail(new Error('No turnstile'));
             }
           };
-          s.onerror = () => {
-            if (settled) return;
-            settled = true;
-            clearTimeout(watchdog);
-            turnstilePromise = null;
-            s.remove();
-            reject(new Error('Load error'));
-          };
-          document.head.appendChild(s);
+          s.onerror = () => fail(new Error('Load error'));
+          try {
+            s.src = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit';
+            s.async = true;
+            s.defer = true;
+            document.head.appendChild(s);
+          } catch (err) {
+            fail(err instanceof Error ? err : new Error('Load error'));
+          }
         });
-        return turnstilePromise;
+        if (!settledRejected) {
+          turnstilePromise = promise;
+        }
+        return promise;
       }
 
       function showAlert(type, message) {
@@ -2076,10 +2078,12 @@
             sigKey = decoded.signature;
           }
         } catch {}
+        const seq = mountSeq;
         // First call consumes it if not yet consumed; second call demonstrates replay rejection
         if (!state.usedSignatures.has(sigKey)) {
           await handleVerifySubmit('login', token);
         }
+        if (seq !== mountSeq) return;
         await handleVerifySubmit('login', token);
       });
 

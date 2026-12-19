@@ -2317,6 +2317,59 @@ final class CaptchaSecurityHardeningTest extends TestCase
         );
     }
 
+    public function testPrivateHelpersRedactSensitiveParametersAndWidgetLocaleSanitizesSafely(): void
+    {
+        // 1. Private helper methods receiving Turnstile secret/token or ALTCHA payload must use #[\SensitiveParameter].
+        $sendWithRetryParam = (new \ReflectionMethod(TurnstileService::class, 'sendWithRetry'))->getParameters()[0];
+        self::assertNotEmpty(
+            $sendWithRetryParam->getAttributes(\SensitiveParameter::class),
+            'TurnstileService::sendWithRetry($body) must be marked #[\SensitiveParameter] to prevent secret leakage in stack traces.',
+        );
+
+        $decodePayloadParam = (new \ReflectionMethod(AltchaService::class, 'decodePayload'))->getParameters()[0];
+        self::assertNotEmpty(
+            $decodePayloadParam->getAttributes(\SensitiveParameter::class),
+            'AltchaService::decodePayload($payloadBase64) must be marked #[\SensitiveParameter].',
+        );
+
+        // 2. CaptchaWidget::$locale must trim whitespace, treat "" as null, and never pass "auto" or invalid locale strings to Translator.
+        $settings = new CaptchaSettings(provider: CaptchaProvider::ALTCHA, altchaDifficulty: 5000, enabledForms: ['*']);
+        $widget = new CaptchaWidget(new StaticCaptchaSettingsProvider($settings), new AltchaService('strong-secret', new ArrayAdapter(), 600));
+        $widget->form = 'contact';
+
+        $widget->locale = ' tr ';
+        self::assertSame('tr', $widget->getResolvedLocale());
+        self::assertSame('tr', $widget->getResolvedTranslationLocale());
+
+        $widget->locale = '   ';
+        self::assertNull($widget->getResolvedLocale(), 'Blank locale must fall back to null so template uses app.request.locale.');
+        self::assertNull($widget->getResolvedTranslationLocale());
+
+        $widget->locale = 'AUTO';
+        self::assertSame('AUTO', $widget->getResolvedLocale(), 'Turnstile supports locale="auto" explicitly.');
+        self::assertNull($widget->getResolvedTranslationLocale(), 'locale="auto" must not be passed to Symfony Translator.');
+
+        $widget->locale = 'tr/../../evil';
+        self::assertSame('tr/../../evil', $widget->getResolvedLocale());
+        self::assertNull($widget->getResolvedTranslationLocale(), 'Invalid Symfony locale characters must fall back to null instead of throwing HTTP 500.');
+
+        // 3. CaptchaType normalizes padded/blank locale options to trimmed string or null.
+        $verifier = new CaptchaVerifier(
+            new StaticCaptchaSettingsProvider($settings),
+            new AltchaService('strong-secret', new ArrayAdapter(), 600),
+            new TurnstileService(),
+        );
+        $formFactory = Forms::createFormFactoryBuilder()
+            ->addExtension(new PreloadedExtension([new CaptchaType($verifier, new RequestStack())], []))
+            ->getFormFactory();
+
+        $trimmedForm = $formFactory->create(CaptchaType::class, null, ['form_code' => 'contact', 'locale' => ' tr_TR ']);
+        self::assertSame('tr_TR', $trimmedForm->getConfig()->getOption('locale'));
+
+        $blankForm = $formFactory->create(CaptchaType::class, null, ['form_code' => 'contact', 'locale' => '   ']);
+        self::assertNull($blankForm->getConfig()->getOption('locale'));
+    }
+
     /**
      * @param array{algorithm: string, challenge: string, maxnumber: int, salt: string, signature: string} $challenge
      */

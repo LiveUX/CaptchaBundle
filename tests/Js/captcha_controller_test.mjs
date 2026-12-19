@@ -631,6 +631,199 @@ test('Stimulus controller executes solveAltcha, #setToken, reset, and disconnect
     assert.equal(tsMsg.textContent, '', 'Failed Turnstile mount must not duplicate a second contradictory missing-token banner below turnstileBox');
     tsCtrl.disconnect();
 
+    // Turnstile remount via siteKeyValueChanged() / themeValueChanged() / empty siteKey must invalidate stale widget callbacks
+    const remountCallbacks = [];
+    let remountIdCounter = 0;
+    const prevTsForRemount = sandbox.window.turnstile;
+    sandbox.window.turnstile = {
+        render: (_box, opts) => {
+            remountIdCounter += 1;
+            remountCallbacks.push(opts);
+            return `ts-remount-${remountIdCounter}`;
+        },
+        reset: () => {},
+        remove: () => {},
+    };
+    const remountRoot = createElementMock();
+    const remountBox = createElementMock();
+    remountBox.replaceChildren = () => {};
+    const remountToken = createElementMock();
+    const remountCtrl = new sandbox.CaptchaController(remountRoot);
+    remountCtrl.providerValue = 'turnstile';
+    remountCtrl.formValue = 'login';
+    remountCtrl.themeValue = 'light';
+    remountCtrl.hasSiteKeyValue = true;
+    remountCtrl.siteKeyValue = '1x00000000000000000000AA';
+    remountCtrl.hasTurnstileBoxTarget = true;
+    remountCtrl.turnstileBoxTarget = remountBox;
+    remountCtrl.hasTokenInputTarget = true;
+    remountCtrl.tokenInputTarget = remountToken;
+    remountCtrl.connect();
+    await new Promise((r) => setTimeout(r, 0));
+    assert.equal(remountCallbacks.length, 1);
+
+    // Trigger remount via siteKeyValueChanged(); old widget A's callbacks must be ignored
+    remountCtrl.siteKeyValue = '2x00000000000000000000AB';
+    remountCtrl.siteKeyValueChanged();
+    await new Promise((r) => setTimeout(r, 0));
+    assert.equal(remountCallbacks.length, 2);
+    remountCallbacks[1].callback('fresh-widget-b-token');
+    assert.equal(remountToken.value, 'fresh-widget-b-token');
+    remountCallbacks[0].callback('stale-widget-a-token');
+    assert.equal(remountToken.value, 'fresh-widget-b-token', 'Stale callback from replaced Turnstile widget A must not overwrite widget B token');
+    remountCallbacks[0]['expired-callback']();
+    assert.equal(remountToken.value, 'fresh-widget-b-token', 'Stale expired-callback from replaced Turnstile widget A must not clear widget B token');
+
+    // Empty siteKey remount must also invalidate widget B callbacks
+    remountCtrl.siteKeyValue = '';
+    remountCtrl.siteKeyValueChanged();
+    await new Promise((r) => setTimeout(r, 0));
+    remountCallbacks[1].callback('stale-widget-b-token');
+    assert.equal(remountToken.value, '', 'Stale callback from removed Turnstile widget B must not overwrite empty-siteKey error state');
+    assert.equal(remountRoot.classList.contains('liveux-captcha--verified'), false);
+    remountCtrl.disconnect();
+    sandbox.window.turnstile = prevTsForRemount;
+
+    // providerValueChanged() must clear _pendingAutoSubmit, _preserveResetError, and _hasActiveServerError
+    let altchaBtnFocusedAfterSwitch = false;
+    const switchRoot = createElementMock();
+    const switchToken = createElementMock();
+    const switchBtn = createElementMock();
+    switchBtn.focus = () => {
+        altchaBtnFocusedAfterSwitch = true;
+    };
+    const switchMsg = createElementMock();
+    switchMsg.hidden = true;
+    const switchFormSubmitHandlers = [];
+    const switchForm = {
+        addEventListener: (t, fn) => {
+            if (t === 'submit') switchFormSubmitHandlers.push(fn);
+        },
+        removeEventListener: () => {},
+    };
+    switchToken.form = switchForm;
+    const switchCtrl = new sandbox.CaptchaController(switchRoot);
+    switchCtrl.providerValue = 'altcha';
+    switchCtrl.modeValue = 'auto';
+    switchCtrl.hasChallengeUrlValue = true;
+    switchCtrl.challengeUrlValue = '/_captcha/altcha-challenge?form=login';
+    switchCtrl.hasTokenInputTarget = true;
+    switchCtrl.tokenInputTarget = switchToken;
+    switchCtrl.hasAltchaButtonTarget = true;
+    switchCtrl.altchaButtonTarget = switchBtn;
+    switchCtrl.hasMessageTarget = true;
+    switchCtrl.messageTarget = switchMsg;
+    const prevFetchForSwitch = sandbox.fetch;
+    sandbox.fetch = (_url, opts) => new Promise((_resolve, reject) => {
+        opts?.signal?.addEventListener('abort', () => reject(new Error('Aborted')));
+    });
+    switchCtrl.connect();
+    switchCtrl._preserveResetError = true;
+    switchCtrl._hasActiveServerError = true;
+    switchFormSubmitHandlers[0]({
+        defaultPrevented: false,
+        preventDefault() { this.defaultPrevented = true; },
+        stopImmediatePropagation() {},
+    });
+    assert.equal(switchCtrl._pendingAutoSubmit, true);
+    switchCtrl.providerValue = 'disabled';
+    switchCtrl.providerValueChanged();
+    await new Promise((r) => setTimeout(r, 0));
+    assert.equal(switchCtrl._pendingAutoSubmit, false, 'providerValueChanged() must reset _pendingAutoSubmit');
+    assert.equal(switchCtrl._preserveResetError, false, 'providerValueChanged() must reset _preserveResetError');
+    assert.equal(switchCtrl._hasActiveServerError, false, 'providerValueChanged() must reset _hasActiveServerError');
+    assert.equal(altchaBtnFocusedAfterSwitch, false, 'Aborting auto-submit via providerValueChanged() must not steal focus onto ALTCHA button');
+    switchCtrl.disconnect();
+    sandbox.fetch = prevFetchForSwitch;
+
+    // Shadow DOM: (1) form="..." must NOT leak across ShadowRoot into light-DOM document.getElementById(),
+    // (2) retargeted liveux:captcha:reset must resolve via composedPath()[0],
+    // (3) #resolveTurnstileTheme() must step out through ShadowRoot.host to enclosing light-DOM dark ancestor.
+    {
+        const origGetById = sandbox.document.getElementById;
+        const lightDomForm = {
+            tagName: 'FORM',
+            addEventListener: () => {},
+            removeEventListener: () => {},
+        };
+        sandbox.document.getElementById = (id) => (id === 'checkout' ? lightDomForm : null);
+        try {
+            const lightDarkWrapper = createElementMock();
+            lightDarkWrapper.setAttribute('data-bs-theme', 'dark');
+            const shadowHost = createElementMock();
+            shadowHost.parentElement = lightDarkWrapper;
+            const isolatedShadowRoot = {
+                nodeType: 11,
+                host: shadowHost,
+                getElementById: () => null,
+                addEventListener: () => {},
+                removeEventListener: () => {},
+            };
+            const shWidget = createElementMock();
+            shWidget.getRootNode = () => isolatedShadowRoot;
+            const shToken = createElementMock();
+            shToken.setAttribute('form', 'checkout');
+            shToken.getRootNode = () => isolatedShadowRoot;
+            const shCtrl = new sandbox.CaptchaController(shWidget);
+            shCtrl.providerValue = 'turnstile';
+            shCtrl.themeValue = 'auto';
+            shCtrl.hasTokenInputTarget = true;
+            shCtrl.tokenInputTarget = shToken;
+            shCtrl.connect();
+            assert.equal(shCtrl._form, null, 'Shadow DOM form="checkout" must not bind to an unrelated light-DOM <form id="checkout">');
+            let shRenderedTheme = null;
+            const prevTsSh = sandbox.window.turnstile;
+            sandbox.window.turnstile = {
+                render: (_b, opts) => {
+                    shRenderedTheme = opts.theme;
+                    return 'wid-shadow-theme';
+                },
+                remove: () => {},
+                reset: () => {},
+            };
+            const shBox = createElementMock();
+            shBox.replaceChildren = () => {};
+            shCtrl.hasSiteKeyValue = true;
+            shCtrl.siteKeyValue = '1x00000000000000000000AA';
+            shCtrl.hasTurnstileBoxTarget = true;
+            shCtrl.turnstileBoxTarget = shBox;
+            shCtrl.themeValueChanged();
+            await new Promise((r) => setTimeout(r, 0));
+            assert.equal(shRenderedTheme, 'dark', '#resolveTurnstileTheme() must cross ShadowRoot.host to detect enclosing light-DOM dark theme');
+            sandbox.window.turnstile = prevTsSh;
+            shCtrl.disconnect();
+
+            // Retargeted liveux:captcha:reset inside Shadow DOM: event.target is shadowHost, composedPath()[0] is innerForm
+            const innerForm = {
+                tagName: 'FORM',
+                contains: (el) => el === shWidget2,
+                addEventListener: () => {},
+                removeEventListener: () => {},
+            };
+            const shWidget2 = createElementMock();
+            shWidget2.closest = (sel) => (sel === 'form' ? innerForm : null);
+            const shToken2 = createElementMock();
+            shToken2.form = innerForm;
+            shToken2.value = 'solved-in-shadow';
+            const shCtrl2 = new sandbox.CaptchaController(shWidget2);
+            shCtrl2.providerValue = 'altcha';
+            shCtrl2.modeValue = 'checkbox';
+            shCtrl2.hasTokenInputTarget = true;
+            shCtrl2.tokenInputTarget = shToken2;
+            shCtrl2.connect();
+            shToken2.value = 'solved-in-shadow';
+            shCtrl2._onReset({
+                target: shadowHost,
+                composedPath: () => [innerForm, isolatedShadowRoot, shadowHost, sandbox.window],
+                detail: {},
+            });
+            assert.equal(shToken2.value, '', 'Shadow DOM liveux:captcha:reset retargeted to shadowHost must reset widget via composedPath()[0]');
+            shCtrl2.disconnect();
+        } finally {
+            sandbox.document.getElementById = origGetById;
+        }
+    }
+
     // Checkbox mode: clicking Submit while solveAltcha() is actively in-flight must await completion and call requestSubmit() without error flash
     const formListeners = new Map();
     let requestSubmitCount = 0;
@@ -3655,4 +3848,6 @@ test('Interactive playground index.html cancels in-flight ALTCHA worker solves o
     assert.match(playgroundHtml, /ts\.render\(box, tsOptions\)[\s\S]{0,160}state\.turnstileWidgetId =/, 'index.html must validate ts.render() return value before assigning state.turnstileWidgetId');
     assert.equal(playgroundHtml.includes("id === undefined || id === null || id === ''"), true, 'index.html must reject empty/null/undefined Turnstile widget IDs');
     assert.equal(playgroundHtml.includes('.innerHTML'), false, 'index.html must not assign .innerHTML so it stays compatible with strict Trusted Types');
+    assert.match(playgroundHtml, /try\s*\{[\s\S]{0,200}s\.src\s*=/, 'index.html loadTurnstile() must wrap s.src assignment in try/catch to prevent watchdog timer leak and poisoned promise under Trusted Types');
+    assert.match(playgroundHtml, /simReplayBtn[\s\S]{0,650}const seq = mountSeq;[\s\S]{0,300}if \(seq !== mountSeq\) return;/, 'index.html #simReplayBtn must guard its second handleVerifySubmit() with mountSeq check');
 });

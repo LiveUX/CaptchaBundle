@@ -317,7 +317,7 @@ Herhangi bir `<form>` etiketinin içine `<twig:LiveUX:CaptchaWidget />` eklemeni
 | `theme` | `string\|null` | `widget.theme` (`auto`) | Renk şeması: `auto`, `light` veya `dark`. |
 | `turnstileSize` | `string\|null` | `widget.turnstile_size` (`normal`) | Turnstile boyutu: `normal`, `compact` veya `flexible`. |
 | `inlineChallenge` | `bool\|null` | `altcha.inline_challenge` (`true`) | ALTCHA bulmacasını HTML'e gömer (HTTP önbellekli sayfalarda `false` yapın). |
-| `locale` | `string\|null` | Mevcut istek dili | Turnstile'a gönderilecek dil kodu (ör. `tr`, `en`). |
+| `locale` | `string\|null` | Mevcut istek dili | Widget çevirileri ve Cloudflare Turnstile için kullanılacak dil kodu (ör. `tr`, `en` veya Turnstile için `auto`). |
 | `class` | `string` | `''` | En dıştaki kapsayıcı `<div>` elemanına eklenecek ek CSS sınıfları. |
 | `tokenName` | `string\|null` | `null` | Gizli token `<input name="...">` adını geçersiz kılar (`CaptchaType` tarafından kullanılır). |
 | `formAttr` | `string\|null` | `null` | Gizli token ve honeypot alanlarını form dışındaki bir `<form id="...">` elemanına bağlar (Symfony Form `form_attr` kullanıldığında otomatik atanır). |

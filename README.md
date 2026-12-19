@@ -317,7 +317,7 @@ Place `<twig:LiveUX:CaptchaWidget />` inside any `<form>` tag:
 | `theme` | `string\|null` | `widget.theme` (`auto`) | Color scheme: `auto`, `light`, or `dark`. |
 | `turnstileSize` | `string\|null` | `widget.turnstile_size` (`normal`) | Cloudflare Turnstile size: `normal`, `compact`, or `flexible`. |
 | `inlineChallenge` | `bool\|null` | `altcha.inline_challenge` (`true`) | Embed signed ALTCHA challenge in HTML (`false` for HTTP-cached pages). |
-| `locale` | `string\|null` | Current request locale | Language code passed to Turnstile (e.g. `en`, `tr`). |
+| `locale` | `string\|null` | Current request locale | Language code used for widget translations and Cloudflare Turnstile (e.g. `en`, `tr`, or `auto` for Turnstile). |
 | `class` | `string` | `''` | Extra CSS classes added to the outer wrapper element. |
 | `tokenName` | `string\|null` | `null` | Overrides the hidden token `<input name="...">` (used by `CaptchaType`). |
 | `formAttr` | `string\|null` | `null` | Associates the hidden token and honeypot inputs with an external `<form id="...">` (set automatically when Symfony Form `form_attr` is used). |

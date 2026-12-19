@@ -215,7 +215,7 @@ final readonly class TurnstileService
      *
      * @return array{status: int, content: string}|null
      */
-    private function sendWithRetry(array $body, float $timeout): ?array
+    private function sendWithRetry(#[\SensitiveParameter] array $body, float $timeout): ?array
     {
         if ($this->httpClient === null) {
             return null;

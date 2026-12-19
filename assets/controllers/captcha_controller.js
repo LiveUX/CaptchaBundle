@@ -683,6 +683,9 @@ export default class extends Controller {
     providerValueChanged() {
         if (this._disconnected === false) {
             this._cachedForTurbo = false;
+            this._pendingAutoSubmit = false;
+            this._preserveResetError = false;
+            this._hasActiveServerError = false;
             this.#disarmAutoFocusListeners();
             this._mountGen = (this._mountGen || 0) + 1;
             this._mountingTurnstile = false;
@@ -968,7 +971,7 @@ export default class extends Controller {
                     return;
                 }
             } else {
-                const target = event?.target;
+                const target = (typeof event?.composedPath === 'function' ? event.composedPath()[0] : null) || event?.target;
                 if (
                     target
                     && target !== window
@@ -1990,11 +1993,18 @@ export default class extends Controller {
             return configured;
         }
         const visited = new Set();
-        for (let cur = this.element; cur && !visited.has(cur); cur = getParentElement(cur)) {
+        for (let cur = this.element; cur && !visited.has(cur); ) {
             visited.add(cur);
             const explicit = this.#extractElementTheme(cur);
             if (explicit) {
                 return explicit;
+            }
+            const nextParent = getParentElement(cur);
+            if (nextParent) {
+                cur = nextParent;
+            } else {
+                const root = getCustomRootNode(cur);
+                cur = root && root.host ? root.host : null;
             }
         }
         const closestFn = getUnclobberedMethod(this.element, 'closest', typeof Element !== 'undefined' ? Element : null);
@@ -2065,10 +2075,9 @@ export default class extends Controller {
             if (explicitFormId !== '') {
                 const customRoot = getCustomRootNode(this.hasTokenInputTarget ? this.tokenInputTarget : this.element)
                     || getCustomRootNode(this.element);
-                const shadowById = (customRoot && typeof customRoot.getElementById === 'function')
-                    ? customRoot.getElementById(explicitFormId)
-                    : null;
-                const byId = shadowById || docCall('getElementById', typeof Document !== 'undefined' ? Document : null, explicitFormId);
+                const byId = customRoot
+                    ? (typeof customRoot.getElementById === 'function' ? customRoot.getElementById(explicitFormId) : null)
+                    : docCall('getElementById', typeof Document !== 'undefined' ? Document : null, explicitFormId);
                 if (byId && String(getUnclobberedProp(byId, 'tagName', elemProto) || '').toUpperCase() === 'FORM') {
                     return byId;
                 }
@@ -2212,6 +2221,8 @@ export default class extends Controller {
             this._remountTurnstileQueued = true;
             return;
         }
+        // Increment mount generation on every mount/remount so stale callbacks from replaced or removed widgets are ignored.
+        const gen = (this._mountGen = (this._mountGen || 0) + 1);
         // Clear any browser-restored or pre-reparent token immediately so forms cannot submit a stale token while api.js loads.
         this.element.classList.remove('liveux-captcha--verified');
         this.#setToken('');
@@ -2222,7 +2233,6 @@ export default class extends Controller {
             return;
         }
 
-        const gen = this._mountGen;
         this._mountingTurnstile = true;
         this._remountTurnstileQueued = false;
         try {

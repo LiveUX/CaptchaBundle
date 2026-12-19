@@ -156,7 +156,7 @@ final readonly class AltchaService
     /**
      * @return array{algorithm: string, challenge: string, number: int, salt: string, signature: string, expiresAt: int, scoped: bool}|null
      */
-    private function decodePayload(string $payloadBase64): ?array
+    private function decodePayload(#[\SensitiveParameter] string $payloadBase64): ?array
     {
         $clean = trim($payloadBase64);
         if ($clean === '' || strlen($clean) > 4096) {
