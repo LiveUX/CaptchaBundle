@@ -1193,7 +1193,8 @@ export default class extends Controller {
                     const submittedChallenge = this._lastInlineChallenge;
                     queueMicrotask(() => {
                         if (
-                            !BLOCKED_SUBMIT_EVENTS.has(event)
+                            !event.defaultPrevented
+                            && !BLOCKED_SUBMIT_EVENTS.has(event)
                             && this._inlineChallengeUsed
                             && this._lastInlineChallenge === submittedChallenge
                         ) {

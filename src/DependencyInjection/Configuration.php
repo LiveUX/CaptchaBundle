@@ -123,6 +123,7 @@ final class Configuration implements ConfigurationInterface
                         if (is_string($v) && self::isEnvPlaceholder($v)) {
                             return $v;
                         }
+                        // Reachable via ValidateEnvPlaceholdersPass when env placeholders resolve to null or empty string.
                         if ($v === null || $v === '') {
                             throw new UnsetKeyException('Unset empty enabled_forms entry.');
                         }
@@ -170,6 +171,7 @@ final class Configuration implements ConfigurationInterface
                         if (is_string($v) && self::isEnvPlaceholder($v)) {
                             return $v;
                         }
+                        // Reachable via ValidateEnvPlaceholdersPass when env placeholders resolve to null or empty string.
                         if ($v === null || $v === '') {
                             throw new UnsetKeyException('Unset empty login_routes entry.');
                         }
@@ -280,6 +282,7 @@ final class Configuration implements ConfigurationInterface
                         if (is_string($v) && self::isEnvPlaceholder($v)) {
                             return $v;
                         }
+                        // Reachable via ValidateEnvPlaceholdersPass when env placeholders resolve to null or empty string.
                         if ($v === null || $v === '') {
                             throw new UnsetKeyException('Unset empty allowed_hostnames entry.');
                         }

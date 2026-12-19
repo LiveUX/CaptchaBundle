@@ -1040,7 +1040,27 @@ test('Stimulus controller executes solveAltcha, #setToken, reset, and disconnect
         assert.equal(formNoValidateEvent.defaultPrevented, false, 'formnovalidate submitter (e.g. FormFlow Previous/Reset button) must not be blocked client-side');
         assert.equal(w1._inlineChallengeSubmitted, false, 'formnovalidate navigation submit must not mark inline challenge as spent');
 
+        // A non-LiveUX bubble-phase submit listener calling event.preventDefault() must NOT mark w1 inline challenge as spent
         w2Token.value = 'solved-w2';
+        w1._inlineChallengeSubmitted = false;
+        const externalCancelEvent = {
+            defaultPrevented: false,
+            preventDefault() {
+                this.defaultPrevented = true;
+            },
+            stopImmediatePropagation() {
+                this._stopped = true;
+            },
+        };
+        for (const fn of multiSubmitListeners) {
+            if (externalCancelEvent._stopped) break;
+            fn(externalCancelEvent);
+        }
+        // Simulate a bubble-phase listener cancelling the submit after capture-phase _onFormSubmit ran
+        externalCancelEvent.preventDefault();
+        await new Promise((r) => queueMicrotask(r));
+        assert.equal(w1._inlineChallengeSubmitted, false, 'External submit listener calling preventDefault() must not mark inline challenge as spent');
+
         const okEvent = {
             defaultPrevented: false,
             preventDefault() {
