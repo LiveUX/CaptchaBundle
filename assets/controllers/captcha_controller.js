@@ -295,13 +295,7 @@ function loadTurnstileScript() {
             try {
                 script.src = TURNSTILE_SCRIPT_SRC;
             } catch {
-                if (staleScript) {
-                    targetScript = staleScript;
-                    getUnclobberedMethod(targetScript, 'addEventListener', evtProto)?.call(targetScript, 'load', finishResolve, { once: true });
-                    getUnclobberedMethod(targetScript, 'addEventListener', evtProto)?.call(targetScript, 'error', () => finishReject(targetScript), { once: true });
-                    return;
-                }
-                finishReject(script);
+                finishReject(staleScript);
                 return;
             }
             if (staleScript) {

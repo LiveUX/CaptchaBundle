@@ -3118,6 +3118,34 @@ test('Stimulus controller executes solveAltcha, #setToken, reset, and disconnect
             await new Promise((r) => setTimeout(r, 0));
             assert.equal(ttServerCtrl._widgetId, 'wid-tt-server', 'Turnstile must mount cleanly once server-rendered script fires load');
             ttServerCtrl.disconnect();
+
+            // (c) Stale/errored <script> under Trusted Types (readyState="complete", script.src throws) must reject immediately instead of hanging 15s
+            sandbox.window.turnstile = undefined;
+            sandbox.window.__liveuxCaptchaTurnstilePromise = null;
+            sandbox.document.readyState = 'complete';
+            const staleErrListeners = new Map();
+            const staleErrScript = {
+                tagName: 'SCRIPT',
+                dataset: { liveuxTurnstile: 'error' },
+                parentNode: { removeChild: () => {} },
+                addEventListener: (type, fn) => staleErrListeners.set(type, fn),
+            };
+            sandbox.document.querySelector = (sel) => (sel.includes('challenges.cloudflare.com/turnstile') ? staleErrScript : null);
+            const ttStaleWidget = createElementMock();
+            const ttStaleBox = createElementMock();
+            ttStaleBox.replaceChildren = () => {};
+            const ttStaleCtrl = new sandbox.CaptchaController(ttStaleWidget);
+            ttStaleCtrl.providerValue = 'turnstile';
+            ttStaleCtrl.hasSiteKeyValue = true;
+            ttStaleCtrl.siteKeyValue = '1x00000000000000000000AA';
+            ttStaleCtrl.hasTurnstileBoxTarget = true;
+            ttStaleCtrl.turnstileBoxTarget = ttStaleBox;
+            ttStaleCtrl.connect();
+            await new Promise((r) => setTimeout(r, 0));
+            assert.equal(sandbox.window.__liveuxCaptchaTurnstilePromise, null, 'Stale Turnstile script under Trusted Types must reject immediately and clear the cached promise');
+            assert.equal(ttStaleCtrl._turnstileFailed, true, 'Stale Turnstile script under Trusted Types must transition to error state immediately');
+            assert.equal(staleErrListeners.size, 0, 'Must not attach dead load/error listeners to an already-settled stale script');
+            ttStaleCtrl.disconnect();
         } finally {
             sandbox.document.querySelector = origQS;
             sandbox.document.querySelectorAll = origQSA;
