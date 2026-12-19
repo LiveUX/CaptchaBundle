@@ -2861,7 +2861,12 @@ final class CaptchaSecurityHardeningTest extends TestCase
 
         // 11. CaptchaBundle::loadExtension() skips %env(...)% placeholders during compile-time login_routes conflict checks
         $envContainer = new \Symfony\Component\DependencyInjection\ContainerBuilder(
-            new \Symfony\Component\DependencyInjection\ParameterBag\EnvPlaceholderParameterBag(),
+            new \Symfony\Component\DependencyInjection\ParameterBag\EnvPlaceholderParameterBag([
+                'kernel.environment' => 'test',
+                'kernel.debug' => true,
+                'kernel.build_dir' => sys_get_temp_dir(),
+                'kernel.cache_dir' => sys_get_temp_dir(),
+            ]),
         );
         $bundle = new \LiveUX\CaptchaBundle\CaptchaBundle();
         $envContainer->registerExtension($bundle->getContainerExtension() ?? throw new \RuntimeException('Missing extension'));
