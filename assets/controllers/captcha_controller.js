@@ -2097,7 +2097,7 @@ export default class extends Controller {
         if (el === this._form || el.form === this._form || nodeContains(this._form, el)) {
             return true;
         }
-        if (this._formId !== '') {
+        if (this._formId !== '' && getCustomRootNode(el) === getCustomRootNode(this._form)) {
             const elemProto = typeof Element !== 'undefined' ? Element : null;
             const rawAttr = getUnclobberedMethod(el, 'getAttribute', elemProto)?.call(el, 'form');
             if (typeof rawAttr === 'string' && rawAttr.trim() === this._formId) {

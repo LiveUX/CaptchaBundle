@@ -819,6 +819,45 @@ test('Stimulus controller executes solveAltcha, #setToken, reset, and disconnect
             });
             assert.equal(shToken2.value, '', 'Shadow DOM liveux:captcha:reset retargeted to shadowHost must reset widget via composedPath()[0]');
             shCtrl2.disconnect();
+
+            // Cross-ShadowRoot focusin isolation: focusing <input form="checkout"> inside an open ShadowRoot must NOT trigger auto-solve on a light-DOM <form id="checkout">
+            const lightCheckoutForm = {
+                id: 'checkout',
+                tagName: 'FORM',
+                contains: () => false,
+                addEventListener: () => {},
+                removeEventListener: () => {},
+            };
+            const lightWidget = createElementMock();
+            lightWidget.closest = (sel) => (sel === 'form' ? lightCheckoutForm : null);
+            const lightToken = createElementMock();
+            lightToken.form = lightCheckoutForm;
+            const lightCtrl = new sandbox.CaptchaController(lightWidget);
+            lightCtrl.providerValue = 'altcha';
+            lightCtrl.modeValue = 'auto';
+            lightCtrl.hasChallengeUrlValue = false;
+            lightCtrl.hasChallengeValue = true;
+            lightCtrl.challengeValue = JSON.stringify({
+                algorithm: 'SHA-256',
+                challenge: crypto.createHash('sha256').update(`aabbccddeeff001122334455?expires=${Math.floor(Date.now() / 1000) + 300}&s=1&` + 2).digest('hex'),
+                maxnumber: 50,
+                salt: `aabbccddeeff001122334455?expires=${Math.floor(Date.now() / 1000) + 300}&s=1&`,
+                signature: signatureHex,
+            });
+            lightCtrl.hasTokenInputTarget = true;
+            lightCtrl.tokenInputTarget = lightToken;
+            lightCtrl.connect();
+            const shadowForeignInput = createElementMock();
+            shadowForeignInput.setAttribute('form', 'checkout');
+            shadowForeignInput.getRootNode = () => isolatedShadowRoot;
+            const docFocusFn = documentListeners.get('focusin');
+            assert.equal(typeof docFocusFn, 'function');
+            docFocusFn({
+                target: shadowHost,
+                composedPath: () => [shadowForeignInput, isolatedShadowRoot, shadowHost, sandbox.document],
+            });
+            assert.equal(lightCtrl._solvePromise, null, 'Focusing <input form="checkout"> inside an unrelated ShadowRoot must not trigger auto-solve on light-DOM <form id="checkout">');
+            lightCtrl.disconnect();
         } finally {
             sandbox.document.getElementById = origGetById;
         }
