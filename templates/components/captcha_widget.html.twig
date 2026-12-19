@@ -92,7 +92,7 @@
             {% if tokenLiveModel %}data-model="norender|{{ tokenLiveModel }}"{% endif %}
         />
 
-        <div data-live-ignore>
+        <div data-live-ignore data-liveux--captcha-target="body" class="liveux-captcha__body"{% if widgetSkin != 'unstyled' %} hidden="until-found"{% endif %}>
             {% if provider.value == 'turnstile' %}
                 <div data-liveux--captcha-target="turnstileBox" class="liveux-captcha__turnstile">
                     <span class="liveux-captcha__turnstile-loading">{{ _self.tf('widget.turnstile.loading'|trans({}, 'LiveUXCaptchaBundle', transLocale), 'widget.turnstile.loading', 'Loading security verification...') }}</span>

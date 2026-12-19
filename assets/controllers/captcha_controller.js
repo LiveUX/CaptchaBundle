@@ -669,6 +669,7 @@ export default class extends Controller {
     };
 
     static targets = [
+        'body',
         'tokenInput',
         'turnstileBox',
         'altchaButton',
@@ -846,6 +847,202 @@ export default class extends Controller {
         this.messageTarget.hidden = text === '';
     }
 
+    #clearBodyRevealWatchers() {
+        if (this._revealTimer !== null && this._revealTimer !== undefined) {
+            clearTimeout(this._revealTimer);
+            this._revealTimer = null;
+        }
+        if (this._revealLinks && this._revealLinks.length > 0) {
+            const evtProto = typeof EventTarget !== 'undefined' ? EventTarget : null;
+            for (const entry of this._revealLinks) {
+                const rm = getUnclobberedMethod(entry.link, 'removeEventListener', evtProto);
+                if (rm) {
+                    rm.call(entry.link, 'load', entry.onSettled);
+                    rm.call(entry.link, 'error', entry.onSettled);
+                } else if (typeof entry.link.removeEventListener === 'function') {
+                    entry.link.removeEventListener('load', entry.onSettled);
+                    entry.link.removeEventListener('error', entry.onSettled);
+                }
+            }
+            this._revealLinks = [];
+        }
+    }
+
+    #isCaptchaStylesheetApplied() {
+        if (typeof getComputedStyle !== 'function') {
+            return true;
+        }
+        try {
+            return getComputedStyle(this.element).getPropertyValue('--liveux-captcha-styled').trim() === '1';
+        } catch {
+            return true;
+        }
+    }
+
+    #findPendingStylesheetLinks() {
+        const docProto = typeof Document !== 'undefined' ? Document : null;
+        const elemProto = typeof Element !== 'undefined' ? Element : null;
+        const linkProto = typeof HTMLLinkElement !== 'undefined' ? HTMLLinkElement : null;
+        const nodeProto = typeof Node !== 'undefined' ? Node : null;
+        const seen = new Set();
+        const pending = [];
+
+        const inspectList = (list) => {
+            if (!list || typeof list[Symbol.iterator] !== 'function') {
+                return;
+            }
+            for (const link of list) {
+                if (!link || seen.has(link)) {
+                    continue;
+                }
+                seen.add(link);
+                if (link.tagName && String(link.tagName).toUpperCase() !== 'LINK') {
+                    continue;
+                }
+                const relRaw = getUnclobberedMethod(link, 'getAttribute', elemProto)?.call(link, 'rel') ?? link.rel;
+                if (typeof relRaw !== 'string') {
+                    continue;
+                }
+                const relTokens = relRaw.toLowerCase().trim().split(/\s+/);
+                if (!relTokens.includes('stylesheet') || relTokens.includes('alternate')) {
+                    continue;
+                }
+                if (Boolean(getUnclobberedProp(link, 'disabled', linkProto))) {
+                    continue;
+                }
+                const hrefRaw = getUnclobberedMethod(link, 'getAttribute', elemProto)?.call(link, 'href') ?? link.href;
+                if (typeof hrefRaw !== 'string' || hrefRaw.trim() === '') {
+                    continue;
+                }
+                const mediaRaw = getUnclobberedMethod(link, 'getAttribute', elemProto)?.call(link, 'media') ?? link.media;
+                if (typeof mediaRaw === 'string') {
+                    const media = mediaRaw.trim();
+                    const lowerMedia = media.toLowerCase();
+                    if (media !== '' && lowerMedia !== 'all' && lowerMedia !== 'screen') {
+                        if (typeof matchMedia !== 'function') {
+                            continue;
+                        }
+                        try {
+                            if (!matchMedia(media).matches) {
+                                continue;
+                            }
+                        } catch {
+                            continue;
+                        }
+                    }
+                }
+                const sheet = getUnclobberedProp(link, 'sheet', linkProto);
+                if (sheet !== null && sheet !== undefined) {
+                    continue;
+                }
+                pending.push(link);
+            }
+        };
+
+        inspectList(docCall('querySelectorAll', docProto, 'link[rel]'));
+
+        const root = getUnclobberedMethod(this.element, 'getRootNode', nodeProto)?.call(this.element);
+        if (root && root !== document) {
+            const rootProto = typeof ShadowRoot !== 'undefined' ? ShadowRoot : null;
+            const rootQsa = getUnclobberedMethod(root, 'querySelectorAll', rootProto);
+            if (rootQsa) {
+                inspectList(rootQsa.call(root, 'link[rel]'));
+            }
+        }
+
+        return pending;
+    }
+
+    #revealBody(allowDeferredRescan = true) {
+        if (!this.hasBodyTarget) {
+            return;
+        }
+        const body = this.bodyTarget;
+        const elemProto = typeof Element !== 'undefined' ? Element : null;
+        const hasHiddenAttr = Boolean(
+            body.hidden
+            || getUnclobberedMethod(body, 'hasAttribute', elemProto)?.call(body, 'hidden')
+        );
+        if (!hasHiddenAttr) {
+            this.#clearBodyRevealWatchers();
+            return;
+        }
+
+        const unhide = () => {
+            this.#clearBodyRevealWatchers();
+            if (!this._disconnected && this.hasBodyTarget) {
+                this.bodyTarget.hidden = false;
+                getUnclobberedMethod(this.bodyTarget, 'removeAttribute', elemProto)?.call(this.bodyTarget, 'hidden');
+            }
+        };
+
+        if (this.#isCaptchaStylesheetApplied()) {
+            unhide();
+            return;
+        }
+
+        this.#clearBodyRevealWatchers();
+        const pendingLinks = this.#findPendingStylesheetLinks();
+        if (pendingLinks.length === 0) {
+            if (allowDeferredRescan) {
+                this._revealTimer = setTimeout(() => {
+                    this._revealTimer = null;
+                    if (!this._disconnected) {
+                        this.#revealBody(false);
+                    }
+                }, 0);
+                return;
+            }
+            unhide();
+            return;
+        }
+
+        const evtProto = typeof EventTarget !== 'undefined' ? EventTarget : null;
+        const linkProto = typeof HTMLLinkElement !== 'undefined' ? HTMLLinkElement : null;
+        const remaining = new Set(pendingLinks);
+        for (const link of pendingLinks) {
+            const onSettled = () => {
+                remaining.delete(link);
+                if (this._disconnected) {
+                    this.#clearBodyRevealWatchers();
+                    return;
+                }
+                if (this.#isCaptchaStylesheetApplied() || remaining.size === 0) {
+                    unhide();
+                }
+            };
+            const addFn = getUnclobberedMethod(link, 'addEventListener', evtProto);
+            if (addFn) {
+                addFn.call(link, 'load', onSettled, { once: true });
+                addFn.call(link, 'error', onSettled, { once: true });
+            } else if (typeof link.addEventListener === 'function') {
+                link.addEventListener('load', onSettled, { once: true });
+                link.addEventListener('error', onSettled, { once: true });
+            } else {
+                remaining.delete(link);
+                continue;
+            }
+            this._revealLinks.push({ link, onSettled });
+        }
+
+        for (const link of [...remaining]) {
+            const sheet = getUnclobberedProp(link, 'sheet', linkProto);
+            if (sheet !== null && sheet !== undefined) {
+                remaining.delete(link);
+            }
+        }
+        if (this.#isCaptchaStylesheetApplied() || remaining.size === 0) {
+            unhide();
+            return;
+        }
+
+        // Fail-safe so the widget never stays hidden if a stylesheet fails silently or is omitted.
+        this._revealTimer = setTimeout(() => {
+            this._revealTimer = null;
+            unhide();
+        }, 2000);
+    }
+
     connect() {
         this._mountGen = (this._mountGen || 0) + 1;
         this._disconnected = false;
@@ -875,6 +1072,9 @@ export default class extends Controller {
         this._altchaError = false;
         this._submitCheckTimer = null;
         this._resetCheckTimer = null;
+        this._revealTimer = null;
+        this._revealLinks = [];
+        this.#revealBody();
         const elemProto = typeof Element !== 'undefined' ? Element : null;
         const tokenHasAttrFn = this.hasTokenInputTarget ? getUnclobberedMethod(this.tokenInputTarget, 'hasAttribute', elemProto) : null;
         const tokenGetAttrFn = this.hasTokenInputTarget ? getUnclobberedMethod(this.tokenInputTarget, 'getAttribute', elemProto) : null;
@@ -1015,6 +1215,7 @@ export default class extends Controller {
             if (this._disconnected) {
                 return;
             }
+            this.#revealBody();
             const wasCached = this._cachedForTurbo;
             this._cachedForTurbo = false;
             const activeProvider = this.#resolvedProvider();
@@ -1038,9 +1239,17 @@ export default class extends Controller {
             }
         };
         this._onTurboMorphElement = (event) => {
-            if (this._disconnected || (event?.target && event.target !== this.element)) {
+            if (this._disconnected) {
                 return;
             }
+            if (this.hasBodyTarget && event?.target === this.bodyTarget) {
+                this.#revealBody();
+                return;
+            }
+            if (event?.target && event.target !== this.element) {
+                return;
+            }
+            this.#revealBody();
             this._cachedForTurbo = false;
             this._pendingAutoSubmit = false;
             this._turnstileFailed = false;
@@ -1070,6 +1279,7 @@ export default class extends Controller {
                 if (this._disconnected || this._cachedForTurbo) {
                     return;
                 }
+                this.#revealBody();
                 if (this.hasServerErrorValue && this.serverErrorValue) {
                     this._hasActiveServerError = true;
                     this.element.classList.add('liveux-captcha--error');
@@ -1425,6 +1635,7 @@ export default class extends Controller {
             clearTimeout(this._resetCheckTimer);
             this._resetCheckTimer = null;
         }
+        this.#clearBodyRevealWatchers();
         this.#abortInFlight();
         const evtProto = typeof EventTarget !== 'undefined' ? EventTarget : null;
         window.removeEventListener('liveux:captcha:reset', this._onReset);

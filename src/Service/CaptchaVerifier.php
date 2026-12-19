@@ -88,9 +88,9 @@ final readonly class CaptchaVerifier
         ?string $tokenField = null,
         ?string $honeypotField = null,
     ): ?string {
-        $payload = $this->payloadOf($request);
+        ['payload' => $payload, 'unreadableJson' => $unreadableJson] = $this->readPayload($request);
         [$primaryKey, $token] = $this->extractTokenFromPayload($payload, $tokenField);
-        $honeypot = $this->extractHoneypotFromRequest($request, $payload, $honeypotField, $primaryKey);
+        $honeypot = $this->extractHoneypotFromRequest($request, $payload, $honeypotField, $primaryKey, $unreadableJson);
 
         return $this->verify(
             token: $token,
@@ -105,7 +105,8 @@ final readonly class CaptchaVerifier
      */
     public function extractTokenValue(Request $request, ?string $tokenField = null): string
     {
-        [, $token] = $this->extractTokenFromPayload($this->payloadOf($request), $tokenField);
+        ['payload' => $payload] = $this->readPayload($request);
+        [, $token] = $this->extractTokenFromPayload($payload, $tokenField);
 
         return $token;
     }
@@ -143,12 +144,12 @@ final readonly class CaptchaVerifier
      */
     public function extractRequestFields(Request $request, ?string $tokenField = null, ?string $honeypotField = null): array
     {
-        $payload = $this->payloadOf($request);
+        ['payload' => $payload, 'unreadableJson' => $unreadableJson] = $this->readPayload($request);
         [$activeTokenField, $token] = $this->extractTokenFromPayload($payload, $tokenField);
 
         return [
             'token' => $token,
-            'honeypot' => $this->extractHoneypotFromRequest($request, $payload, $honeypotField, $activeTokenField),
+            'honeypot' => $this->extractHoneypotFromRequest($request, $payload, $honeypotField, $activeTokenField, $unreadableJson),
         ];
     }
 
@@ -162,15 +163,21 @@ final readonly class CaptchaVerifier
             throw new \InvalidArgumentException('CAPTCHA token_field must contain 1 to 64 alphanumeric, underscore, or hyphen characters.');
         }
         $primaryKey = $customTokenField !== '' ? $customTokenField : $this->tokenField;
+        ['payload' => $payload, 'unreadableJson' => $unreadableJson] = $this->readPayload($request);
 
-        return $this->extractHoneypotFromRequest($request, $this->payloadOf($request), $honeypotField, $primaryKey);
+        return $this->extractHoneypotFromRequest($request, $payload, $honeypotField, $primaryKey, $unreadableJson);
     }
 
     /**
      * @param array<mixed> $payload
      */
-    private function extractHoneypotFromRequest(Request $request, array $payload, ?string $honeypotField, string $activeTokenField): string
-    {
+    private function extractHoneypotFromRequest(
+        Request $request,
+        array $payload,
+        ?string $honeypotField,
+        string $activeTokenField,
+        bool $unreadableJson = false,
+    ): string {
         $honeypot = $this->extractHoneypotFromPayload($payload, $honeypotField, $activeTokenField);
         if ($honeypot === '') {
             $realIsQuery = \in_array($request->getRealMethod(), ['GET', 'HEAD', 'OPTIONS', 'TRACE'], true);
@@ -185,6 +192,9 @@ final readonly class CaptchaVerifier
                         return $candidate;
                     }
                 }
+            }
+            if ($unreadableJson) {
+                return '__unreadable_json_honeypot__';
             }
         }
 
@@ -224,73 +234,103 @@ final readonly class CaptchaVerifier
     }
 
     /**
-     * Returns form fields, or the decoded JSON body for json_login style requests.
-     * Invalid, oversized, or deeply nested JSON gives an empty payload instead of an exception.
+     * Returns form fields or decoded JSON body for json_login style requests, plus whether a JSON body was rejected
+     * (malformed/conflicting Content-Length, oversized > 64 KB, read error, or invalid/overly nested JSON) so
+     * honeypot-only verification fails closed without throwing exceptions.
      *
-     * @return array<mixed>
+     * @return array{payload: array<mixed>, unreadableJson: bool}
      */
-    private function payloadOf(Request $request): array
+    private function readPayload(Request $request): array
     {
         $essence = self::contentTypeEssence($request);
         $isQueryMethod = \in_array($request->getRealMethod(), ['GET', 'HEAD', 'OPTIONS', 'TRACE'], true)
             || ($request->request->count() === 0 && \in_array($request->getMethod(), ['GET', 'HEAD'], true));
         if (!$this->isJsonRequest($request, $essence)) {
-            return $isQueryMethod ? $request->query->all() : $request->request->all();
+            return [
+                'payload' => $isQueryMethod ? $request->query->all() : $request->request->all(),
+                'unreadableJson' => false,
+            ];
         }
 
         $form = $isQueryMethod ? $request->query->all() : $request->request->all();
-        $fallback = ($essence === 'application/x-www-form-urlencoded' || ($isQueryMethod && $essence === '')) ? $form : [];
+        $isExplicitJson = $this->hasExplicitJsonContentType($request, $essence);
+        $isFormUrlEncoded = $essence === 'application/x-www-form-urlencoded';
+        $fallback = ($isFormUrlEncoded || ($isQueryMethod && $essence === '')) ? $form : [];
 
         // Reject malformed, differing, or oversized Content-Length headers (RFC 9110 Section 8.6: 1*DIGIT) before reading php://input.
         $seenLength = null;
+        $isOversized = false;
         foreach ($request->headers->all('content-length') as $rawLength) {
             if (!is_string($rawLength)) {
-                return [];
+                return ['payload' => [], 'unreadableJson' => true];
             }
             $trimmedLength = trim($rawLength);
             $normalizedLength = ltrim($trimmedLength, '0');
             if ($trimmedLength === '' || !ctype_digit($trimmedLength)) {
-                return [];
+                return ['payload' => [], 'unreadableJson' => true];
             }
             $canonicalLength = $normalizedLength === '' ? '0' : $normalizedLength;
             if ($seenLength !== null && $seenLength !== $canonicalLength) {
-                return [];
+                return ['payload' => [], 'unreadableJson' => true];
             }
             $seenLength = $canonicalLength;
             if (strlen($normalizedLength) > 5 || ($normalizedLength !== '' && (int) $normalizedLength > self::MAX_JSON_BYTES)) {
-                return $fallback;
+                $isOversized = true;
             }
+        }
+        if ($isOversized) {
+            return [
+                'payload' => $fallback,
+                'unreadableJson' => !$isFormUrlEncoded || $this->isOversizedFormUrlEncodedJson($request, $form),
+            ];
         }
 
         // Stream at most MAX_JSON_BYTES + 1 bytes so chunked requests without Content-Length cannot exhaust memory.
         try {
             $stream = $request->getContent(true);
             if (!is_resource($stream)) {
-                return $form;
+                return [
+                    'payload' => $fallback,
+                    'unreadableJson' => $isExplicitJson || !$isFormUrlEncoded || $this->looksLikeJsonObjectFallback($form),
+                ];
             }
             $content = stream_get_contents($stream, self::MAX_JSON_BYTES + 1);
         } catch (\Throwable) {
-            return $fallback;
+            return [
+                'payload' => $fallback,
+                'unreadableJson' => $isExplicitJson || !$isFormUrlEncoded || $this->looksLikeJsonObjectFallback($form),
+            ];
         }
         if (!is_string($content) || strlen($content) > self::MAX_JSON_BYTES) {
-            return $fallback;
+            $trimmedPrefix = is_string($content) ? ltrim($content) : '';
+            $looksJson = $trimmedPrefix === '' || str_starts_with($trimmedPrefix, '{') || $this->looksLikeJsonObjectFallback($form);
+
+            return [
+                'payload' => $fallback,
+                'unreadableJson' => $isExplicitJson || !$isFormUrlEncoded || $looksJson,
+            ];
         }
         if ($content === '') {
-            return $form;
+            return ['payload' => $form, 'unreadableJson' => false];
         }
 
         try {
-            $data = json_decode($content, true, 16, \JSON_THROW_ON_ERROR);
+            $data = json_decode($content, true, 512, \JSON_THROW_ON_ERROR);
         } catch (\JsonException) {
-            return $fallback;
+            $looksJson = str_starts_with(ltrim($content), '{');
+
+            return [
+                'payload' => $fallback,
+                'unreadableJson' => $isExplicitJson || $looksJson,
+            ];
         }
 
         if (!is_array($data)) {
-            return $fallback;
+            return ['payload' => $fallback, 'unreadableJson' => false];
         }
 
         if ($form === []) {
-            return $data;
+            return ['payload' => $data, 'unreadableJson' => false];
         }
 
         // Merge when an upstream listener populated $request->request on a JSON request, without letting empty form keys mask a JSON honeypot.
@@ -301,7 +341,55 @@ final readonly class CaptchaVerifier
             }
         }
 
-        return $merged;
+        return ['payload' => $merged, 'unreadableJson' => false];
+    }
+
+    /**
+     * Checks whether an oversized (> 64 KB) application/x-www-form-urlencoded body on a _format=json route carries
+     * a JSON object, including when PHP max_input_nesting_level drops the leading '{' key from $_POST.
+     *
+     * @param array<mixed> $form
+     */
+    private function isOversizedFormUrlEncodedJson(Request $request, array $form): bool
+    {
+        if ($this->looksLikeJsonObjectFallback($form)) {
+            return true;
+        }
+
+        try {
+            $stream = $request->getContent(true);
+            if (!is_resource($stream)) {
+                return true;
+            }
+            $prefix = stream_get_contents($stream, self::MAX_JSON_BYTES + 1);
+        } catch (\Throwable) {
+            return true;
+        }
+
+        if (!is_string($prefix)) {
+            return true;
+        }
+        if ($prefix === '') {
+            return false;
+        }
+
+        $trimmedPrefix = ltrim($prefix);
+
+        return $trimmedPrefix === '' || str_starts_with($trimmedPrefix, '{');
+    }
+
+    /**
+     * @param array<mixed> $form
+     */
+    private function looksLikeJsonObjectFallback(array $form): bool
+    {
+        if ($form === []) {
+            return true;
+        }
+
+        $firstKey = array_key_first($form);
+
+        return is_string($firstKey) && str_starts_with(ltrim($firstKey), '{');
     }
 
     private static function contentTypeEssence(Request $request): string
@@ -311,21 +399,30 @@ final readonly class CaptchaVerifier
         return strtolower(trim(explode(';', $raw, 2)[0]));
     }
 
-    private function isJsonRequest(Request $request, string $essence): bool
+    private function hasExplicitJsonContentType(Request $request, string $essence): bool
     {
-        if ($essence === 'multipart/form-data') {
-            return false;
-        }
-
         if ($essence === 'application/json' || $essence === 'text/json' || str_ends_with($essence, '+json')) {
             return true;
         }
 
-        if ($essence !== 'application/x-www-form-urlencoded') {
+        if ($essence !== 'application/x-www-form-urlencoded' && $essence !== 'multipart/form-data') {
             $format = $request->getContentTypeFormat();
             if ($format !== null && str_contains(strtolower($format), 'json')) {
                 return true;
             }
+        }
+
+        return false;
+    }
+
+    private function isJsonRequest(Request $request, string $essence): bool
+    {
+        if ($essence === 'multipart/form-data' && ($request->request->count() > 0 || $request->files->count() > 0)) {
+            return false;
+        }
+
+        if ($this->hasExplicitJsonContentType($request, $essence)) {
+            return true;
         }
 
         $requestFormat = $request->getRequestFormat(null);

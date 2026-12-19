@@ -7,6 +7,12 @@
     display: none !important;
 }
 
+/* Reveal the styled widget body once this stylesheet loads to prevent unstyled HTML flashes during lazy loading. */
+.liveux-captcha > .liveux-captcha__body[hidden] {
+    display: block !important;
+    content-visibility: visible !important;
+}
+
 .liveux-captcha {
     --_liveux-fb-bg: var(--_liveux-inh-bg, #f8fafc);
     --_liveux-fb-bg-hover: var(--_liveux-inh-bg-hover, #f1f5f9);
@@ -34,6 +40,7 @@
     --liveux-captcha-error-border: rgba(220, 38, 38, 0.45);
     --liveux-captcha-radius: 0.75rem;
     --liveux-captcha-font: inherit;
+    --liveux-captcha-styled: 1;
 
     display: block;
     width: 100%;

@@ -219,6 +219,8 @@ Every form in your app is given a short string identifier called a **form code**
 
 `LiveUX\CaptchaBundle` ships a standard Symfony UX [`assets/package.json`](assets/package.json) and works out of the box with both **Symfony AssetMapper** (Symfony 6.4, 7.x, 8.x) and **Webpack Encore** (`@symfony/stimulus-bridge`). Because the controller is configured with `"fetch": "lazy"` and `"webpackMode": "lazy"`, pages without a CAPTCHA widget download 0 KB of CAPTCHA JavaScript and CSS.
 
+To avoid flashing raw unstyled HTML before lazy CSS loads, `captcha_widget.html.twig` adds `hidden="until-found"` to `.liveux-captcha__body` for styled skins (`default`, `shadcn`, `bootstrap`, `minimal`). As soon as `captcha.css` loads, the stylesheet reveals the styled widget (including in Tailwind CSS v4 `@layer base` setups) and the Stimulus controller removes `hidden`. If you also want zero layout shift (CLS) on above-the-fold forms such as login pages, add `import '@liveux/captcha-bundle/styles/captcha.css';` statically to `assets/app.js` so the stylesheet loads in `<head>`.
+
 ### Option A: Symfony AssetMapper via `assets/controllers.json` (Recommended)
 
 Add `@liveux/captcha-bundle` to `assets/controllers.json`:

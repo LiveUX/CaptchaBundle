@@ -2370,6 +2370,289 @@ final class CaptchaSecurityHardeningTest extends TestCase
         self::assertNull($blankForm->getConfig()->getOption('locale'));
     }
 
+    public function testWidgetTemplatePreventsInitialFoucWithoutInlineStyles(): void
+    {
+        $templatePath = \dirname(__DIR__, 2) . '/templates/components/captcha_widget.html.twig';
+        $template = (string) file_get_contents($templatePath);
+
+        self::assertStringNotContainsString('style="', $template);
+        self::assertStringNotContainsString('<style', strtolower($template));
+
+        $twig = new \Twig\Environment(new \Twig\Loader\FilesystemLoader(\dirname(__DIR__, 2) . '/templates'));
+        $twig->addExtension(new \Symfony\Bridge\Twig\Extension\TranslationExtension(new class implements TranslatorInterface {
+            /**
+             * @param array<string, mixed> $parameters
+             */
+            public function trans(string $id, array $parameters = [], ?string $domain = null, ?string $locale = null): string
+            {
+                return $id;
+            }
+
+            public function getLocale(): string
+            {
+                return 'en';
+            }
+        }));
+
+        $settings = new CaptchaSettings(
+            provider: CaptchaProvider::ALTCHA,
+            altchaDifficulty: 5000,
+            enabledForms: ['*'],
+        );
+        $provider = new StaticCaptchaSettingsProvider($settings);
+        $altcha = new AltchaService('strong-secret', new ArrayAdapter(), 600);
+
+        $styledWidget = new CaptchaWidget($provider, $altcha);
+        $styledWidget->form = 'login';
+        $styledWidget->skin = 'default';
+        $styledHtml = $twig->render('components/captcha_widget.html.twig', ['this' => $styledWidget]);
+
+        self::assertMatchesRegularExpression(
+            '/<div\s+data-live-ignore\s+data-liveux--captcha-target="body"\s+class="liveux-captcha__body"\s+hidden="until-found">/',
+            $styledHtml,
+            'Styled skins must emit hidden="until-found" on .liveux-captcha__body so raw unstyled HTML never flashes and Tailwind v4 @layer base [hidden] !important cannot override captcha.css.',
+        );
+
+        $invisibleWidget = new CaptchaWidget($provider, $altcha);
+        $invisibleWidget->form = 'login';
+        $invisibleWidget->skin = 'shadcn';
+        $invisibleWidget->mode = 'invisible';
+        $invisibleHtml = $twig->render('components/captcha_widget.html.twig', ['this' => $invisibleWidget]);
+
+        self::assertMatchesRegularExpression(
+            '/<div\s+data-live-ignore\s+data-liveux--captcha-target="body"\s+class="liveux-captcha__body"\s+hidden="until-found">/',
+            $invisibleHtml,
+            'Invisible mode with a styled skin must also emit hidden="until-found" on .liveux-captcha__body until captcha.css loads.',
+        );
+
+        $unstyledWidget = new CaptchaWidget($provider, $altcha);
+        $unstyledWidget->form = 'login';
+        $unstyledWidget->skin = 'unstyled';
+        $unstyledHtml = $twig->render('components/captcha_widget.html.twig', ['this' => $unstyledWidget]);
+
+        self::assertMatchesRegularExpression(
+            '/<div\s+data-live-ignore\s+data-liveux--captcha-target="body"\s+class="liveux-captcha__body">/',
+            $unstyledHtml,
+            'skin="unstyled" must not emit hidden on .liveux-captcha__body because captcha.css does not style unstyled widgets.',
+        );
+    }
+
+    public function testHoneypotOnlyJsonVerificationResistsMultipartSpoofingAndParserDifferentials(): void
+    {
+        $hpOnlyVerifier = new CaptchaVerifier(
+            new StaticCaptchaSettingsProvider(new CaptchaSettings(
+                provider: CaptchaProvider::DISABLED,
+                honeypotEnabled: true,
+                enabledForms: ['login'],
+            )),
+            new AltchaService('strong-secret', new ArrayAdapter(), 600),
+            new TurnstileService(new MockHttpClient()),
+        );
+
+        // 1. Spoofed Content-Type: multipart/form-data (no boundary, empty $_POST/$_FILES) on _format=json route must still inspect raw JSON honeypot
+        $spoofedMultipartReq = Request::create(
+            '/api/login',
+            'POST',
+            [],
+            server: ['CONTENT_TYPE' => 'multipart/form-data'],
+            content: '{"username":"admin","password":"secret","_hp_website":"bot-filled"}',
+        );
+        $spoofedMultipartReq->setRequestFormat('json');
+        self::assertNotNull(
+            $hpOnlyVerifier->verifyRequest($spoofedMultipartReq, 'login'),
+            'Spoofed multipart/form-data on _format=json route with raw JSON body must not bypass honeypot.',
+        );
+
+        // 2. Legitimate empty multipart body on _format=json route must not false-positive
+        $emptyMultipartReq = Request::create(
+            '/api/upload',
+            'POST',
+            [],
+            server: ['CONTENT_TYPE' => 'multipart/form-data; boundary=----EmptyBoundary'],
+            content: "------EmptyBoundary--\r\n",
+        );
+        $emptyMultipartReq->setRequestFormat('json');
+        self::assertNull(
+            $hpOnlyVerifier->verifyRequest($emptyMultipartReq, 'login'),
+            'Legitimate empty multipart/form-data body on _format=json route must not be rejected.',
+        );
+
+        // 3. Depth-17 JSON body with filled honeypot must be decoded (depth 512) and blocked in honeypot-only mode
+        $depth17BotReq = Request::create(
+            '/api/login',
+            'POST',
+            [],
+            server: ['CONTENT_TYPE' => 'application/json'],
+            content: '{"username":"admin","_hp_website":"bot","pad":' . str_repeat('[', 16) . '1' . str_repeat(']', 16) . '}',
+        );
+        self::assertNotNull(
+            $hpOnlyVerifier->verifyRequest($depth17BotReq, 'login'),
+            'Depth-17 JSON body with filled honeypot must not bypass honeypot-only verification.',
+        );
+
+        // 4. Depth-17 valid JSON body without honeypot must pass cleanly
+        $depth17CleanReq = Request::create(
+            '/api/login',
+            'POST',
+            [],
+            server: ['CONTENT_TYPE' => 'application/json'],
+            content: '{"username":"admin","pad":' . str_repeat('[', 16) . '1' . str_repeat(']', 16) . '}',
+        );
+        self::assertNull(
+            $hpOnlyVerifier->verifyRequest($depth17CleanReq, 'login'),
+            'Legitimate depth-17 JSON body without honeypot must pass.',
+        );
+
+        // 5. > 64 KB whitespace-padded JSON body and malformed Content-Length must fail closed even in honeypot-only mode
+        $oversizedBotReq = Request::create(
+            '/api/login',
+            'POST',
+            [],
+            server: ['CONTENT_TYPE' => 'application/json'],
+            content: str_repeat(' ', 66_000) . '{"username":"admin","_hp_website":"bot"}',
+        );
+        self::assertNotNull(
+            $hpOnlyVerifier->verifyRequest($oversizedBotReq, 'login'),
+            'Oversized > 64 KB JSON body must fail closed in honeypot-only mode.',
+        );
+
+        $badClBotReq = Request::create(
+            '/api/login',
+            'POST',
+            [],
+            server: ['CONTENT_TYPE' => 'application/json'],
+            content: '{"username":"admin","_hp_website":"bot"}',
+        );
+        $badClBotReq->headers->set('Content-Length', '40, 40');
+        self::assertNotNull(
+            $hpOnlyVerifier->verifyRequest($badClBotReq, 'login'),
+            'Malformed Content-Length on JSON request must fail closed in honeypot-only mode.',
+        );
+
+        // 6. Oversized JSON body on _format=json route disguised as application/x-www-form-urlencoded must also fail closed
+        $disguisedOversizedReq = Request::create(
+            '/api/login',
+            'POST',
+            [],
+            server: ['CONTENT_TYPE' => 'application/x-www-form-urlencoded'],
+            content: str_repeat(' ', 66_000) . '{"username":"admin","_hp_website":"bot"}',
+        );
+        $disguisedOversizedReq->setRequestFormat('json');
+        self::assertNotNull(
+            $hpOnlyVerifier->verifyRequest($disguisedOversizedReq, 'login'),
+            'Oversized JSON object disguised as form-urlencoded on _format=json route must fail closed.',
+        );
+
+        // 7. Oversized JSON body disguised as application/x-www-form-urlencoded with >64 bracket nesting levels (PHP max_input_nesting_level drops first key) must fail closed
+        $nestedBypassBody = json_encode([
+            'x' => str_repeat('[a]', 65) . '&ok=1',
+            'username' => 'admin',
+            'password' => 'secret',
+            '_hp_website' => 'bot',
+            'pad' => str_repeat('A', 70_000),
+        ], \JSON_THROW_ON_ERROR);
+        $nestedBypassReq = Request::create(
+            '/api/login',
+            'POST',
+            ['ok' => '1","username":"admin"'],
+            server: [
+                'CONTENT_TYPE' => 'application/x-www-form-urlencoded',
+                'CONTENT_LENGTH' => (string) strlen($nestedBypassBody),
+            ],
+            content: $nestedBypassBody,
+        );
+        $nestedBypassReq->setRequestFormat('json');
+        self::assertNotNull(
+            $hpOnlyVerifier->verifyRequest($nestedBypassReq, 'login'),
+            'Oversized JSON object disguised as form-urlencoded with max_input_nesting_level key drop must fail closed.',
+        );
+
+        // 8. Legitimate > 64 KB URL-encoded HTML form on _format=json route must still pass when clean
+        $largeFormBody = 'email=user%40example.com&message=' . str_repeat('a', 70_000);
+        $largeFormReq = Request::create(
+            '/api/contact',
+            'POST',
+            ['email' => 'user@example.com', 'message' => str_repeat('a', 70_000)],
+            server: [
+                'CONTENT_TYPE' => 'application/x-www-form-urlencoded',
+                'CONTENT_LENGTH' => (string) strlen($largeFormBody),
+            ],
+            content: $largeFormBody,
+        );
+        $largeFormReq->setRequestFormat('json');
+        self::assertNull(
+            $hpOnlyVerifier->verifyRequest($largeFormReq, 'login'),
+            'Legitimate > 64 KB URL-encoded form post on _format=json route must still pass.',
+        );
+
+        // 9. Oversized Content-Length header followed by malformed or conflicting Content-Length header must still fail closed regardless of header order
+        foreach ([['70000', 'invalid'], ['70000', '20']] as $headerOrder) {
+            $orderedClReq = Request::create(
+                '/api/login',
+                'POST',
+                ['ok' => '1'],
+                server: ['CONTENT_TYPE' => 'application/x-www-form-urlencoded'],
+                content: '{"_hp_website":"bot"}',
+            );
+            $orderedClReq->setRequestFormat('json');
+            $orderedClReq->headers->set('Content-Length', $headerOrder);
+            self::assertNotNull(
+                $hpOnlyVerifier->verifyRequest($orderedClReq, 'login'),
+                'Oversized Content-Length followed by malformed/conflicting header must fail closed: ' . implode(',', $headerOrder),
+            );
+        }
+
+        // 10. Unreadable request streams (non-resource or throwing getContent(true)) must fail closed in honeypot-only mode
+        $nonResourceJsonReq = new class([], [], [], [], [], ['REQUEST_METHOD' => 'POST', 'CONTENT_TYPE' => 'application/json']) extends Request {
+            public function getContent(bool $asResource = false): string|false
+            {
+                return false;
+            }
+        };
+        self::assertNotNull(
+            $hpOnlyVerifier->verifyRequest($nonResourceJsonReq, 'login'),
+            'Non-resource getContent(true) on application/json must fail closed in honeypot-only mode.',
+        );
+
+        $throwingFormJsonReq = new class([], ['{"_hp_website":"bot"}' => ''], [], [], [], ['REQUEST_METHOD' => 'POST', 'CONTENT_TYPE' => 'application/x-www-form-urlencoded']) extends Request {
+            public function getContent(bool $asResource = false): string
+            {
+                throw new \RuntimeException('Stream read failure');
+            }
+        };
+        $throwingFormJsonReq->setRequestFormat('json');
+        self::assertNotNull(
+            $hpOnlyVerifier->verifyRequest($throwingFormJsonReq, 'login'),
+            'Throwing getContent(true) on form-urlencoded JSON-looking body must fail closed in honeypot-only mode.',
+        );
+
+        $nonResourceOversizedFormReq = new class([], ['b' => '1'], [], [], [], ['REQUEST_METHOD' => 'POST', 'CONTENT_TYPE' => 'application/x-www-form-urlencoded', 'CONTENT_LENGTH' => '70000']) extends Request {
+            public function getContent(bool $asResource = false): string|false
+            {
+                return false;
+            }
+        };
+        $nonResourceOversizedFormReq->setRequestFormat('json');
+        self::assertNotNull(
+            $hpOnlyVerifier->verifyRequest($nonResourceOversizedFormReq, 'login'),
+            'Non-resource getContent(true) on oversized form-urlencoded _format=json request must fail closed.',
+        );
+
+        // 11. When both CAPTCHA and honeypot are disabled, oversized JSON passes cleanly
+        $fullyDisabledVerifier = new CaptchaVerifier(
+            new StaticCaptchaSettingsProvider(new CaptchaSettings(
+                provider: CaptchaProvider::DISABLED,
+                honeypotEnabled: false,
+            )),
+            new AltchaService('strong-secret', new ArrayAdapter(), 600),
+            new TurnstileService(new MockHttpClient()),
+        );
+        self::assertNull(
+            $fullyDisabledVerifier->verifyRequest($oversizedBotReq, 'login'),
+            'Fully disabled verifier (CAPTCHA and honeypot both off) must not reject oversized JSON.',
+        );
+    }
+
     /**
      * @param array{algorithm: string, challenge: string, maxnumber: int, salt: string, signature: string} $challenge
      */

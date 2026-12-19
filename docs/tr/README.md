@@ -219,6 +219,8 @@ Uygulamanızdaki her forma kısa bir **form kodu** verirsiniz (örneğin `login`
 
 `LiveUX\CaptchaBundle`, standart Symfony UX [`assets/package.json`](../../assets/package.json) dosyasıyla gelir ve hem **Symfony AssetMapper** (Symfony 6.4, 7.x, 8.x) hem de **Webpack Encore** (`@symfony/stimulus-bridge`) ile kutudan çıktığı gibi çalışır. `"fetch": "lazy"` ve `"webpackMode": "lazy"` tanımlı olduğu için CAPTCHA bileşeni bulunmayan sayfalarda tarayıcı **0 KB** CAPTCHA JS/CSS indirir.
 
+Tembel CSS yüklemesi sırasında ham/stilsiz HTML görüntüsünün (FOUC) anlık yanıp sönmesini önlemek için `captcha_widget.html.twig`, stilli temalarda (`default`, `shadcn`, `bootstrap`, `minimal`) `.liveux-captcha__body` sarmalayıcısına `hidden="until-found"` özniteliği ekler. `captcha.css` yüklendiği anda stil dosyası widget'ı doğrudan stilli hâliyle gösterir (Tailwind CSS v4 `@layer base` dâhil) ve Stimulus controller `hidden` özniteliğini temizler. Giriş sayfası gibi ekranın ilk görünümündeki formlarda yerleşim kaymasını (CLS) da sıfırlamak isterseniz `assets/app.js` dosyasının üstüne statik `import '@liveux/captcha-bundle/styles/captcha.css';` satırını ekleyerek stilin doğrudan `<head>` içinde yüklenmesini sağlayabilirsiniz.
+
 ### Seçenek A: Symfony AssetMapper + `assets/controllers.json` (Önerilen)
 
 `assets/controllers.json` dosyasına `@liveux/captcha-bundle` kaydını ekleyin:

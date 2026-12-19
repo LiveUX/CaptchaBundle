@@ -86,6 +86,8 @@ test('Controller cleans up all event listeners, workers, and abort controllers o
 test('CSS exposes compact error message, Turnstile state borders, and reduced-motion rule', () => {
     assert.match(cssCode, /\.liveux-captcha__message\[hidden\]/);
     assert.match(cssCode, /\.liveux-captcha__icon\[hidden\]/);
+    assert.match(cssCode, /--liveux-captcha-styled:\s*1;/);
+    assert.match(cssCode, /\.liveux-captcha\s*>\s*\.liveux-captcha__body\[hidden\]\s*\{\s*display:\s*block\s*!important;\s*content-visibility:\s*visible\s*!important;/);
     assert.match(cssCode, /\.liveux-captcha:where\(/);
     assert.match(cssCode, /--_liveux-inh-bg:/);
     assert.match(cssCode, /:where\(\[data-liveux-theme="dark"\]\)/);
@@ -4235,6 +4237,210 @@ test('Stimulus controller executes solveAltcha, #setToken, reset, and disconnect
             assert.ok(morphBubbled.length >= 2 && morphBubbled.every((b) => b === true), 'Bound tokenInput must dispatch bubbling input/change events to LiveController');
         } finally {
             morphBindCtrl.disconnect();
+        }
+    }
+
+    // 48. Zero-FOUC body reveal: synchronous when captcha.css is applied, deferred while a lazy stylesheet <link> loads, fail-safe on link error or custom CSS, cleaned up on disconnect, and re-applied on Turbo morph
+    {
+        const makeBodyTarget = (initiallyHidden = 'until-found') => {
+            const attrs = new Map();
+            if (initiallyHidden !== false) {
+                attrs.set('hidden', initiallyHidden === true ? '' : String(initiallyHidden));
+            }
+            return {
+                tagName: 'DIV',
+                get hidden() {
+                    if (!attrs.has('hidden')) {
+                        return false;
+                    }
+                    const val = attrs.get('hidden');
+                    return String(val).toLowerCase() === 'until-found' ? 'until-found' : true;
+                },
+                set hidden(v) {
+                    if (v === false || v === null || v === undefined) {
+                        attrs.delete('hidden');
+                    } else if (String(v).toLowerCase() === 'until-found') {
+                        attrs.set('hidden', 'until-found');
+                    } else {
+                        attrs.set('hidden', '');
+                    }
+                },
+                hasAttribute: (k) => attrs.has(k),
+                removeAttribute: (k) => attrs.delete(k),
+                setAttribute: (k, v) => attrs.set(k, String(v)),
+            };
+        };
+
+        const makeLinkEl = (rel = 'stylesheet', href = '/assets/@liveux/captcha-bundle/styles/captcha-abc.css', sheet = null, media = '') => {
+            const linkListeners = new Map();
+            const attrs = new Map([['rel', rel]]);
+            if (href !== null) {
+                attrs.set('href', href);
+            }
+            if (media !== '') {
+                attrs.set('media', media);
+            }
+            return {
+                tagName: 'LINK',
+                rel,
+                href: href ?? '',
+                media,
+                disabled: false,
+                sheet,
+                getAttribute: (k) => (attrs.has(k) ? attrs.get(k) : null),
+                addEventListener(type, fn) {
+                    if (!linkListeners.has(type)) linkListeners.set(type, new Set());
+                    linkListeners.get(type).add(fn);
+                },
+                removeEventListener(type, fn) {
+                    linkListeners.get(type)?.delete(fn);
+                },
+                listenerCount(type) {
+                    return linkListeners.get(type)?.size ?? 0;
+                },
+                emit(type) {
+                    for (const fn of [...(linkListeners.get(type) || [])]) {
+                        linkListeners.get(type)?.delete(fn);
+                        fn();
+                    }
+                },
+            };
+        };
+
+        const prevGetComputedStyle = sandbox.getComputedStyle;
+        const prevDocQsa = sandbox.document.querySelectorAll;
+        let styledFlag = '';
+        let mockLinks = [];
+
+        sandbox.getComputedStyle = () => ({
+            getPropertyValue: (prop) => (prop === '--liveux-captcha-styled' ? styledFlag : ''),
+        });
+        sandbox.document.querySelectorAll = (selector) => {
+            if (selector === 'link[rel]') {
+                return mockLinks;
+            }
+            return typeof prevDocQsa === 'function' ? prevDocQsa.call(sandbox.document, selector) : [];
+        };
+
+        try {
+            // (a) Eager CSS already loaded (--liveux-captcha-styled: 1): connect() removes hidden="until-found" synchronously
+            styledFlag = '1';
+            mockLinks = [];
+            const eagerEl = createElementMock();
+            const eagerBody = makeBodyTarget('until-found');
+            const eagerCtrl = new sandbox.CaptchaController(eagerEl);
+            eagerCtrl.providerValue = 'altcha';
+            eagerCtrl.modeValue = 'checkbox';
+            eagerCtrl.hasBodyTarget = true;
+            eagerCtrl.bodyTarget = eagerBody;
+            eagerCtrl.connect();
+            assert.equal(eagerBody.hidden, false, 'Eagerly loaded captcha.css must reveal bodyTarget synchronously on connect()');
+            // Turbo 8 morph re-adds hidden="until-found" -> _onTurboMorphElement strips it synchronously
+            eagerBody.setAttribute('hidden', 'until-found');
+            assert.equal(eagerBody.hidden, 'until-found');
+            eagerCtrl._onTurboMorphElement({ target: eagerEl });
+            assert.equal(eagerBody.hidden, false, 'turbo:morph-element on root must strip re-added hidden="until-found" when captcha.css is already loaded');
+            // Turbo 8 child morph on bodyTarget alone must also strip hidden="until-found"
+            eagerBody.setAttribute('hidden', 'until-found');
+            eagerCtrl._onTurboMorphElement({ target: eagerBody });
+            assert.equal(eagerBody.hidden, false, 'turbo:morph-element on bodyTarget must strip re-added hidden="until-found"');
+            eagerCtrl.disconnect();
+
+            // (b) Lazy CSS still downloading (<link rel="stylesheet"> with sheet === null): stays hidden="until-found" until load fires (zero FOUC)
+            styledFlag = '';
+            const pendingCaptchaLink = makeLinkEl('stylesheet', '/assets/@liveux/captcha-bundle/styles/captcha-123.css', null);
+            const printLink = makeLinkEl('stylesheet', '/assets/print.css', null, 'print');
+            const alternateLink = makeLinkEl('alternate stylesheet', '/assets/alt.css', null);
+            mockLinks = [pendingCaptchaLink, printLink, alternateLink];
+            const lazyEl = createElementMock();
+            const lazyBody = makeBodyTarget('until-found');
+            const lazyCtrl = new sandbox.CaptchaController(lazyEl);
+            lazyCtrl.providerValue = 'altcha';
+            lazyCtrl.modeValue = 'checkbox';
+            lazyCtrl.hasBodyTarget = true;
+            lazyCtrl.bodyTarget = lazyBody;
+            lazyCtrl.connect();
+            assert.equal(lazyBody.hidden, 'until-found', 'Must keep bodyTarget hidden="until-found" while lazy captcha.css <link> is still downloading');
+            assert.equal(pendingCaptchaLink.listenerCount('load'), 1, 'Must listen for load on active pending stylesheet link');
+            assert.equal(alternateLink.listenerCount('load'), 0, 'Must skip alternate stylesheets');
+            // Simulate stylesheet finishing download
+            styledFlag = '1';
+            pendingCaptchaLink.sheet = {};
+            pendingCaptchaLink.emit('load');
+            assert.equal(lazyBody.hidden, false, 'Must remove hidden once captcha.css finishes loading');
+            assert.equal(pendingCaptchaLink.listenerCount('error'), 0, 'Must clean up sibling error listener once revealed');
+            lazyCtrl.disconnect();
+
+            // (c) Pending stylesheet fails with network error: bodyTarget still reveals so user is never locked out
+            styledFlag = '';
+            const brokenLink = makeLinkEl('stylesheet', '/assets/captcha-broken.css', null);
+            mockLinks = [brokenLink];
+            const errEl = createElementMock();
+            const errBody = makeBodyTarget(true);
+            const errCtrl = new sandbox.CaptchaController(errEl);
+            errCtrl.providerValue = 'altcha';
+            errCtrl.modeValue = 'checkbox';
+            errCtrl.hasBodyTarget = true;
+            errCtrl.bodyTarget = errBody;
+            errCtrl.connect();
+            assert.equal(errBody.hidden, true);
+            brokenLink.emit('error');
+            assert.equal(errBody.hidden, false, 'Stylesheet error must still reveal bodyTarget instead of locking out the user');
+            errCtrl.disconnect();
+
+            // (d) Custom CSS without importing captcha.css (no pending stylesheet links): reveals after deferred check
+            styledFlag = '';
+            mockLinks = [makeLinkEl('stylesheet', '/assets/app.css', {})];
+            const customEl = createElementMock();
+            const customBody = makeBodyTarget(true);
+            const customCtrl = new sandbox.CaptchaController(customEl);
+            customCtrl.providerValue = 'altcha';
+            customCtrl.modeValue = 'checkbox';
+            customCtrl.hasBodyTarget = true;
+            customCtrl.bodyTarget = customBody;
+            customCtrl.connect();
+            await new Promise((r) => setTimeout(r, 15));
+            assert.equal(customBody.hidden, false, 'Widget without captcha.css and without pending stylesheets must still reveal cleanly');
+            customCtrl.disconnect();
+
+            // (e) disconnect() while stylesheet is still pending must clean up link listeners and timer
+            styledFlag = '';
+            const slowLink = makeLinkEl('stylesheet', '/assets/captcha-slow.css', null);
+            mockLinks = [slowLink];
+            const dcEl = createElementMock();
+            const dcBody = makeBodyTarget(true);
+            const dcCtrl = new sandbox.CaptchaController(dcEl);
+            dcCtrl.providerValue = 'altcha';
+            dcCtrl.modeValue = 'checkbox';
+            dcCtrl.hasBodyTarget = true;
+            dcCtrl.bodyTarget = dcBody;
+            dcCtrl.connect();
+            assert.equal(slowLink.listenerCount('load'), 1);
+            assert.equal(slowLink.listenerCount('error'), 1);
+            dcCtrl.disconnect();
+            assert.equal(slowLink.listenerCount('load'), 0, 'disconnect() must remove pending stylesheet load listener');
+            assert.equal(slowLink.listenerCount('error'), 0, 'disconnect() must remove pending stylesheet error listener');
+            assert.equal(dcCtrl._revealTimer, null, 'disconnect() must clear pending reveal fail-safe timer');
+            assert.equal(dcBody.hidden, true, 'disconnect() must not mutate hidden state after disconnect');
+
+            // (f) skin="unstyled" (bodyTarget not hidden): connect() installs zero listeners or timers
+            styledFlag = '';
+            const unstyledPendingLink = makeLinkEl('stylesheet', '/assets/other.css', null);
+            mockLinks = [unstyledPendingLink];
+            const unstyledEl = createElementMock();
+            const unstyledBody = makeBodyTarget(false);
+            const unstyledCtrl = new sandbox.CaptchaController(unstyledEl);
+            unstyledCtrl.providerValue = 'altcha';
+            unstyledCtrl.modeValue = 'checkbox';
+            unstyledCtrl.hasBodyTarget = true;
+            unstyledCtrl.bodyTarget = unstyledBody;
+            unstyledCtrl.connect();
+            assert.equal(unstyledBody.hidden, false);
+            assert.equal(unstyledPendingLink.listenerCount('load'), 0, 'Unstyled skin (no hidden attr) must not attach stylesheet listeners');
+            unstyledCtrl.disconnect();
+        } finally {
+            sandbox.getComputedStyle = prevGetComputedStyle;
+            sandbox.document.querySelectorAll = prevDocQsa;
         }
     }
 });
