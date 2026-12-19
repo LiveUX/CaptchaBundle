@@ -1365,6 +1365,50 @@ test('Stimulus controller executes solveAltcha, #setToken, reset, and disconnect
         rf2Ctrl.disconnect();
     }
 
+    // 13. #scheduleTokenExpiry() returning early (no ?expires= or within lead window) must clear any stale _tokenExpiresAt from a prior challenge
+    {
+        const expRoot = createElementMock();
+        const expToken = createElementMock();
+        const expCtrl = new sandbox.CaptchaController(expRoot);
+        expCtrl.providerValue = 'altcha';
+        expCtrl.modeValue = 'checkbox';
+        expCtrl.hasChallengeUrlValue = true;
+        expCtrl.challengeUrlValue = '/_captcha/altcha-challenge?form=login';
+        expCtrl.hasTokenInputTarget = true;
+        expCtrl.tokenInputTarget = expToken;
+        const firstSalt = `556677889900112233445566?expires=${Math.floor(Date.now() / 1000) + 120}&s=1&`;
+        const secondSalt = `667788990011223344556677?expires=${Math.floor(Date.now() / 1000) + 3}&s=1&`;
+        let fetchCallCount = 0;
+        const prevFetchExp = sandbox.fetch;
+        sandbox.fetch = async () => {
+            fetchCallCount += 1;
+            const salt = fetchCallCount === 1 ? firstSalt : secondSalt;
+            return {
+                ok: true,
+                headers: { get: (h) => (h.toLowerCase() === 'content-type' ? 'application/json' : null) },
+                text: async () => JSON.stringify({
+                    algorithm: 'SHA-256',
+                    challenge: crypto.createHash('sha256').update(salt + 3).digest('hex'),
+                    maxnumber: 50,
+                    salt,
+                    signature: signatureHex,
+                }),
+            };
+        };
+        expCtrl.connect();
+        try {
+            assert.equal(await expCtrl.solveAltcha(), true);
+            assert.ok(expCtrl._tokenExpiresAt !== null, 'First challenge schedules _tokenExpiresAt');
+            // External code clears token input without calling reset()
+            expToken.value = '';
+            assert.equal(await expCtrl.solveAltcha(), true);
+            assert.equal(expCtrl._tokenExpiresAt, null, '#scheduleTokenExpiry() early return must clear stale _tokenExpiresAt from prior challenge');
+        } finally {
+            expCtrl.disconnect();
+            sandbox.fetch = prevFetchExp;
+        }
+    }
+
     // Checkbox mode: clicking Submit while solveAltcha() is actively in-flight must await completion and call requestSubmit() without error flash
     const formListeners = new Map();
     let requestSubmitCount = 0;

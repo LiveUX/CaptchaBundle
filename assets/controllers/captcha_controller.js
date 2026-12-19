@@ -1601,6 +1601,7 @@ export default class extends Controller {
     }
 
     #scheduleTokenExpiry(salt) {
+        this._tokenExpiresAt = null;
         if (this._expiryTimer !== null) {
             clearTimeout(this._expiryTimer);
             this._expiryTimer = null;
