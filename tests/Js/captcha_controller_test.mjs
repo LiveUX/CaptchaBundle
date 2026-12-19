@@ -1003,6 +1003,188 @@ test('Stimulus controller executes solveAltcha, #setToken, reset, and disconnect
         }
     }
 
+    // 4. LiveComponent render:finished must restore stripped liveux-captcha--error / --loading root classes and preserve client ALTCHA error
+    {
+        const renderCallbacks = [];
+        const mockLiveComp = {
+            on: (evt, fn) => { if (evt === 'render:finished') renderCallbacks.push(fn); },
+            off: () => {},
+            valueStore: { has: () => false },
+        };
+        const liveHost = createElementMock();
+        liveHost.setAttribute('data-controller', 'live');
+        liveHost.__component = mockLiveComp;
+        liveHost.addEventListener = () => {};
+        liveHost.removeEventListener = () => {};
+        const rfRoot = createElementMock();
+        rfRoot.closest = (sel) => (sel === '[data-controller~="live"]' ? liveHost : null);
+        const rfToken = createElementMock();
+        const rfCtrl = new sandbox.CaptchaController(rfRoot);
+        rfCtrl.providerValue = 'altcha';
+        rfCtrl.modeValue = 'auto';
+        rfCtrl.hasChallengeUrlValue = false;
+        rfCtrl.hasChallengeValue = false;
+        rfCtrl.hasTokenInputTarget = true;
+        rfCtrl.tokenInputTarget = rfToken;
+        rfCtrl.connect();
+        // Trigger client-side ALTCHA error (no challenge configured)
+        assert.equal(await rfCtrl.solveAltcha(), false);
+        assert.equal(rfRoot.classList.contains('liveux-captcha--error'), true);
+        // Simulate Idiomorph stripping client-added root class on LiveComponent re-render
+        rfRoot.classList.remove('liveux-captcha--error');
+        renderCallbacks[0]();
+        await new Promise((r) => queueMicrotask(r));
+        assert.equal(rfRoot.classList.contains('liveux-captcha--error'), true, 'LiveComponent render:finished must restore stripped liveux-captcha--error class');
+        assert.equal(rfCtrl._solvePromise, null, 'LiveComponent render:finished must not restart auto-solve over an active client ALTCHA error');
+        // In-flight retry after error must restore --loading without re-adding --error simultaneously
+        rfCtrl._solvePromise = Promise.resolve(false);
+        rfRoot.classList.remove('liveux-captcha--error', 'liveux-captcha--loading');
+        renderCallbacks[0]();
+        await new Promise((r) => queueMicrotask(r));
+        assert.equal(rfRoot.classList.contains('liveux-captcha--loading'), true);
+        assert.equal(rfRoot.classList.contains('liveux-captcha--error'), false, 'In-flight retry must not combine --loading and --error');
+        rfCtrl._solvePromise = null;
+        // _onTurboMorphElement must clear _altchaError so a subsequent render:finished does not repaint stale error
+        rfCtrl.modeValue = 'checkbox';
+        rfCtrl._onTurboMorphElement({ target: rfRoot });
+        await new Promise((r) => queueMicrotask(r));
+        assert.equal(rfCtrl._altchaError, false, '_onTurboMorphElement must reset _altchaError');
+        rfCtrl.disconnect();
+    }
+
+    // 5. Turbo Drive submit (preventDefault() + turbo:submit-start) must mark inline-only ALTCHA challenge as submitted so turbo:before-cache strips it
+    {
+        const tdListeners = new Map();
+        const tdForm = {
+            addEventListener: (t, fn) => tdListeners.set(t, fn),
+            removeEventListener: (t) => tdListeners.delete(t),
+            contains: () => false,
+        };
+        const tdRoot = createElementMock();
+        let tdRemovedAttr = null;
+        tdRoot.removeAttribute = (name) => { tdRemovedAttr = name; };
+        const tdToken = createElementMock();
+        tdToken.form = tdForm;
+        const tdSalt = `556677889900aabbccddeeff?expires=${Math.floor(Date.now() / 1000) + 300}&s=1&`;
+        const tdCtrl = new sandbox.CaptchaController(tdRoot);
+        tdCtrl.providerValue = 'altcha';
+        tdCtrl.modeValue = 'checkbox';
+        tdCtrl.hasChallengeUrlValue = false;
+        tdCtrl.hasChallengeValue = true;
+        tdCtrl.challengeValue = JSON.stringify({
+            algorithm: 'SHA-256',
+            challenge: crypto.createHash('sha256').update(tdSalt + 3).digest('hex'),
+            maxnumber: 50,
+            salt: tdSalt,
+            signature: signatureHex,
+        });
+        tdCtrl.hasTokenInputTarget = true;
+        tdCtrl.tokenInputTarget = tdToken;
+        tdCtrl.connect();
+        assert.equal(await tdCtrl.solveAltcha(), true);
+        const turboSubmitEvt = {
+            defaultPrevented: false,
+            preventDefault() { this.defaultPrevented = true; },
+            stopImmediatePropagation() {},
+        };
+        tdListeners.get('submit')(turboSubmitEvt);
+        // Turbo Drive FormSubmitObserver cancels native submit and dispatches turbo:submit-start on form
+        turboSubmitEvt.preventDefault();
+        // turbo:submit-start with formnovalidate submitter (e.g. FormFlow Previous/Reset) must NOT mark inline challenge as submitted
+        tdListeners.get('turbo:submit-start')?.({
+            detail: { formSubmission: { submitter: { formNoValidate: true, hasAttribute: (a) => a === 'formnovalidate' } } },
+        });
+        assert.equal(tdCtrl._inlineChallengeSubmitted, false, 'turbo:submit-start for formnovalidate submitter must not mark inline challenge as submitted');
+        // Normal Turbo Drive submit marks inline challenge as submitted
+        tdListeners.get('turbo:submit-start')?.({});
+        await new Promise((r) => queueMicrotask(r));
+        assert.equal(tdCtrl._inlineChallengeSubmitted, true, 'turbo:submit-start must mark inline ALTCHA challenge as submitted');
+        documentListeners.get('turbo:before-cache')();
+        assert.equal(tdRemovedAttr, 'data-liveux--captcha-challenge-value', 'turbo:before-cache must strip spent inline challenge after Turbo Drive submit');
+        tdCtrl.disconnect();
+        assert.equal(tdListeners.has('turbo:submit-start'), false, 'disconnect() must remove turbo:submit-start listener from form');
+    }
+
+    // 6. solveAltcha() re-entrancy: synchronous input listener calling reset() or disconnect() must see verified state and must NOT be overwritten or leak _expiryTimer
+    {
+        const reRoot = createElementMock();
+        const reBtn = createElementMock();
+        const reToken = createElementMock();
+        let sawVerifiedInInputListener = false;
+        const reSalt = `aabbccddeeff112233445566?expires=${Math.floor(Date.now() / 1000) + 300}&s=1&`;
+        const reCtrl = new sandbox.CaptchaController(reRoot);
+        reCtrl.providerValue = 'altcha';
+        reCtrl.modeValue = 'checkbox';
+        reCtrl.hasChallengeUrlValue = false;
+        reCtrl.hasChallengeValue = true;
+        reCtrl.challengeValue = JSON.stringify({
+            algorithm: 'SHA-256',
+            challenge: crypto.createHash('sha256').update(reSalt + 2).digest('hex'),
+            maxnumber: 50,
+            salt: reSalt,
+            signature: signatureHex,
+        });
+        reCtrl.hasTokenInputTarget = true;
+        reCtrl.tokenInputTarget = reToken;
+        reCtrl.hasAltchaButtonTarget = true;
+        reCtrl.altchaButtonTarget = reBtn;
+        const origDispatch = reToken.dispatchEvent;
+        reToken.dispatchEvent = (evt) => {
+            origDispatch(evt);
+            if (evt.type === 'input' && reToken.value !== '') {
+                sawVerifiedInInputListener = reRoot.classList.contains('liveux-captcha--verified')
+                    && reBtn.getAttribute('aria-pressed') === 'true';
+                reCtrl.disconnect();
+            }
+        };
+        reCtrl.connect();
+        assert.equal(await reCtrl.solveAltcha(), true);
+        assert.equal(sawVerifiedInInputListener, true, 'input listener fired by solveAltcha() must already see verified DOM/ARIA state');
+        assert.equal(reCtrl._expiryTimer, null, 'Disconnecting inside synchronous input listener must not leak _expiryTimer');
+    }
+
+    // 7. WHATWG HTML §4.10.16: Turnstile widget inside the first <legend> child of <fieldset disabled> (preceded by a non-legend <div>) is NOT disabled
+    {
+        const headerDiv = { tagName: 'DIV', nextElementSibling: null };
+        const firstLegend = {
+            tagName: 'LEGEND',
+            contains: (el) => el === legRoot,
+            nextElementSibling: null,
+        };
+        headerDiv.nextElementSibling = firstLegend;
+        const fsWithPrefix = {
+            tagName: 'FIELDSET',
+            disabled: true,
+            hasAttribute: (attr) => attr === 'disabled',
+            firstElementChild: headerDiv,
+            children: [headerDiv, firstLegend],
+            parentElement: null,
+        };
+        firstLegend.parentElement = fsWithPrefix;
+        const legRoot = createElementMock();
+        legRoot.parentElement = firstLegend;
+        const legToken = createElementMock();
+        const legSubmitHandlers = [];
+        legToken.form = {
+            addEventListener: (t, fn) => { if (t === 'submit') legSubmitHandlers.push(fn); },
+            removeEventListener: () => {},
+        };
+        const legCtrl = new sandbox.CaptchaController(legRoot);
+        legCtrl.providerValue = 'turnstile';
+        legCtrl.hasTokenInputTarget = true;
+        legCtrl.tokenInputTarget = legToken;
+        legCtrl.hasAltchaButtonTarget = false;
+        legCtrl.connect();
+        const legSubEvt = {
+            defaultPrevented: false,
+            preventDefault() { this.defaultPrevented = true; },
+            stopImmediatePropagation() {},
+        };
+        legSubmitHandlers[0](legSubEvt);
+        assert.equal(legSubEvt.defaultPrevented, true, 'Turnstile widget inside first <legend> child of <fieldset disabled> (even after a <div>) is enabled and must still guard form submit');
+        legCtrl.disconnect();
+    }
+
     // Checkbox mode: clicking Submit while solveAltcha() is actively in-flight must await completion and call requestSubmit() without error flash
     const formListeners = new Map();
     let requestSubmitCount = 0;
