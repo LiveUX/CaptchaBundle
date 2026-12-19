@@ -317,17 +317,19 @@ function loadTurnstileScript() {
                 script.dataset.liveuxTurnstile = 'loading';
             }
             let cspNonce = inheritedNonce;
-            const rawScripts = docCall('querySelectorAll', docProto, 'script') || getDocProp('scripts');
-            if (rawScripts && typeof rawScripts[Symbol.iterator] === 'function') {
-                for (const existingScript of rawScripts) {
-                    if (
-                        existingScript
-                        && (!existingScript.tagName || String(existingScript.tagName).toUpperCase() === 'SCRIPT')
-                        && typeof existingScript.nonce === 'string'
-                        && existingScript.nonce !== ''
-                    ) {
-                        cspNonce = existingScript.nonce;
-                        break;
+            if (!cspNonce) {
+                const rawScripts = docCall('querySelectorAll', docProto, 'script') || getDocProp('scripts');
+                if (rawScripts && typeof rawScripts[Symbol.iterator] === 'function') {
+                    for (const existingScript of rawScripts) {
+                        if (
+                            existingScript
+                            && (!existingScript.tagName || String(existingScript.tagName).toUpperCase() === 'SCRIPT')
+                            && typeof existingScript.nonce === 'string'
+                            && existingScript.nonce !== ''
+                        ) {
+                            cspNonce = existingScript.nonce;
+                            break;
+                        }
                     }
                 }
             }

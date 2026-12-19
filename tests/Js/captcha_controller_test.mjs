@@ -3047,7 +3047,7 @@ test('Stimulus controller executes solveAltcha, #setToken, reset, and disconnect
                 }
                 return null;
             };
-            sandbox.document.querySelectorAll = () => [];
+            sandbox.document.querySelectorAll = () => [{ tagName: 'SCRIPT', nonce: 'other-script-nonce' }];
             sandbox.document.createElement = (tag) => ({
                 tagName: String(tag).toUpperCase(),
                 dataset: {},
