@@ -3469,6 +3469,195 @@ final class CaptchaTypeTest extends TestCase
             ->getForm();
         $shortPaddedForm->submit(['captcha' => ' ' . $paddedValidToken]);
         self::assertTrue($shortPaddedForm->isValid(), 'Valid token with normal leading whitespace must still pass.');
+
+        // 35. Root CollectionType and PolymorphicCollectionType (allow_delete: true) fail closed on submit(null/false, false) while keeping full deletion on submit([], false) and POST
+        $rootItemWithCaptchaType = new class extends \Symfony\Component\Form\AbstractType {
+            public function buildForm(\Symfony\Component\Form\FormBuilderInterface $builder, array $options): void
+            {
+                $builder
+                    ->add('title', TextType::class)
+                    ->add('captcha', CaptchaType::class, ['form_code' => 'contact']);
+            }
+        };
+        $rootCollExt = new CaptchaFormTypeExtension(requestStack: $requestStack);
+        $rootCollFactory = Forms::createFormFactoryBuilder()
+            ->addExtension(new PreloadedExtension(
+                [new CaptchaType($verifier, $requestStack), $rootItemWithCaptchaType],
+                [
+                    FormType::class => [$rootCollExt],
+                    \Symfony\Component\Form\Extension\Core\Type\CollectionType::class => [$rootCollExt],
+                ],
+            ))
+            ->getFormFactory();
+
+        // Direct CaptchaType entries on root CollectionType
+        $rootDirectColl = $rootCollFactory->create(\Symfony\Component\Form\Extension\Core\Type\CollectionType::class, [''], [
+            'entry_type' => CaptchaType::class,
+            'entry_options' => ['form_code' => 'contact'],
+            'allow_delete' => true,
+            'allow_add' => false,
+            'method' => 'PATCH',
+        ]);
+        $rootDirectColl->submit(null, false);
+        self::assertFalse($rootDirectColl->isValid(), 'Root CollectionType(CaptchaType, allow_delete=true) must reject submit(null, false).');
+        self::assertCount(1, $rootDirectColl);
+
+        $rootDirectFalseColl = $rootCollFactory->create(\Symfony\Component\Form\Extension\Core\Type\CollectionType::class, [''], [
+            'entry_type' => CaptchaType::class,
+            'entry_options' => ['form_code' => 'contact'],
+            'allow_delete' => true,
+            'allow_add' => false,
+            'method' => 'PATCH',
+        ]);
+        /* @phpstan-ignore argument.type */
+        $rootDirectFalseColl->submit(false, false);
+        self::assertFalse($rootDirectFalseColl->isValid(), 'Root CollectionType(CaptchaType, allow_delete=true) must reject submit(false, false).');
+        self::assertCount(1, $rootDirectFalseColl);
+
+        // Compound entries with CaptchaType on root CollectionType
+        $rootCompoundColl = $rootCollFactory->create(\Symfony\Component\Form\Extension\Core\Type\CollectionType::class, [
+            ['title' => 'keep-me'],
+        ], [
+            'entry_type' => $rootItemWithCaptchaType::class,
+            'allow_delete' => true,
+            'allow_add' => false,
+            'method' => 'PATCH',
+        ]);
+        $rootCompoundColl->submit(null, false);
+        self::assertFalse($rootCompoundColl->isValid(), 'Root CollectionType(compound+CaptchaType, allow_delete=true) must reject submit(null, false).');
+        self::assertCount(1, $rootCompoundColl);
+        self::assertSame('keep-me', $rootCompoundColl->get('0')->get('title')->getData());
+
+        // Explicit [] deletion on PATCH and null on POST (clearMissing: true) still delete all entries
+        $rootDeleteExplicit = $rootCollFactory->create(\Symfony\Component\Form\Extension\Core\Type\CollectionType::class, [
+            ['title' => 'drop-me'],
+        ], [
+            'entry_type' => $rootItemWithCaptchaType::class,
+            'allow_delete' => true,
+            'allow_add' => false,
+            'method' => 'PATCH',
+        ]);
+        $rootDeleteExplicit->submit([], false);
+        self::assertTrue($rootDeleteExplicit->isValid(), 'Explicit [] on PATCH root CollectionType must still allow full deletion.');
+        self::assertCount(0, $rootDeleteExplicit);
+
+        $rootDeletePost = $rootCollFactory->create(\Symfony\Component\Form\Extension\Core\Type\CollectionType::class, [
+            ['title' => 'drop-me'],
+        ], [
+            'entry_type' => $rootItemWithCaptchaType::class,
+            'allow_delete' => true,
+            'allow_add' => false,
+            'method' => 'POST',
+        ]);
+        $rootDeletePost->submit(null, true);
+        self::assertTrue($rootDeletePost->isValid(), 'POST (clearMissing=true) root CollectionType must still allow full deletion.');
+        self::assertCount(0, $rootDeletePost);
+
+        // Symfony 8.2+ root PolymorphicCollectionType with non-CAPTCHA sibling entry preserves data without stdClass leakage
+        if (class_exists(\Symfony\Component\Form\Extension\Core\Type\PolymorphicCollectionType::class)) {
+            $polyProvider = new class implements \Symfony\Component\Form\EntryTypeProviderInterface {
+                public function forModelData(mixed $data): string
+                {
+                    return is_array($data) && array_key_exists('note', $data) ? 'plain' : 'guarded';
+                }
+
+                public function forSubmittedData(mixed $data): string
+                {
+                    return is_array($data) && array_key_exists('note', $data) ? 'plain' : 'guarded';
+                }
+            };
+            $plainNoteType = new class extends \Symfony\Component\Form\AbstractType {
+                public function buildForm(\Symfony\Component\Form\FormBuilderInterface $builder, array $options): void
+                {
+                    $builder->add('note', TextType::class);
+                }
+            };
+            $rootPolyExt = new CaptchaFormTypeExtension(requestStack: $requestStack);
+            $rootPolyFactory = Forms::createFormFactoryBuilder()
+                ->addExtension(new PreloadedExtension(
+                    [new CaptchaType($verifier, $requestStack), $rootItemWithCaptchaType, $plainNoteType],
+                    [
+                        FormType::class => [$rootPolyExt],
+                        \Symfony\Component\Form\Extension\Core\Type\CollectionType::class => [$rootPolyExt],
+                        \Symfony\Component\Form\Extension\Core\Type\PolymorphicCollectionType::class => [$rootPolyExt],
+                    ],
+                ))
+                ->getFormFactory();
+
+            $rootPolyColl = $rootPolyFactory->create(\Symfony\Component\Form\Extension\Core\Type\PolymorphicCollectionType::class, [
+                ['note' => 'keep-sibling'],
+                ['title' => 'keep-guarded'],
+            ], [
+                'entry_types' => [
+                    'plain' => $plainNoteType::class,
+                    'guarded' => $rootItemWithCaptchaType::class,
+                ],
+                'entry_type_provider' => $polyProvider,
+                'allow_delete' => true,
+                'allow_add' => false,
+                'method' => 'PATCH',
+            ]);
+            $rootPolyColl->submit(null, false);
+            self::assertFalse($rootPolyColl->isValid(), 'Root PolymorphicCollectionType(allow_delete=true) must reject submit(null, false).');
+            self::assertCount(2, $rootPolyColl);
+            self::assertSame('keep-sibling', $rootPolyColl->get('0')->get('note')->getData());
+            self::assertSame('keep-guarded', $rootPolyColl->get('1')->get('title')->getData());
+
+            // Adding CaptchaType at PRE_SUBMIT priority 10 and removing it at priority -10 on a two-pass root nested collection must not leak stdClass sentinels
+            $nestedInnerPolyType = new class($plainNoteType::class, $polyProvider) extends \Symfony\Component\Form\AbstractType {
+                public function __construct(
+                    private readonly string $plainType,
+                    private readonly \Symfony\Component\Form\EntryTypeProviderInterface $provider,
+                ) {
+                }
+
+                public function getParent(): string
+                {
+                    return \Symfony\Component\Form\Extension\Core\Type\PolymorphicCollectionType::class;
+                }
+
+                public function configureOptions(\Symfony\Component\OptionsResolver\OptionsResolver $resolver): void
+                {
+                    $resolver->setDefaults([
+                        'entry_types' => ['plain' => $this->plainType],
+                        'entry_type_provider' => $this->provider,
+                        'allow_delete' => true,
+                        'allow_add' => false,
+                    ]);
+                }
+            };
+            $addRemoveFactory = Forms::createFormFactoryBuilder()
+                ->addExtension(new PreloadedExtension(
+                    [new CaptchaType($verifier, $requestStack), $plainNoteType, $nestedInnerPolyType],
+                    [
+                        FormType::class => [$rootPolyExt],
+                        \Symfony\Component\Form\Extension\Core\Type\CollectionType::class => [$rootPolyExt],
+                        \Symfony\Component\Form\Extension\Core\Type\PolymorphicCollectionType::class => [$rootPolyExt],
+                    ],
+                ))
+                ->getFormFactory();
+            $addRemoveBuilder = $addRemoveFactory->createBuilder(\Symfony\Component\Form\Extension\Core\Type\CollectionType::class, [
+                [['note' => 'a'], ['note' => 'b']],
+            ], [
+                'entry_type' => $nestedInnerPolyType::class,
+                'allow_delete' => true,
+                'allow_add' => false,
+                'method' => 'PATCH',
+            ]);
+            $addRemoveBuilder->addEventListener(\Symfony\Component\Form\FormEvents::PRE_SUBMIT, static function (\Symfony\Component\Form\FormEvent $e): void {
+                $inner = $e->getForm()->get('0');
+                $inner->get('1')->add('captcha', CaptchaType::class, ['form_code' => 'contact']);
+            }, 10);
+            $addRemoveBuilder->addEventListener(\Symfony\Component\Form\FormEvents::PRE_SUBMIT, static function (\Symfony\Component\Form\FormEvent $e): void {
+                $inner = $e->getForm()->get('0');
+                $inner->get('1')->remove('captcha');
+            }, -10);
+            $addRemoveForm = $addRemoveBuilder->getForm();
+            $addRemoveForm->submit(null, false);
+            self::assertTrue($addRemoveForm->isValid(), 'Removing dynamically added CaptchaType between PRE_SUBMIT 0 and -256 must not leak stdClass sentinels.');
+            self::assertSame('a', $addRemoveForm->get('0')->get('0')->get('note')->getData());
+            self::assertSame('b', $addRemoveForm->get('0')->get('1')->get('note')->getData());
+        }
     }
 
     /**

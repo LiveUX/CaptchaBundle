@@ -1705,6 +1705,7 @@ test('Stimulus controller executes solveAltcha, #setToken, reset, and disconnect
             autoSolveTriggered = true;
             return true;
         };
+        errCtrl.serverErrorValueChanged('');
         errRoot.classList.add('liveux-captcha', 'liveux-captcha--mode-checkbox');
         errCtrl.modeValueChanged('auto');
         assert.equal(autoSolveTriggered, true, 'Switching ALTCHA mode dynamically to auto must trigger solveAltcha()');
@@ -7164,4 +7165,262 @@ test('External form_attr rebinds after DOMContentLoaded, theme observer tracks h
         formsById.delete('pv_f');
         formsById.delete('exp_f');
     }
+
+    // modeValueChanged('auto') must preserve active server errors instead of wiping them with solveAltcha()
+    {
+        const mvWidget = createEl(['liveux-captcha', 'liveux-captcha--mode-checkbox']);
+        const mvMsg = createEl();
+        const mvToken = createEl();
+        const mvCtrl = new sandbox.CaptchaController(mvWidget);
+        mvCtrl.providerValue = 'altcha';
+        mvCtrl.modeValue = 'checkbox';
+        mvCtrl.hasServerErrorValue = true;
+        mvCtrl.serverErrorValue = 'Server validation failed';
+        mvCtrl.hasMessageTarget = true;
+        mvCtrl.messageTarget = mvMsg;
+        mvCtrl.hasTokenInputTarget = true;
+        mvCtrl.tokenInputTarget = mvToken;
+        mvCtrl.connect();
+        assert.equal(mvCtrl._hasActiveServerError, true);
+        assert.equal(mvWidget.classList.contains('liveux-captcha--error'), true);
+        mvCtrl.modeValue = 'auto';
+        mvCtrl.modeValueChanged('auto');
+        assert.equal(mvCtrl._hasActiveServerError, true, 'modeValueChanged(auto) must preserve _hasActiveServerError');
+        assert.equal(mvWidget.classList.contains('liveux-captcha--error'), true, 'modeValueChanged(auto) must preserve liveux-captcha--error');
+        assert.equal(mvMsg.textContent, 'Server validation failed');
+        assert.equal(mvCtrl._solvePromise, null, 'modeValueChanged(auto) must not start solveAltcha() while server error is active');
+        mvCtrl.disconnect();
+    }
+
+    // #setToken() must skip change event (and not throw) if input listener removes tokenInputTarget or calls reset()
+    {
+        const stWidget = createEl(['liveux-captcha']);
+        const stToken = createEl();
+        const stEvents = [];
+        stToken.dispatchEvent = (ev) => {
+            stEvents.push(`${ev.type}:${stToken.value}`);
+            stToken.listeners.get(ev.type)?.(ev);
+            return true;
+        };
+        const stCtrl = new sandbox.CaptchaController(stWidget);
+        stCtrl.providerValue = 'altcha';
+        stCtrl.modeValue = 'checkbox';
+        stCtrl.hasTokenInputTarget = true;
+        stCtrl.tokenInputTarget = stToken;
+        stCtrl.connect();
+        let triggeredReset = false;
+        stToken.addEventListener('input', () => {
+            if (!triggeredReset) {
+                triggeredReset = true;
+                stCtrl.reset();
+            }
+        });
+        stCtrl.resetNonceValueChanged('x'); // ensures clean setup
+        stEvents.length = 0;
+        triggeredReset = false;
+        const setTokenViaCallback = () => {
+            const prevTsSt = sandbox.window.turnstile;
+            let capturedOpts = null;
+            sandbox.window.turnstile = {
+                render: (_b, opts) => { capturedOpts = opts; return 'st-w'; },
+                remove: () => {},
+                reset: () => {},
+            };
+            stCtrl.providerValue = 'turnstile';
+            stCtrl.hasSiteKeyValue = true;
+            stCtrl.siteKeyValue = '1x00000000000000000000AA';
+            stCtrl.hasTurnstileBoxTarget = true;
+            stCtrl.turnstileBoxTarget = createEl();
+            return { prevTsSt, getOpts: () => capturedOpts };
+        };
+        const tsSetup = setTokenViaCallback();
+        try {
+            stCtrl.providerValueChanged();
+            await new Promise((r) => setTimeout(r, 0));
+            stEvents.length = 0;
+            triggeredReset = false;
+            tsSetup.getOpts().callback('tok-1');
+            assert.deepEqual(stEvents, ['input:tok-1', 'input:', 'change:'], '#setToken() must not emit stale duplicate change event after re-entrant reset()');
+
+            // Removing tokenInputTarget inside input listener must not throw Missing target element
+            stEvents.length = 0;
+            const stDropCtrl = new sandbox.CaptchaController(createEl(['liveux-captcha']));
+            const stDropToken = createEl();
+            Object.defineProperty(stDropCtrl, 'tokenInputTarget', {
+                get() {
+                    if (!stDropCtrl.hasTokenInputTarget) {
+                        throw new Error('Missing target element "tokenInput" for "liveux--captcha" controller');
+                    }
+                    return stDropToken;
+                },
+                configurable: true,
+            });
+            stDropCtrl.providerValue = 'altcha';
+            stDropCtrl.modeValue = 'checkbox';
+            stDropCtrl.hasTokenInputTarget = true;
+            stDropCtrl.connect();
+            stDropToken.value = 'old';
+            stDropToken.dispatchEvent = (ev) => {
+                stEvents.push(ev.type);
+                stDropToken.listeners.get(ev.type)?.(ev);
+                return true;
+            };
+            stDropToken.addEventListener('input', () => {
+                stDropCtrl.hasTokenInputTarget = false;
+            });
+            try {
+                stDropCtrl.reset();
+                assert.deepEqual(stEvents, ['input'], '#setToken() must skip change when tokenInputTarget is removed in input listener');
+            } finally {
+                stDropCtrl.disconnect();
+            }
+        } finally {
+            sandbox.window.turnstile = tsSetup.prevTsSt;
+            stCtrl.disconnect();
+        }
+    }
+
+    // _onFormSubmit() must re-check provider/disabled after clearing an expired ALTCHA token
+    {
+        const fsForm = createEl();
+        fsForm.tagName = 'FORM';
+        fsForm.isConnected = true;
+        const fsWidget = createEl(['liveux-captcha']);
+        const fsToken = createEl();
+        fsToken.form = fsForm;
+        const fsCtrl = new sandbox.CaptchaController(fsWidget);
+        fsCtrl.providerValue = 'altcha';
+        fsCtrl.modeValue = 'checkbox';
+        fsCtrl.hasChallengeUrlValue = true;
+        fsCtrl.challengeUrlValue = '/altcha-challenge';
+        fsCtrl.hasTokenInputTarget = true;
+        fsCtrl.tokenInputTarget = fsToken;
+        fsCtrl.connect();
+        fsToken.value = 'expired-submit-tok';
+        fsCtrl._tokenExpiresAt = Math.floor(Date.now() / 1000) - 60;
+        let switchedToDisabled = false;
+        fsToken.dispatchEvent = (ev) => {
+            fsToken.listeners.get(ev.type)?.(ev);
+            return true;
+        };
+        fsToken.addEventListener('input', () => {
+            if (!switchedToDisabled) {
+                switchedToDisabled = true;
+                fsCtrl.providerValue = 'disabled';
+                fsCtrl.providerValueChanged();
+            }
+        });
+        let prevented = false;
+        let stopped = false;
+        fsForm.listeners.get('submit')({
+            defaultPrevented: false,
+            preventDefault() { prevented = true; this.defaultPrevented = true; },
+            stopImmediatePropagation() { stopped = true; },
+        });
+        assert.equal(switchedToDisabled, true);
+        assert.equal(prevented, false, '_onFormSubmit() must not block submission when re-entrant input listener disables provider');
+        assert.equal(stopped, false);
+        assert.equal(fsWidget.classList.contains('liveux-captcha--error'), false);
+        fsCtrl.disconnect();
+
+        // Same-value re-entrant reset() inside expired-token #setToken('', true) must not emit duplicate change
+        const dupForm = createEl();
+        dupForm.tagName = 'FORM';
+        dupForm.isConnected = true;
+        const dupWidget = createEl(['liveux-captcha']);
+        const dupToken = createEl();
+        dupToken.form = dupForm;
+        const dupEvents = [];
+        const dupCtrl = new sandbox.CaptchaController(dupWidget);
+        dupCtrl.providerValue = 'altcha';
+        dupCtrl.modeValue = 'checkbox';
+        dupCtrl.hasChallengeUrlValue = true;
+        dupCtrl.challengeUrlValue = '/altcha-challenge';
+        dupCtrl.hasTokenInputTarget = true;
+        dupCtrl.tokenInputTarget = dupToken;
+        dupCtrl.connect();
+        dupToken.value = 'expired-dup-tok';
+        dupCtrl._tokenExpiresAt = Math.floor(Date.now() / 1000) - 60;
+        let dupResetDone = false;
+        dupToken.dispatchEvent = (ev) => {
+            dupEvents.push(`${ev.type}:${dupToken.value}`);
+            dupToken.listeners.get(ev.type)?.(ev);
+            return true;
+        };
+        dupToken.addEventListener('input', () => {
+            if (!dupResetDone) {
+                dupResetDone = true;
+                dupCtrl.reset();
+            }
+        });
+        try {
+            dupForm.listeners.get('submit')({
+                defaultPrevented: false,
+                preventDefault() { this.defaultPrevented = true; },
+                stopImmediatePropagation() {},
+            });
+            assert.deepEqual(dupEvents, ['input:', 'input:', 'change:'], '#setToken() must not emit duplicate change on same-value re-entrant reset()');
+        } finally {
+            dupCtrl.disconnect();
+        }
+
+        // #setToken() must skip change after re-entrant turbo:before-cache or synchronous disconnect()+connect()
+        const cacheTok = createEl();
+        const cacheEvents = [];
+        const cacheCtrl = new sandbox.CaptchaController(createEl(['liveux-captcha']));
+        cacheCtrl.providerValue = 'altcha';
+        cacheCtrl.modeValue = 'checkbox';
+        cacheCtrl.hasTokenInputTarget = true;
+        cacheCtrl.tokenInputTarget = cacheTok;
+        cacheCtrl.connect();
+        cacheTok.value = 'abc';
+        cacheTok.dispatchEvent = (ev) => {
+            cacheEvents.push(`${ev.type}:${cacheTok.value}`);
+            cacheTok.listeners.get(ev.type)?.(ev);
+            return true;
+        };
+        cacheTok.addEventListener('input', () => {
+            docListeners.get('turbo:before-cache')();
+        });
+        try {
+            cacheCtrl.reset();
+            assert.equal(cacheCtrl._cachedForTurbo, true);
+            assert.deepEqual(cacheEvents, ['input:'], '#setToken() must skip change after re-entrant turbo:before-cache');
+        } finally {
+            cacheCtrl.disconnect();
+        }
+
+        const reconnTok = createEl();
+        const reconnEvents = [];
+        const reconnCtrl = new sandbox.CaptchaController(createEl(['liveux-captcha']));
+        reconnCtrl.providerValue = 'altcha';
+        reconnCtrl.modeValue = 'checkbox';
+        reconnCtrl.hasTokenInputTarget = true;
+        reconnCtrl.tokenInputTarget = reconnTok;
+        reconnCtrl.connect();
+        reconnTok.value = 'abc';
+        reconnTok.dispatchEvent = (ev) => {
+            reconnEvents.push(`${ev.type}:${reconnTok.value}`);
+            reconnTok.listeners.get(ev.type)?.(ev);
+            return true;
+        };
+        let reconnDone = false;
+        reconnTok.addEventListener('input', () => {
+            if (!reconnDone) {
+                reconnDone = true;
+                reconnCtrl.disconnect();
+                reconnCtrl.connect();
+            }
+        });
+        try {
+            reconnCtrl.reset();
+            assert.equal(reconnDone, true);
+            assert.deepEqual(reconnEvents, ['input:'], '#setToken() must skip change after synchronous disconnect()+connect()');
+        } finally {
+            reconnCtrl.disconnect();
+        }
+    }
+
+    // index.html Turnstile playground must reserve compact height via data-liveux--captcha-turnstile-size-value
+    assert.match(pgHtml, /root\.setAttribute\('data-liveux--captcha-turnstile-size-value',\s*state\.tsSize\);/);
 });

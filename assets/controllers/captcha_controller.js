@@ -862,7 +862,15 @@ export default class extends Controller {
                 && (resolvedMode === 'auto' || resolvedMode === 'invisible')
                 && (!this.hasTokenInputTarget || this.tokenInputTarget.value === '')
             ) {
-                if (this._onDomReady !== null || this.#isDisabled() || this._inlineChallengeExpired) {
+                if (
+                    this._onDomReady !== null
+                    || this.#isDisabled()
+                    || this._inlineChallengeExpired
+                    || this._hasActiveServerError
+                    || this._preserveResetError
+                    || this._altchaError
+                    || this._solvePromise !== null
+                ) {
                     this.#rearmAutoAltchaIfNeeded();
                 } else {
                     void this.solveAltcha();
@@ -1565,14 +1573,14 @@ export default class extends Controller {
             ) {
                 return;
             }
-            const provider = this.#resolvedProvider();
+            let provider = this.#resolvedProvider();
             if (provider !== 'altcha' && provider !== 'turnstile') {
                 return;
             }
             this._preserveResetError = false;
             this._hasActiveServerError = false;
             this.#showMessage('');
-            const mode = this.#resolvedMode();
+            let mode = this.#resolvedMode();
             if (
                 provider === 'altcha'
                 && this.#isSolvedTokenExpired()
@@ -1580,6 +1588,14 @@ export default class extends Controller {
             ) {
                 this.#abortInFlight();
                 this.#setToken('', true);
+                if (this._disconnected || this._cachedForTurbo || this.#isDisabled()) {
+                    return;
+                }
+                provider = this.#resolvedProvider();
+                if (provider !== 'altcha' && provider !== 'turnstile') {
+                    return;
+                }
+                mode = this.#resolvedMode();
             }
             if (!this.hasTokenInputTarget || this.tokenInputTarget.value !== '') {
                 if (provider === 'altcha' && this._inlineChallengeUsed) {
@@ -1780,6 +1796,7 @@ export default class extends Controller {
 
     disconnect() {
         this._mountGen = (this._mountGen || 0) + 1;
+        this._tokenSeq = (this._tokenSeq || 0) + 1;
         this._disconnected = true;
         this._pendingAutoSubmit = false;
         this._remountTurnstileQueued = false;
@@ -3645,13 +3662,26 @@ export default class extends Controller {
         if (this.tokenInputTarget.value === token && !forceNotify) {
             return;
         }
-        this.tokenInputTarget.value = token;
+        const input = this.tokenInputTarget;
+        input.value = token;
         if (this._unboundInLiveForm || this._syncValueAttr) {
-            this.tokenInputTarget.setAttribute?.('value', token);
+            input.setAttribute?.('value', token);
         }
+        const tokenSeq = (this._tokenSeq = (this._tokenSeq || 0) + 1);
+        const wasCached = this._cachedForTurbo;
         const shouldBubble = !this._unboundInLiveForm;
-        this.tokenInputTarget.dispatchEvent(new Event('input', { bubbles: shouldBubble }));
-        this.tokenInputTarget.dispatchEvent(new Event('change', { bubbles: shouldBubble }));
+        input.dispatchEvent(new Event('input', { bubbles: shouldBubble }));
+        if (
+            this._disconnected
+            || (!wasCached && this._cachedForTurbo)
+            || this._tokenSeq !== tokenSeq
+            || !this.hasTokenInputTarget
+            || this.tokenInputTarget !== input
+            || input.value !== token
+        ) {
+            return;
+        }
+        input.dispatchEvent(new Event('change', { bubbles: shouldBubble }));
     }
 
     #setAltchaState(state, label, statusText) {

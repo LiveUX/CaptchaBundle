@@ -1717,6 +1717,7 @@
           const root = document.createElement('div');
           root.className = state.skin === 'unstyled' ? '' : `liveux-captcha liveux-captcha--skin-${state.skin} liveux-captcha--mode-${state.mode}`;
           root.dataset.liveuxTheme = state.theme;
+          root.setAttribute('data-liveux--captcha-turnstile-size-value', state.tsSize);
           root.id = 'turnstileRoot';
 
           const box = document.createElement('div');

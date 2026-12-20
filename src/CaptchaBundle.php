@@ -229,7 +229,7 @@ final class CaptchaBundle extends AbstractBundle
                         }
                         $normalizedSeen[$normalizedKey] = $cleanFormCode;
                     }
-                    $loginRoutes[$cleanRoute] = $cleanFormCode;
+                    $loginRoutes[$route] = $cleanFormCode;
                 }
             }
         }

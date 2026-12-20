@@ -3676,6 +3676,32 @@ final class CaptchaSecurityHardeningTest extends TestCase
         };
         self::assertNull($disabledVerifier->verifyRequest($countingJsonReq, 'login'));
         self::assertSame(0, $getContentCalls, 'verifyRequest() must skip reading request bodies when both CAPTCHA and honeypot are inactive.');
+
+        // 29. CaptchaBundle::loadExtension() preserves raw whitespace-colliding login_routes keys so %env(...)% conflicts fail at runtime
+        $wsRouteContainer = new \Symfony\Component\DependencyInjection\ContainerBuilder(
+            new \Symfony\Component\DependencyInjection\ParameterBag\EnvPlaceholderParameterBag([
+                'kernel.environment' => 'test',
+                'kernel.debug' => true,
+                'kernel.build_dir' => sys_get_temp_dir(),
+                'kernel.cache_dir' => sys_get_temp_dir(),
+            ]),
+        );
+        $wsBundle = new \LiveUX\CaptchaBundle\CaptchaBundle();
+        $wsRouteContainer->registerExtension($wsBundle->getContainerExtension() ?? throw new \RuntimeException('Missing extension'));
+        $wsRouteContainer->loadFromExtension('liveux_captcha', [
+            'login_routes' => [
+                '/login' => 'form_a',
+                ' /login ' => '%env(LIVEUX_TEST_FORM_B)%',
+            ],
+        ]);
+        $wsRouteContainer->getCompilerPassConfig()->setOptimizationPasses([]);
+        $wsRouteContainer->getCompilerPassConfig()->setRemovingPasses([]);
+        $wsRouteContainer->compile();
+        $wsRouteMap = $wsRouteContainer->getDefinition(LoginCaptchaSubscriber::class)->getArgument('$routeFormMap');
+        self::assertIsArray($wsRouteMap);
+        self::assertCount(2, $wsRouteMap);
+        self::assertSame(['/login', ' /login '], array_keys($wsRouteMap));
+        self::assertSame('form_a', $wsRouteMap['/login']);
     }
 
     /**

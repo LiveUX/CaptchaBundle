@@ -111,8 +111,7 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
             $builder->addEventListener(FormEvents::PRE_SUBMIT, static function (FormEvent $event): void {
                 $form = $event->getForm();
                 if (
-                    $form->isRoot()
-                    || self::$preserveSentinel === null
+                    self::$preserveSentinel === null
                     || !(self::rootStateMap()[$form->getRoot()]['hasSentinels'] ?? false)
                 ) {
                     return;
@@ -138,7 +137,7 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
             // Re-insert stripped nested sentinels just before child forms submit so inner ResizeFormListener keeps non-CAPTCHA siblings.
             $builder->addEventListener(FormEvents::PRE_SUBMIT, static function (FormEvent $event): void {
                 $form = $event->getForm();
-                if ($form->isRoot() || self::$preserveSentinel === null || self::$deferredNestedSentinels === null || !isset(self::$deferredNestedSentinels[$form])) {
+                if (self::$preserveSentinel === null || self::$deferredNestedSentinels === null || !isset(self::$deferredNestedSentinels[$form])) {
                     return;
                 }
                 $nestedPaths = self::$deferredNestedSentinels[$form];
@@ -203,9 +202,41 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
         }, 256);
 
         // Also record resizable collections at priority 0 (registered in FormType extension before CollectionType's ResizeFormListener and after all priority 1..255 listeners).
-        $builder->addEventListener(FormEvents::PRE_SUBMIT, static function (FormEvent $event): void {
+        $builder->addEventListener(FormEvents::PRE_SUBMIT, static function (FormEvent $event) use ($serverParams): void {
             $form = $event->getForm();
-            if ($form->isRoot() || !self::isResizableCollectionWithDelete($form)) {
+            if ($form->isRoot()) {
+                if (!self::isResizableCollectionWithDelete($form) || $event->getData() !== null) {
+                    return;
+                }
+                if (
+                    !in_array(strtoupper($form->getConfig()->getMethod()), ['GET', 'HEAD', 'TRACE'], true)
+                    && $serverParams->hasPostMaxSizeBeenExceeded()
+                    && self::isInvokedByRequestHandler()
+                ) {
+                    return;
+                }
+                if (
+                    !self::isClearMissingFalse($form)
+                    || self::isClearSubmissionFlowClick($form)
+                    || !self::hasEnabledCaptchaDescendant($form, false)
+                ) {
+                    return;
+                }
+                $emittedSentinel = false;
+                $maxSentinelDepth = 0;
+                $placeholder = self::missingCompoundPlaceholder($form, $emittedSentinel, $maxSentinelDepth);
+                if ($emittedSentinel) {
+                    $map = self::rootStateMap();
+                    $entry = $map[$form] ?? self::defaultRootStateEntry();
+                    $entry['hasSentinels'] = true;
+                    $entry['maxSentinelDepth'] = max($entry['maxSentinelDepth'], $maxSentinelDepth);
+                    $map[$form] = $entry;
+                }
+                $event->setData($placeholder);
+
+                return;
+            }
+            if (!self::isResizableCollectionWithDelete($form)) {
                 return;
             }
             $root = $form->getRoot();
@@ -252,7 +283,6 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
 
             if (
                 $isArray
-                && !$form->isRoot()
                 && self::$preserveSentinel !== null
                 && (self::rootStateMap()[$form->getRoot()]['hasSentinels'] ?? false)
             ) {
@@ -338,7 +368,7 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
                     $auxToken = $turnstileAux;
                 }
 
-                if ($hasCaptchaNow || $capturedHoneypot !== '' || $hasAuxToken || $foundAuxKey || $wipedCaptchaNodes !== []) {
+                if ($hasCaptchaNow || $capturedHoneypot !== '' || $hasAuxToken || $foundAuxKey || $wipedCaptchaNodes !== [] || ($existingEntry['hasSentinels'] ?? false)) {
                     $map[$form] = [
                         'honeypot' => $capturedHoneypot,
                         'honeypotField' => $honeypotField,
@@ -459,7 +489,7 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
                 }
             }
 
-            self::enforceUnhandledRootHoneypot($form, $state, $requestStack, $captchaVerifier, $tokenField, $honeypotField, $rawTokenField, $rawHoneypotField);
+            self::enforceUnhandledRootHoneypot($form, $state, $requestStack, $captchaVerifier, $honeypotField, $rawTokenField, $rawHoneypotField);
             if (self::$requestFieldsCache !== null) {
                 unset(self::$requestFieldsCache[$form]);
             }
@@ -527,7 +557,6 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
         ?array $state,
         ?RequestStack $requestStack,
         ?CaptchaVerifier $captchaVerifier,
-        string $tokenField,
         string $honeypotField,
         ?string $rawTokenField = null,
         ?string $rawHoneypotField = null,
