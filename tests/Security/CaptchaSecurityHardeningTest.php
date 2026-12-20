@@ -3080,6 +3080,72 @@ final class CaptchaSecurityHardeningTest extends TestCase
         ], '');
         $invalidParamEmptyBodyReq->setRequestFormat('json');
         self::assertNotNull($hpOnlyVerifier->verifyRequest($invalidParamEmptyBodyReq, 'login'), 'Invalid trailing multipart parameter must fail closed even on empty body.');
+
+        // 23. TurnstileService::normalizeAllowedHostname() enforces RFC 1123 syntax and length <= 253
+        foreach (['example.com;foo', 'example.com%2f', '[example.com]', 'example.com(80)', 'example.com,evil.com', str_repeat('a', 64) . '.com', str_repeat('a.', 127) . 'a'] as $badRfcHost) {
+            try {
+                TurnstileService::normalizeAllowedHostname($badRfcHost);
+                self::fail('Expected InvalidArgumentException for non-RFC-1123 Turnstile hostname: ' . $badRfcHost);
+            } catch (\InvalidArgumentException) {
+            }
+        }
+        self::assertSame('127.0.0.1', TurnstileService::normalizeAllowedHostname('127.0.0.1'));
+        self::assertSame('localhost', TurnstileService::normalizeAllowedHostname('LOCALHOST.'));
+
+        // 24. TurnstileService::sanitizeForLog() strips Unicode C1 controls and preserves valid UTF-8 boundaries
+        $sanitizedMethod = new \ReflectionMethod(TurnstileService::class, 'sanitizeForLog');
+        $sanitized = $sanitizedMethod->invoke(null, str_repeat('ü', 127) . "\u{0085}\u{009B}" . 'x');
+        self::assertIsString($sanitized);
+        self::assertStringNotContainsString("\u{0085}", $sanitized);
+        self::assertStringNotContainsString("\u{009B}", $sanitized);
+        self::assertTrue(mb_check_encoding($sanitized, 'UTF-8'));
+        self::assertSame(128, mb_strlen($sanitized, 'UTF-8'));
+
+        // 25. Non-JSON HTML multipart uploads accept unquoted RFC 2046 bcharsnospace boundaries while keeping smuggling checks active
+        $htmlUploadReq = Request::create('/upload', 'POST', ['username' => 'alice'], [], [], [
+            'CONTENT_TYPE' => 'multipart/form-data; boundary=----=_NextPart_001',
+        ], '');
+        self::assertNull($hpOnlyVerifier->verifyRequest($htmlUploadReq, 'login'), 'Standard HTML upload with RFC 2046 boundary must pass.');
+
+        $commaJoinedUploadReq = Request::create('/upload', 'POST', ['username' => 'alice'], [], [], [
+            'CONTENT_TYPE' => 'multipart/form-data; boundary=abc, multipart/form-data; boundary=xyz',
+        ], '');
+        self::assertNotNull($hpOnlyVerifier->verifyRequest($commaJoinedUploadReq, 'login'), 'Comma-joined Content-Type header must still fail closed on non-JSON routes.');
+
+        $jsonRfc2046Req = Request::create('/api/upload', 'POST', ['username' => 'alice'], [], [], [
+            'CONTENT_TYPE' => 'multipart/form-data; boundary=----=_NextPart_001',
+        ], '');
+        $jsonRfc2046Req->setRequestFormat('json');
+        self::assertNotNull($hpOnlyVerifier->verifyRequest($jsonRfc2046Req, 'login'), 'JSON format routes must keep strict RFC 9110 tchar boundary validation.');
+
+        $invalidUtf8Config = new Configuration();
+        try {
+            (new Processor())->processConfiguration($invalidUtf8Config, [['provider' => "\xFF"]]);
+            self::fail('Expected InvalidConfigurationException for invalid UTF-8 provider scalar.');
+        } catch (InvalidConfigurationException $e) {
+            self::assertStringContainsString('(invalid UTF-8)', $e->getMessage());
+        }
+        try {
+            (new Processor())->processConfiguration($invalidUtf8Config, [['provider' => \NAN]]);
+            self::fail('Expected InvalidConfigurationException for NAN provider scalar.');
+        } catch (InvalidConfigurationException $e) {
+            self::assertStringContainsString('The value float is not allowed', $e->getMessage());
+        }
+        $invalidUtf8Sanitized = $sanitizedMethod->invoke(null, "\xFF\xC2\x85\xC2\x9B[31mBOOM");
+        self::assertIsString($invalidUtf8Sanitized);
+        self::assertStringNotContainsString("\xC2\x85", $invalidUtf8Sanitized);
+        self::assertStringNotContainsString("\xC2\x9B", $invalidUtf8Sanitized);
+        $nestedC1Sanitized = $sanitizedMethod->invoke(null, "\xFF\xC2\x00\x9B\xC2\xC2\x9B\x9B");
+        self::assertIsString($nestedC1Sanitized);
+        self::assertStringNotContainsString("\xC2\x9B", $nestedC1Sanitized);
+
+        // 26. Numeric Content-Type essence ("0", "123") must not throw TypeError under strict_types
+        foreach (['0', '123'] as $numericContentType) {
+            $numericCtReq = Request::create('/login', 'POST', ['username' => 'alice'], [], [], [
+                'CONTENT_TYPE' => $numericContentType,
+            ], '');
+            self::assertNull($hpOnlyVerifier->verifyRequest($numericCtReq, 'login'));
+        }
     }
 
     /**

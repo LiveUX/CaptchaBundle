@@ -43,9 +43,12 @@ final class CaptchaDataCollector extends DataCollector
 
         $passedCount = 0;
         $failedCount = 0;
+        $skippedCount = 0;
         $totalDurationMs = 0.0;
         foreach ($verifications as $entry) {
-            if ($entry['passed']) {
+            if ($entry['reason'] === 'skipped') {
+                ++$skippedCount;
+            } elseif ($entry['passed']) {
                 ++$passedCount;
             } else {
                 ++$failedCount;
@@ -74,6 +77,7 @@ final class CaptchaDataCollector extends DataCollector
                 'verifications' => $verifications,
                 'passed_count' => $passedCount,
                 'failed_count' => $failedCount,
+                'skipped_count' => $skippedCount,
                 'total_duration_ms' => round($totalDurationMs, 3),
             ];
         } catch (\Throwable $e) {
@@ -83,6 +87,7 @@ final class CaptchaDataCollector extends DataCollector
                 'verifications' => $verifications,
                 'passed_count' => $passedCount,
                 'failed_count' => $failedCount,
+                'skipped_count' => $skippedCount,
                 'total_duration_ms' => round($totalDurationMs, 3),
             ]);
         }
@@ -183,6 +188,11 @@ final class CaptchaDataCollector extends DataCollector
         return is_int($this->data['failed_count'] ?? null) ? $this->data['failed_count'] : 0;
     }
 
+    public function getSkippedCount(): int
+    {
+        return is_int($this->data['skipped_count'] ?? null) ? $this->data['skipped_count'] : 0;
+    }
+
     public function getTotalDurationMs(): float
     {
         return is_float($this->data['total_duration_ms'] ?? null) || is_int($this->data['total_duration_ms'] ?? null)
@@ -205,6 +215,7 @@ final class CaptchaDataCollector extends DataCollector
     {
         $failed = $this->getFailedCount();
         $passed = $this->getPassedCount();
+        $skipped = $this->getSkippedCount();
         $total = $this->getVerificationCount();
         $effective = $this->getEffectiveProvider();
         $fallback = $this->isLockoutFallback();
@@ -224,14 +235,21 @@ final class CaptchaDataCollector extends DataCollector
             $badge = sprintf('%d failed', $failed);
         } elseif ($settingsError !== null) {
             $badge = 'settings error';
-        } elseif ($total > 0) {
+        } elseif ($fallback) {
+            $badge = 'fallback';
+        } elseif ($passed > 0) {
             $badge = sprintf('%d ok', $passed);
+        } elseif ($skipped > 0) {
+            $badge = sprintf('%d skipped', $skipped);
         }
 
         $enabledForms = $this->getEnabledForms();
         $protectedFormsLabel = in_array('*', $enabledForms, true)
             ? 'all (*)'
             : (string) count($enabledForms);
+        $verificationsLabel = $skipped > 0
+            ? sprintf('%d pass / %d fail / %d skip', $passed, $failed, $skipped)
+            : sprintf('%d pass / %d fail', $passed, $failed);
 
         return [
             'label' => 'Captcha',
@@ -244,7 +262,7 @@ final class CaptchaDataCollector extends DataCollector
                 ['label' => 'Effective Provider', 'value' => $effective . ($fallback ? ' (fallback)' : ''), 'status' => $fallback ? 'yellow' : ''],
                 ['label' => 'Honeypot', 'value' => $this->isHoneypotEnabled() ? 'enabled' : 'disabled'],
                 ['label' => 'Protected Forms', 'value' => $protectedFormsLabel],
-                ['label' => 'Verifications', 'value' => sprintf('%d pass / %d fail', $passed, $failed)],
+                ['label' => 'Verifications', 'value' => $verificationsLabel],
             ],
         ];
     }
@@ -268,6 +286,7 @@ final class CaptchaDataCollector extends DataCollector
             'verifications' => [],
             'passed_count' => 0,
             'failed_count' => 0,
+            'skipped_count' => 0,
             'total_duration_ms' => 0.0,
         ];
     }

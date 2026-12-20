@@ -240,7 +240,7 @@ final class DoctorAndHelpersTest extends TestCase
         self::assertTrue($placeholderAltcha->hasWeakSecret());
         $strongAltcha = new AltchaService('f4a9c2e81b7d0365a8e4c1902b7f6d31', new ArrayAdapter(), 600);
         self::assertFalse($strongAltcha->hasWeakSecret());
-        self::assertStringContainsString('shorter than 16 bytes or uses a default placeholder', (string) preg_replace('/\s+/', ' ', $localizedTester->getDisplay()));
+        self::assertStringContainsString('shorter than 16 characters or uses a default placeholder', (string) preg_replace('/\s+/', ' ', $localizedTester->getDisplay()));
 
         // Blank runtime allowedHostnames (e.g. unset %env(TURNSTILE_ALLOWED_HOSTS)%) must display "unrestricted"
         $emptyHostCommand = new DoctorCommand(

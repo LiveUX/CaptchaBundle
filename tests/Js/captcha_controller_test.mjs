@@ -5707,3 +5707,523 @@ test('Interactive playground index.html cancels in-flight ALTCHA worker solves o
         assert.equal(byId.get('honeypotHint')?.textContent, '');
     }
 });
+
+test('External form_attr rebinds after DOMContentLoaded, theme observer tracks host toggles, and CSS/docs stay aligned', async () => {
+    const createClassList = (initial = []) => {
+        const set = new Set(initial);
+        return {
+            add: (...names) => names.forEach((n) => set.add(n)),
+            remove: (...names) => names.forEach((n) => set.delete(n)),
+            contains: (n) => set.has(n),
+            toggle: (n, force) => {
+                if (force === undefined) {
+                    if (set.has(n)) {
+                        set.delete(n);
+                        return false;
+                    }
+                    set.add(n);
+                    return true;
+                }
+                if (force) {
+                    set.add(n);
+                    return true;
+                }
+                set.delete(n);
+                return false;
+            },
+        };
+    };
+    const createEl = (initialClasses = []) => {
+        const attrs = new Map();
+        const listeners = new Map();
+        return {
+            attrs,
+            listeners,
+            dataset: {},
+            classList: createClassList(initialClasses),
+            parentElement: null,
+            style: { setProperty: () => {} },
+            hidden: false,
+            value: '',
+            getAttribute: (k) => (attrs.has(k) ? attrs.get(k) : null),
+            hasAttribute: (k) => attrs.has(k),
+            setAttribute: (k, v) => attrs.set(k, String(v)),
+            removeAttribute: (k) => attrs.delete(k),
+            addEventListener: (t, fn) => listeners.set(t, fn),
+            removeEventListener: (t) => listeners.delete(t),
+            dispatchEvent: () => true,
+            closest: () => null,
+            contains: () => false,
+            replaceChildren: () => {},
+            querySelectorAll: () => [],
+        };
+    };
+
+    const executableCode = sourceCode
+        .replace(/import\s+\{\s*Controller\s*\}\s+from\s+['"]@hotwired\/stimulus['"];/, '')
+        .replace(/export\s+function\s+sha256FallbackHex/, 'function sha256FallbackHex')
+        .replace(/export\s+default\s+class\s+extends\s+Controller/, 'class CaptchaController extends Controller');
+
+    const docListeners = new Map();
+    const winListeners = new Map();
+    const formsById = new Map();
+    let observerCallback = null;
+    let observerDisconnected = false;
+    const observedTargets = [];
+    const docEl = createEl(['dark']);
+    let computedBg = '#0f172a';
+    const sandbox = {
+        Controller: class {
+            constructor(el) {
+                this.element = el;
+            }
+        },
+        Event: class {
+            constructor(type) {
+                this.type = type;
+            }
+        },
+        MutationObserver: class {
+            constructor(cb) {
+                observerCallback = cb;
+            }
+            observe(target) {
+                observedTargets.push(target);
+            }
+            disconnect() {
+                observerDisconnected = true;
+            }
+        },
+        AbortController,
+        TextEncoder,
+        TextDecoder,
+        crypto,
+        btoa,
+        atob,
+        setTimeout,
+        clearTimeout,
+        Date,
+        Math,
+        Number,
+        String,
+        Boolean,
+        Array,
+        Set,
+        WeakSet,
+        Int32Array,
+        Uint8Array,
+        Promise,
+        Error,
+        JSON,
+        parseInt,
+        queueMicrotask,
+        getComputedStyle: () => ({
+            getPropertyValue: (prop) => (prop === '--background' ? computedBg : ''),
+        }),
+        window: {
+            addEventListener: (t, fn) => winListeners.set(t, fn),
+            removeEventListener: (t) => winListeners.delete(t),
+        },
+        document: {
+            readyState: 'loading',
+            visibilityState: 'visible',
+            activeElement: null,
+            documentElement: docEl,
+            getElementById: (id) => formsById.get(id) ?? null,
+            addEventListener: (t, fn) => docListeners.set(t, fn),
+            removeEventListener: (t) => docListeners.delete(t),
+        },
+    };
+
+    vm.runInNewContext(`${executableCode}\nthis.CaptchaController = CaptchaController;`, sandbox);
+
+    // 1. External form_attr mounted before <form id="late_checkout"> binds on DOMContentLoaded
+    const root = createEl(['liveux-captcha', 'liveux-captcha--skin-shadcn']);
+    const token = createEl();
+    token.setAttribute('form', 'late_checkout');
+    const ctrl = new sandbox.CaptchaController(root);
+    ctrl.providerValue = 'altcha';
+    ctrl.hasThemeValue = true;
+    ctrl.themeValue = 'dark';
+    ctrl.modeValue = 'checkbox';
+    ctrl.hasTokenInputTarget = true;
+    ctrl.tokenInputTarget = token;
+    ctrl.connect();
+
+    assert.equal(ctrl._form, null);
+    assert.equal(docListeners.has('DOMContentLoaded'), true, 'Must listen for DOMContentLoaded when explicit form_attr target is not parsed yet');
+    assert.equal(root.getAttribute('data-liveux-theme-override'), null, 'Dark host matching explicit theme="dark" must keep host brand tokens');
+    assert.equal(observedTargets.includes(docEl), true, 'Must observe documentElement for runtime theme toggles on explicit-theme shadcn skin');
+
+    // Host toggles from dark to light at runtime
+    docEl.classList.remove('dark');
+    computedBg = '#ffffff';
+    observerCallback();
+    assert.equal(root.getAttribute('data-liveux-theme-override'), 'dark', 'Runtime host toggle to light must apply data-liveux-theme-override="dark"');
+
+    // Late <form id="late_checkout"> arrives before DOMContentLoaded
+    const lateForm = createEl();
+    lateForm.tagName = 'FORM';
+    lateForm.id = 'late_checkout';
+    formsById.set('late_checkout', lateForm);
+    docListeners.get('DOMContentLoaded')();
+    assert.equal(ctrl._form, lateForm, 'DOMContentLoaded must rebind external form_attr target');
+    assert.equal(lateForm.listeners.has('submit'), true, 'Rebound form must attach submit listener');
+    assert.equal(lateForm.listeners.has('turbo:submit-start'), true);
+    assert.equal(lateForm.listeners.has('reset'), true);
+
+    ctrl.disconnect();
+    assert.equal(observerDisconnected, true, 'disconnect() must disconnect theme MutationObserver');
+
+    // 2. CSS box-sizing height, compact Turnstile height, and WCAG 2.1 light palette tokens
+    assert.match(cssCode, /min-height:\s*calc\(65px \+ 1rem \+ 2px\);/);
+    assert.match(cssCode, /min-height:\s*calc\(140px \+ 1rem \+ 2px\);/);
+    assert.match(cssCode, /--liveux-captcha-success:\s*#059669;/);
+    assert.doesNotMatch(cssCode, /#dc2626/);
+    assert.doesNotMatch(cssCode, /--_liveux-(?:fb|inh)-muted:\s*(?:var\([^,]+,\s*)?#64748b/);
+
+    // 3. demo/index.html checks document.readyState !== 'complete'
+    const demoHtml = fs.readFileSync(path.resolve(__dirname, '../../demo/index.html'), 'utf8');
+    assert.match(demoHtml, /document\.readyState !== 'complete'/);
+
+    // 4. README EN/TR optional package lists match composer.json suggest entries
+    for (const rel of ['../../README.md', '../../docs/tr/README.md']) {
+        const doc = fs.readFileSync(path.resolve(__dirname, rel), 'utf8');
+        for (const pkg of ['ext-intl', 'symfony/asset-mapper', 'symfony/clock', 'symfony/console', 'symfony/form', 'symfony/http-client', 'symfony/lock', 'symfony/rate-limiter', 'symfony/security-http', 'symfony/translation', 'symfony/web-profiler-bundle', 'symfony/webpack-encore-bundle']) {
+            assert.ok(doc.includes(`\`${pkg}\``), `${rel} must list optional package ${pkg}`);
+        }
+    }
+
+    // 5. External form_attr auto-mode defers eager solve until DOMContentLoaded binds form, and turbo:morph-element does not abort/discard fresh inline challenges
+    const morphWidget = createEl(['liveux-captcha', 'liveux-captcha--skin-shadcn']);
+    const morphToken = createEl();
+    morphToken.setAttribute('form', 'deferred_auto_form');
+    const morphCtrl = new sandbox.CaptchaController(morphWidget);
+    morphCtrl.providerValue = 'altcha';
+    morphCtrl.hasThemeValue = true;
+    morphCtrl.themeValue = 'dark';
+    morphCtrl.modeValue = 'auto';
+    morphCtrl.hasChallengeUrlValue = true;
+    morphCtrl.challengeUrlValue = '/_captcha/challenge';
+    morphCtrl.hasChallengeValue = true;
+    morphCtrl.challengeValue = '{"algorithm":"SHA-256","challenge":"00","maxnumber":10,"salt":"s&expires=9999999999&","signature":"sig"}';
+    morphCtrl.hasTokenInputTarget = true;
+    morphCtrl.tokenInputTarget = morphToken;
+    morphCtrl.connect();
+    assert.equal(morphCtrl._solvePromise, null, 'Auto-mode external form_attr widget must not solve eagerly while awaiting DOMContentLoaded');
+    assert.equal(morphCtrl._inlineChallengeUsed, false);
+    // Simulate modeValueChanged, providerValueChanged, reset(), and turbo:morph-element while form is still absent and _onDomReady is pending
+    morphCtrl.modeValueChanged('auto');
+    morphCtrl.providerValueChanged();
+    morphCtrl.reset();
+    morphWidget.listeners.get('turbo:morph-element')({ target: morphWidget });
+    await Promise.resolve();
+    assert.equal(morphCtrl._solvePromise, null, 'mode/provider/reset/morph must not auto-solve while _onDomReady is still pending');
+    assert.equal(morphCtrl._inlineChallengeUsed, false);
+
+    // Morph removes form attribute and drops widget into an anonymous <form>
+    const anonForm = createEl();
+    anonForm.tagName = 'FORM';
+    anonForm.id = '';
+    morphToken.removeAttribute('form');
+    morphToken.form = anonForm;
+    morphToken.value = 'solved-before-bind';
+    const liveContainer = createEl();
+    liveContainer.setAttribute('data-controller', 'live');
+    morphWidget.parentElement = liveContainer;
+    anonForm.setAttribute('data-model', '*');
+    morphToken.name = 'contact[captcha]';
+    const dispatchedOnToken = [];
+    morphToken.dispatchEvent = (ev) => {
+        dispatchedOnToken.push(ev.type);
+        return true;
+    };
+    morphWidget.listeners.get('turbo:morph-element')({ target: morphWidget });
+    assert.equal(morphCtrl._form, anonForm, 'Must bind anonymous form when form attribute is removed during morph');
+    assert.equal(morphCtrl._formId, '', 'Removed form attribute must clear stale _explicitFormId');
+    assert.equal(morphCtrl._hasExternalFormAttr, false, 'Anonymous form without explicit form attribute must not set _hasExternalFormAttr');
+    assert.equal(morphToken.dataset.model, 'norender|contact[captcha]', 'Late bind must sync inherited data-model');
+    assert.deepEqual(dispatchedOnToken, ['input', 'change'], 'Pre-solved token must sync to newly bound LiveComponent model');
+    morphCtrl.disconnect();
+
+    // Separate non-vacuous check: rebinding via turbo:morph-element with empty token + fresh inline challenge must NOT start and discard the inline challenge
+    const emptyMorphWidget = createEl(['liveux-captcha', 'liveux-captcha--skin-shadcn']);
+    const emptyMorphToken = createEl();
+    emptyMorphToken.setAttribute('form', 'empty_rebind_form');
+    const emptyMorphCtrl = new sandbox.CaptchaController(emptyMorphWidget);
+    emptyMorphCtrl.providerValue = 'altcha';
+    emptyMorphCtrl.hasThemeValue = true;
+    emptyMorphCtrl.themeValue = 'dark';
+    emptyMorphCtrl.modeValue = 'auto';
+    emptyMorphCtrl.hasChallengeUrlValue = true;
+    emptyMorphCtrl.challengeUrlValue = '/_captcha/challenge';
+    emptyMorphCtrl.hasChallengeValue = true;
+    emptyMorphCtrl.challengeValue = '{"algorithm":"SHA-256","challenge":"00","maxnumber":10,"salt":"s&expires=9999999999&","signature":"sig"}';
+    emptyMorphCtrl.hasTokenInputTarget = true;
+    emptyMorphCtrl.tokenInputTarget = emptyMorphToken;
+    emptyMorphCtrl.connect();
+    const emptyTargetForm = createEl();
+    emptyTargetForm.tagName = 'FORM';
+    emptyTargetForm.id = 'empty_rebind_form';
+    emptyTargetForm.setAttribute('id', 'empty_rebind_form');
+    const emptyTargetInput = createEl();
+    emptyTargetInput.form = emptyTargetForm;
+    emptyTargetForm.contains = (el) => el === emptyTargetInput;
+    const prevActiveElement = sandbox.document.activeElement;
+    sandbox.document.activeElement = emptyTargetInput;
+    try {
+        emptyMorphToken.removeAttribute('form');
+        emptyMorphToken.form = emptyTargetForm;
+        emptyMorphWidget.listeners.get('turbo:morph-element')({ target: emptyMorphWidget });
+        assert.equal(emptyMorphCtrl._form, emptyTargetForm);
+        assert.equal(emptyMorphCtrl._formId, 'empty_rebind_form');
+        assert.equal(emptyMorphCtrl._hasExternalFormAttr, true, 'Rebinding to <form id="empty_rebind_form"> after form attr removal must match connect() parity');
+        assert.equal(emptyMorphCtrl._inlineChallengeUsed, false, 'turbo:morph-element rebind with focused form and empty token must not start and immediately discard a fresh inline challenge');
+    } finally {
+        sandbox.document.activeElement = prevActiveElement;
+        emptyMorphCtrl.disconnect();
+    }
+
+    // Turnstile late bind into <form data-model="*"> must remove destroyed widget and clear stale token without dispatching it to data-model
+    const prevTurnstile = sandbox.window.turnstile;
+    let removedTurnstileWid = null;
+    sandbox.window.turnstile = {
+        render: () => 'wid-late-ts',
+        remove: (wid) => {
+            removedTurnstileWid = wid;
+        },
+        reset: () => {},
+    };
+    const tsRebindWidget = createEl(['liveux-captcha', 'liveux-captcha--skin-shadcn', 'liveux-captcha--verified']);
+    const tsRebindToken = createEl();
+    const origTsSetAttr = tsRebindToken.setAttribute;
+    tsRebindToken.setAttribute = (k, v) => {
+        origTsSetAttr(k, v);
+        if (k === 'value') {
+            tsRebindToken.value = String(v);
+        }
+    };
+    tsRebindToken.setAttribute('form', 'ts_live_form');
+    tsRebindToken.name = 'contact[captcha]';
+    const tsLiveWrap = createEl();
+    tsLiveWrap.setAttribute('data-controller', 'live');
+    tsRebindWidget.parentElement = tsLiveWrap;
+    tsRebindWidget.closest = (sel) => (sel.includes('live') ? tsLiveWrap : null);
+    const tsDispatched = [];
+    tsRebindToken.dispatchEvent = (ev) => {
+        tsDispatched.push({ type: ev.type, value: tsRebindToken.value });
+        return true;
+    };
+    const tsRebindBox = createEl();
+    let tsBoxCleared = false;
+    tsRebindBox.replaceChildren = () => {
+        tsBoxCleared = true;
+    };
+    const tsRebindCtrl = new sandbox.CaptchaController(tsRebindWidget);
+    tsRebindCtrl.providerValue = 'turnstile';
+    tsRebindCtrl.hasSiteKeyValue = true;
+    tsRebindCtrl.siteKeyValue = '1x00000000000000000000AA';
+    tsRebindCtrl.hasTurnstileBoxTarget = true;
+    tsRebindCtrl.turnstileBoxTarget = tsRebindBox;
+    tsRebindCtrl.hasTokenInputTarget = true;
+    tsRebindCtrl.tokenInputTarget = tsRebindToken;
+    tsRebindCtrl.connect();
+    tsRebindCtrl._widgetId = 'wid-old-ts';
+    tsRebindToken.setAttribute('value', 'stale-turnstile-token');
+    const mountGenBeforeRebind = tsRebindCtrl._mountGen || 0;
+    tsRebindCtrl._mountingTurnstile = false;
+    const tsLiveForm = createEl();
+    tsLiveForm.tagName = 'FORM';
+    tsLiveForm.id = 'ts_live_form';
+    tsLiveForm.setAttribute('id', 'ts_live_form');
+    tsLiveForm.setAttribute('data-model', '*');
+    formsById.set('ts_live_form', tsLiveForm);
+    tsRebindWidget.listeners.get('turbo:morph-element')({ target: tsRebindWidget });
+    assert.equal(removedTurnstileWid, 'wid-old-ts', 'Late bind attaching data-model must remove old Turnstile widget');
+    assert.equal(tsRebindCtrl._mountGen, mountGenBeforeRebind + 1, 'Late bind tearing down settled Turnstile widget must increment _mountGen');
+    assert.equal(tsRebindCtrl._widgetId, null);
+    assert.equal(tsRebindCtrl._lastSolvedToken, '');
+    assert.equal(tsBoxCleared, true);
+    assert.equal(tsRebindToken.value, '', 'Late bind tearing down Turnstile must clear stale token');
+    assert.equal(tsRebindToken.getAttribute('value'), '', 'Late bind transitioning _syncValueAttr true->false must clear stale HTML value attribute');
+    assert.deepEqual(tsDispatched, [{ type: 'input', value: '' }, { type: 'change', value: '' }], 'Hidden-input reflection must still dispatch input/change clear events on Turnstile teardown');
+    assert.equal(tsDispatched.some((e) => e.value === 'stale-turnstile-token'), false, 'Destroyed Turnstile token must never be dispatched to LiveComponent');
+    tsRebindCtrl.disconnect();
+
+    // ALTCHA valid pre-solved token with hidden-input value attribute reflection transitioning _syncValueAttr true->false must stay intact and sync
+    const altSyncWidget = createEl(['liveux-captcha', 'liveux-captcha--skin-shadcn']);
+    const altSyncToken = createEl();
+    const origAltSetAttr = altSyncToken.setAttribute;
+    altSyncToken.setAttribute = (k, v) => {
+        origAltSetAttr(k, v);
+        if (k === 'value') {
+            altSyncToken.value = String(v);
+        }
+    };
+    altSyncToken.setAttribute('form', 'alt_sync_form');
+    altSyncToken.name = 'contact[captcha]';
+    const altSyncLive = createEl();
+    altSyncLive.setAttribute('data-controller', 'live');
+    altSyncWidget.parentElement = altSyncLive;
+    altSyncWidget.closest = (sel) => (sel.includes('live') ? altSyncLive : null);
+    const altSyncDispatched = [];
+    altSyncToken.dispatchEvent = (ev) => {
+        altSyncDispatched.push({ type: ev.type, value: altSyncToken.value });
+        return true;
+    };
+    const altSyncCtrl = new sandbox.CaptchaController(altSyncWidget);
+    altSyncCtrl.providerValue = 'altcha';
+    altSyncCtrl.modeValue = 'checkbox';
+    altSyncCtrl.hasChallengeUrlValue = false;
+    altSyncCtrl.hasTokenInputTarget = true;
+    altSyncCtrl.tokenInputTarget = altSyncToken;
+    altSyncCtrl.connect();
+    assert.equal(altSyncCtrl._syncValueAttr, true);
+    altSyncToken.setAttribute('value', 'valid-presolved-altcha');
+    const altSyncForm = createEl();
+    altSyncForm.tagName = 'FORM';
+    altSyncForm.id = 'alt_sync_form';
+    altSyncForm.setAttribute('id', 'alt_sync_form');
+    altSyncForm.setAttribute('data-model', '*');
+    formsById.set('alt_sync_form', altSyncForm);
+    altSyncWidget.listeners.get('turbo:morph-element')({ target: altSyncWidget });
+    assert.equal(altSyncCtrl._syncValueAttr, false);
+    assert.equal(altSyncToken.value, 'valid-presolved-altcha', 'Hidden-input reflection must preserve valid pre-solved ALTCHA token when attaching data-model');
+    assert.deepEqual(altSyncDispatched, [{ type: 'input', value: 'valid-presolved-altcha' }, { type: 'change', value: 'valid-presolved-altcha' }]);
+    altSyncCtrl.disconnect();
+
+    // Inherited data-model on <form data-model="*"> without tokenInput name (so dataset.model stays unset) must still tear down Turnstile
+    let removedInheritedWid = null;
+    sandbox.window.turnstile = {
+        render: () => 'wid-inherited-ts',
+        remove: (wid) => {
+            removedInheritedWid = wid;
+        },
+        reset: () => {},
+    };
+    const tsInhWidget = createEl(['liveux-captcha', 'liveux-captcha--skin-shadcn']);
+    const tsInhToken = createEl();
+    tsInhToken.setAttribute('form', 'ts_inh_form');
+    tsInhToken.name = '';
+    const tsInhBox = createEl();
+    tsInhBox.replaceChildren = () => {};
+    const tsInhCtrl = new sandbox.CaptchaController(tsInhWidget);
+    tsInhCtrl.providerValue = 'turnstile';
+    tsInhCtrl.hasSiteKeyValue = true;
+    tsInhCtrl.siteKeyValue = '1x00000000000000000000AA';
+    tsInhCtrl.hasTurnstileBoxTarget = true;
+    tsInhCtrl.turnstileBoxTarget = tsInhBox;
+    tsInhCtrl.hasTokenInputTarget = true;
+    tsInhCtrl.tokenInputTarget = tsInhToken;
+    tsInhCtrl.connect();
+    tsInhCtrl._mountingTurnstile = false;
+    tsInhCtrl._widgetId = 'wid-old-inh';
+    const tsInhForm = createEl();
+    tsInhForm.tagName = 'FORM';
+    tsInhForm.id = 'ts_inh_form';
+    tsInhForm.setAttribute('id', 'ts_inh_form');
+    tsInhForm.setAttribute('data-model', '*');
+    formsById.set('ts_inh_form', tsInhForm);
+    tsInhWidget.listeners.get('turbo:morph-element')({ target: tsInhWidget });
+    assert.equal(removedInheritedWid, 'wid-old-inh', 'Inherited <form data-model="*"> without dataset.model must still tear down Turnstile');
+    assert.equal(tsInhCtrl._widgetId, null);
+    tsInhCtrl.disconnect();
+
+    // When tokenInput already had data-model (hadModel === true), binding <form data-model="*"> must NOT tear down Turnstile or lose its solved token
+    let removedExistingModelWid = null;
+    sandbox.window.turnstile = {
+        render: () => 'wid-kept-ts',
+        remove: (wid) => {
+            removedExistingModelWid = wid;
+        },
+        reset: () => {},
+    };
+    const tsKeptWidget = createEl(['liveux-captcha', 'liveux-captcha--skin-shadcn']);
+    const tsKeptToken = createEl();
+    tsKeptToken.setAttribute('form', 'ts_kept_form');
+    tsKeptToken.dataset.model = 'norender|contact[captcha]';
+    const tsKeptBox = createEl();
+    tsKeptBox.replaceChildren = () => {};
+    const tsKeptCtrl = new sandbox.CaptchaController(tsKeptWidget);
+    tsKeptCtrl.providerValue = 'turnstile';
+    tsKeptCtrl.hasSiteKeyValue = true;
+    tsKeptCtrl.siteKeyValue = '1x00000000000000000000AA';
+    tsKeptCtrl.hasTurnstileBoxTarget = true;
+    tsKeptCtrl.turnstileBoxTarget = tsKeptBox;
+    tsKeptCtrl.hasTokenInputTarget = true;
+    tsKeptCtrl.tokenInputTarget = tsKeptToken;
+    tsKeptCtrl.connect();
+    tsKeptCtrl._mountingTurnstile = false;
+    tsKeptCtrl._widgetId = 'wid-kept-existing';
+    tsKeptToken.value = 'valid-kept-token';
+    const tsKeptForm = createEl();
+    tsKeptForm.tagName = 'FORM';
+    tsKeptForm.id = 'ts_kept_form';
+    tsKeptForm.setAttribute('id', 'ts_kept_form');
+    tsKeptForm.setAttribute('data-model', '*');
+    formsById.set('ts_kept_form', tsKeptForm);
+    tsKeptWidget.listeners.get('turbo:morph-element')({ target: tsKeptWidget });
+    assert.equal(removedExistingModelWid, null, 'Turnstile with pre-existing dataset.model must not be torn down on late bind');
+    assert.equal(tsKeptCtrl._widgetId, 'wid-kept-existing');
+    assert.equal(tsKeptToken.value, 'valid-kept-token');
+    tsKeptCtrl.disconnect();
+    sandbox.window.turnstile = prevTurnstile;
+
+    // Unfocused remote ALTCHA auto-mode late bind on DOMContentLoaded with expired token must defer solve to focusin instead of eagerly solving
+    const expAutoWidget = createEl(['liveux-captcha', 'liveux-captcha--skin-shadcn']);
+    const expAutoToken = createEl();
+    expAutoToken.setAttribute('form', 'exp_auto_unfocused_form');
+    const expAutoCtrl = new sandbox.CaptchaController(expAutoWidget);
+    expAutoCtrl.providerValue = 'altcha';
+    expAutoCtrl.modeValue = 'auto';
+    expAutoCtrl.hasChallengeUrlValue = true;
+    expAutoCtrl.challengeUrlValue = '/_captcha/challenge';
+    expAutoCtrl.hasTokenInputTarget = true;
+    expAutoCtrl.tokenInputTarget = expAutoToken;
+    expAutoCtrl.connect();
+    expAutoToken.value = 'expired-remote-token';
+    expAutoCtrl._tokenExpiresAt = Math.floor(Date.now() / 1000) - 10;
+    const expAutoForm = createEl();
+    expAutoForm.tagName = 'FORM';
+    expAutoForm.id = 'exp_auto_unfocused_form';
+    expAutoForm.setAttribute('id', 'exp_auto_unfocused_form');
+    formsById.set('exp_auto_unfocused_form', expAutoForm);
+    docListeners.get('DOMContentLoaded')();
+    assert.equal(expAutoToken.value, '');
+    assert.equal(expAutoCtrl._solvePromise, null, 'Unfocused auto-mode late bind on expiry must defer solve to focusin');
+    assert.equal(expAutoForm.listeners.has('focusin'), true);
+    expAutoCtrl.disconnect();
+
+    // Expired pre-solved token must reset instead of syncing stale value to newly attached data-model
+    const expWidget = createEl(['liveux-captcha', 'liveux-captcha--skin-shadcn']);
+    const expToken = createEl();
+    expToken.setAttribute('form', 'expired_rebind_form');
+    expToken.name = 'contact[captcha]';
+    const expLive = createEl();
+    expLive.setAttribute('data-controller', 'live');
+    expWidget.parentElement = expLive;
+    const expDispatched = [];
+    expToken.dispatchEvent = (ev) => {
+        expDispatched.push({ type: ev.type, value: expToken.value });
+        return true;
+    };
+    const expCtrl = new sandbox.CaptchaController(expWidget);
+    expCtrl.providerValue = 'altcha';
+    expCtrl.modeValue = 'checkbox';
+    expCtrl.hasChallengeUrlValue = false;
+    expCtrl.hasTokenInputTarget = true;
+    expCtrl.tokenInputTarget = expToken;
+    expCtrl.connect();
+    expToken.value = 'stale-token';
+    expCtrl._tokenExpiresAt = Math.floor(Date.now() / 1000) - 10;
+    const expForm = createEl();
+    expForm.tagName = 'FORM';
+    expForm.id = 'expired_rebind_form';
+    expForm.setAttribute('id', 'expired_rebind_form');
+    expForm.setAttribute('data-model', '*');
+    formsById.set('expired_rebind_form', expForm);
+    expWidget.listeners.get('turbo:morph-element')({ target: expWidget });
+    assert.equal(expToken.value, '', 'Expired pre-solved token must be cleared on late bind');
+    assert.equal(expDispatched.some((e) => e.value === 'stale-token'), false, 'Expired pre-solved token must never be dispatched to LiveComponent');
+    expCtrl.disconnect();
+});

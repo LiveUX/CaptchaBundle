@@ -29,5 +29,5 @@ widget:
         status_loading: 'Güvenlik kontrolü yapılıyor'
         label_verified: 'Doğrulandı'
         status_verified: 'Güvenlik kontrolü tamam'
-        label_error: 'Doğrulama başarısız - Tekrar dene'
+        label_error: 'Doğrulama başarısız - Tekrar deneyin'
         status_error: 'Bağlantı veya doğrulama hatası'

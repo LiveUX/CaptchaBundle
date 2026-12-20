@@ -437,7 +437,10 @@ final class Configuration implements ConfigurationInterface
                 throw new UnsetKeyException(sprintf('Unset empty %s.', $optionPath));
             }
             if (!is_string($v) || !in_array($v, $allowed, true)) {
-                throw new \InvalidArgumentException(sprintf('The value %s is not allowed for "%s". Permissible values: %s.', is_scalar($v) ? json_encode($v, \JSON_UNESCAPED_SLASHES) : get_debug_type($v), $optionPath, implode(', ', array_map(static fn (string $a): string => '"' . $a . '"', $allowed))));
+                $encoded = is_scalar($v) ? json_encode($v, \JSON_UNESCAPED_SLASHES) : false;
+                $display = is_string($encoded) ? $encoded : (is_string($v) ? '(invalid UTF-8)' : get_debug_type($v));
+
+                throw new \InvalidArgumentException(sprintf('The value %s is not allowed for "%s". Permissible values: %s.', $display, $optionPath, implode(', ', array_map(static fn (string $a): string => '"' . $a . '"', $allowed))));
             }
 
             return $v;

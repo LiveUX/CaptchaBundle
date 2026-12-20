@@ -46,6 +46,8 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
      *     probedTypes: array<string, int>,
      *     probedObjects: array<int, object>,
      *     wipedCaptchaNodes: array<int, \WeakReference<FormInterface>>,
+     *     hasSentinels: bool,
+     *     maxSentinelDepth: int,
      * }>
      */
     private static ?\WeakMap $capturedRootState = null;
@@ -108,7 +110,11 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
             // stripping internal PATCH preservation sentinels recursively before priority (PHP_INT_MIN, 0) listeners and subsequent priority-0 listeners on allow_delete: true collections see them.
             $builder->addEventListener(FormEvents::PRE_SUBMIT, static function (FormEvent $event): void {
                 $form = $event->getForm();
-                if ($form->isRoot() || self::$preserveSentinel === null) {
+                if (
+                    $form->isRoot()
+                    || self::$preserveSentinel === null
+                    || !(self::rootStateMap()[$form->getRoot()]['hasSentinels'] ?? false)
+                ) {
                     return;
                 }
                 $data = $event->getData();
@@ -116,7 +122,8 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
                     return;
                 }
                 $nestedPaths = [];
-                $patched = self::stripSentinelsRecursively($data, self::$preserveSentinel, [], $nestedPaths);
+                $maxDepth = max(64, self::rootStateMap()[$form->getRoot()]['maxSentinelDepth']);
+                $patched = self::stripSentinelsRecursively($data, self::$preserveSentinel, [], $nestedPaths, 0, $maxDepth);
                 if ($nestedPaths !== []) {
                     self::$deferredNestedSentinels ??= new \WeakMap();
                     self::$deferredNestedSentinels[$form] = $nestedPaths;
@@ -195,6 +202,26 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
             $map[$form] = $entry;
         }, 256);
 
+        // Also record resizable collections at priority 0 (registered in FormType extension before CollectionType's ResizeFormListener and after all priority 1..255 listeners).
+        $builder->addEventListener(FormEvents::PRE_SUBMIT, static function (FormEvent $event): void {
+            $form = $event->getForm();
+            if ($form->isRoot() || !self::isResizableCollectionWithDelete($form)) {
+                return;
+            }
+            $root = $form->getRoot();
+            $map = self::rootStateMap();
+            $nodeId = spl_object_id($form);
+            if (isset($map[$root]['wipedCaptchaNodes'][$nodeId]) && $map[$root]['wipedCaptchaNodes'][$nodeId]->get() === $form) {
+                return;
+            }
+            if (!self::hasEnabledCaptchaDescendant($form, false)) {
+                return;
+            }
+            $entry = $map[$root] ?? self::defaultRootStateEntry();
+            $entry['wipedCaptchaNodes'][$nodeId] = \WeakReference::create($form);
+            $map[$root] = $entry;
+        }, 0);
+
         // Run at priority -256 so dynamic CaptchaType fields added by user PRE_SUBMIT listeners (priority 0) are also enforced on PATCH.
         $builder->addEventListener(FormEvents::PRE_SUBMIT, static function (FormEvent $event) use ($serverParams, $tokenField, $honeypotField): void {
             $form = $event->getForm();
@@ -221,8 +248,14 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
 
             $isArray = is_array($data);
             $patched = false;
+            $hasCaptchaNow = null;
 
-            if ($isArray && !$form->isRoot() && self::$preserveSentinel !== null) {
+            if (
+                $isArray
+                && !$form->isRoot()
+                && self::$preserveSentinel !== null
+                && (self::rootStateMap()[$form->getRoot()]['hasSentinels'] ?? false)
+            ) {
                 $sentinel = self::$preserveSentinel;
                 foreach ($data as $key => $val) {
                     if ($val === $sentinel) {
@@ -314,13 +347,15 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
                         'probedTypes' => [],
                         'probedObjects' => [],
                         'wipedCaptchaNodes' => $wipedCaptchaNodes,
+                        'hasSentinels' => $existingEntry['hasSentinels'] ?? false,
+                        'maxSentinelDepth' => $existingEntry['maxSentinelDepth'] ?? 0,
                     ];
                 } else {
                     unset($map[$form]);
                 }
             }
 
-            if (!self::isClearMissingFalse($form) || self::isClearSubmissionFlowClick($form->getRoot())) {
+            if ($form->isRoot() && $hasCaptchaNow === false) {
                 if ($patched) {
                     $event->setData($data);
                 }
@@ -328,22 +363,42 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
                 return;
             }
 
+            $shouldEnforceMissing = null;
+            $emittedSentinel = false;
+            $maxSentinelDepth = 0;
             foreach ($form->all() as $name => $child) {
                 if ($child->isDisabled() || ($isArray && array_key_exists($name, $data))) {
                     continue;
                 }
 
                 if (self::isCaptchaForm($child)) {
+                    $shouldEnforceMissing ??= self::isClearMissingFalse($form) && !self::isClearSubmissionFlowClick($form->getRoot());
+                    if (!$shouldEnforceMissing) {
+                        break;
+                    }
                     $data = $isArray ? $data : [];
                     $isArray = true;
                     $data[$name] = '';
                     $patched = true;
                 } elseif ($child->getConfig()->getCompound() && self::hasEnabledCaptchaDescendant($child)) {
+                    $shouldEnforceMissing ??= self::isClearMissingFalse($form) && !self::isClearSubmissionFlowClick($form->getRoot());
+                    if (!$shouldEnforceMissing) {
+                        break;
+                    }
                     $data = $isArray ? $data : [];
                     $isArray = true;
-                    $data[$name] = self::missingCompoundPlaceholder($child);
+                    $data[$name] = self::missingCompoundPlaceholder($child, $emittedSentinel, $maxSentinelDepth);
                     $patched = true;
                 }
+            }
+
+            if ($emittedSentinel) {
+                $root = $form->getRoot();
+                $map = self::rootStateMap();
+                $entry = $map[$root] ?? self::defaultRootStateEntry();
+                $entry['hasSentinels'] = true;
+                $entry['maxSentinelDepth'] = max($entry['maxSentinelDepth'], $maxSentinelDepth);
+                $map[$root] = $entry;
             }
 
             if ($patched) {
@@ -659,6 +714,8 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
      *     probedTypes: array<string, int>,
      *     probedObjects: array<int, object>,
      *     wipedCaptchaNodes: array<int, \WeakReference<FormInterface>>,
+     *     hasSentinels: bool,
+     *     maxSentinelDepth: int,
      * }
      */
     private static function defaultRootStateEntry(): array
@@ -679,6 +736,8 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
             'probedTypes' => [],
             'probedObjects' => [],
             'wipedCaptchaNodes' => [],
+            'hasSentinels' => false,
+            'maxSentinelDepth' => 0,
         ];
     }
 
@@ -699,6 +758,8 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
      *     probedTypes: array<string, int>,
      *     probedObjects: array<int, object>,
      *     wipedCaptchaNodes: array<int, \WeakReference<FormInterface>>,
+     *     hasSentinels: bool,
+     *     maxSentinelDepth: int,
      * }>
      */
     private static function rootStateMap(): \WeakMap
@@ -721,6 +782,8 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
              *     probedTypes: array<string, int>,
              *     probedObjects: array<int, object>,
              *     wipedCaptchaNodes: array<int, \WeakReference<FormInterface>>,
+             *     hasSentinels: bool,
+             *     maxSentinelDepth: int,
              * }> $map
              */
             $map = new \WeakMap();
@@ -754,7 +817,7 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
     /**
      * @return array<int|string, mixed>
      */
-    private static function missingCompoundPlaceholder(FormInterface $child): array
+    private static function missingCompoundPlaceholder(FormInterface $child, bool &$emittedSentinel = false, int &$maxSentinelDepth = 0, int $depth = 0): array
     {
         if (!self::isResizableCollectionWithDelete($child)) {
             return [];
@@ -767,10 +830,12 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
         foreach ($child->all() as $entryKey => $entryChild) {
             if ($entryChild->isDisabled() || !self::isCaptchaOrHasDescendant($entryChild, false, $probedTypes, $hitDepthLimit, 0, $probedObjects)) {
                 $placeholder[$entryKey] = self::preserveEntrySentinel();
+                $emittedSentinel = true;
+                $maxSentinelDepth = max($maxSentinelDepth, $depth + 1);
                 continue;
             }
             $placeholder[$entryKey] = $entryChild->getConfig()->getCompound()
-                ? self::missingCompoundPlaceholder($entryChild)
+                ? self::missingCompoundPlaceholder($entryChild, $emittedSentinel, $maxSentinelDepth, $depth + 1)
                 : '';
         }
 
@@ -831,10 +896,14 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
      * @param list<int|string>       $prefix
      * @param list<list<int|string>> $nestedPaths
      */
-    private static function stripSentinelsRecursively(array &$data, object $sentinel, array $prefix, array &$nestedPaths): bool
+    private static function stripSentinelsRecursively(array &$data, object $sentinel, array $prefix, array &$nestedPaths, int $depth = 0, int $maxDepth = 64): bool
     {
+        if ($depth >= $maxDepth) {
+            return false;
+        }
+
         $patched = false;
-        foreach ($data as $key => &$val) {
+        foreach ($data as $key => $val) {
             if ($val === $sentinel) {
                 unset($data[$key]);
                 if ($prefix !== []) {
@@ -846,12 +915,12 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
             } elseif (is_array($val)) {
                 $nextPrefix = $prefix;
                 $nextPrefix[] = $key;
-                if (self::stripSentinelsRecursively($val, $sentinel, $nextPrefix, $nestedPaths)) {
+                if (self::stripSentinelsRecursively($val, $sentinel, $nextPrefix, $nestedPaths, $depth + 1, $maxDepth)) {
+                    $data[$key] = $val;
                     $patched = true;
                 }
             }
         }
-        unset($val);
 
         return $patched;
     }
@@ -1247,6 +1316,25 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
         if (is_a($entryType, CaptchaType::class, true)) {
             return true;
         }
+        $typeKey = strtolower(ltrim($entryType, '\\'));
+        if (
+            $typeKey === 'symfony\\bridge\\doctrine\\form\\type\\entitytype'
+            || (
+                str_starts_with($typeKey, 'symfony\\component\\form\\extension\\core\\type\\')
+                && !in_array($typeKey, [
+                    'symfony\\component\\form\\extension\\core\\type\\formtype',
+                    'symfony\\component\\form\\extension\\core\\type\\boundstype',
+                    'symfony\\component\\form\\extension\\core\\type\\collectiontype',
+                    'symfony\\component\\form\\extension\\core\\type\\polymorphiccollectiontype',
+                    'symfony\\component\\form\\extension\\core\\type\\repeatedtype',
+                ], true)
+            )
+        ) {
+            return false;
+        }
+        if (!is_a($entryType, FormTypeInterface::class, true)) {
+            return false;
+        }
         if ($probeCount >= 128) {
             $hitProbeBudget = true;
 
@@ -1264,7 +1352,6 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
 
             return false;
         }
-        $typeKey = strtolower(ltrim($entryType, '\\'));
         if (($activeTypeCounts[$typeKey] ?? 0) >= 2) {
             $hitTypeLimit = true;
 
@@ -1280,21 +1367,6 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
                 $cycleDeps[$probeKey] = true;
             }
 
-            return false;
-        }
-        if (
-            str_starts_with($typeKey, 'symfony\\component\\form\\extension\\core\\type\\')
-            && !in_array($typeKey, [
-                'symfony\\component\\form\\extension\\core\\type\\formtype',
-                'symfony\\component\\form\\extension\\core\\type\\boundstype',
-                'symfony\\component\\form\\extension\\core\\type\\collectiontype',
-                'symfony\\component\\form\\extension\\core\\type\\polymorphiccollectiontype',
-                'symfony\\component\\form\\extension\\core\\type\\repeatedtype',
-            ], true)
-        ) {
-            return false;
-        }
-        if (!is_a($entryType, FormTypeInterface::class, true)) {
             return false;
         }
 

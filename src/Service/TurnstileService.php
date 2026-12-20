@@ -77,12 +77,19 @@ final readonly class TurnstileService
         }
 
         $clean = self::normalizeHostname($trimmedPart);
+        if ($clean !== '' && preg_match('/[^\x00-\x7f]/', $clean) === 1) {
+            if (!\function_exists('idn_to_ascii') && preg_match('/^[\p{L}\p{M}\p{N}.-]+\z/u', $clean) === 1) {
+                throw new \InvalidArgumentException(sprintf('Invalid Turnstile allowed hostname "%s". Install the PHP intl extension or configure ASCII punycode (xn--...).', $display));
+            }
+
+            throw new \InvalidArgumentException(sprintf('Invalid Turnstile allowed hostname "%s". Use exact bare hostnames without leading or consecutive dots, wildcards, scheme, port, or path.', $display));
+        }
         if (
             $clean === ''
+            || strlen($clean) > 253
             || str_starts_with($clean, '.')
             || str_contains($clean, '..')
-            || preg_match('#[/:?\\\\\s*\#@\x00-\x1f\x7f]#', $clean) === 1
-            || (\function_exists('idn_to_ascii') && preg_match('/[^\x00-\x7f]/', $clean) === 1)
+            || preg_match('/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)*[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\z/', $clean) !== 1
         ) {
             throw new \InvalidArgumentException(sprintf('Invalid Turnstile allowed hostname "%s". Use exact bare hostnames without leading or consecutive dots, wildcards, scheme, port, or path.', $display));
         }
@@ -346,9 +353,17 @@ final readonly class TurnstileService
 
     private static function sanitizeForLog(string $value): string
     {
-        $stripped = preg_replace('/[\x00-\x1f\x7f]/', '', $value) ?? '';
+        $stripped = preg_replace('/\p{Cc}/u', '', $value);
+        if ($stripped === null) {
+            $stripped = $value;
+            do {
+                $stripped = preg_replace('/[\x00-\x1f\x7f]|\xc2[\x80-\x9f]/', '', $stripped, -1, $count) ?? '';
+            } while ($count > 0);
 
-        return substr($stripped, 0, 128);
+            return substr($stripped, 0, 128);
+        }
+
+        return \function_exists('mb_substr') ? mb_substr($stripped, 0, 128, 'UTF-8') : substr($stripped, 0, 128);
     }
 
     private static function uuidV4(): string

@@ -1,5 +1,5 @@
 {% block liveux_captcha_row -%}
-    {%- if not captcha_enabled and errors|length == 0 and not help and label is same as(false) -%}
+    {%- if not captcha_enabled and errors|length == 0 and (help is same as(null) or help is same as(false) or help is same as('')) and label is same as(false) -%}
         {{- form_widget(form) -}}
     {%- else -%}
         {{- form_row(form) -}}

@@ -163,7 +163,7 @@ final class DoctorCommand extends Command
             $io->error('Provider is set to "altcha" but kernel.secret (APP_SECRET) is empty. Configure a strong non-empty APP_SECRET.');
             $hasError = true;
         } elseif ($effective === CaptchaProvider::ALTCHA && $this->altchaService->hasWeakSecret()) {
-            $io->warning('kernel.secret (APP_SECRET) is shorter than 16 bytes or uses a default placeholder. Use at least 16 random bytes in production.');
+            $io->warning('kernel.secret (APP_SECRET) is shorter than 16 characters or uses a default placeholder. Use at least 16 random bytes (32 hex characters) in production.');
         }
 
         if ($effective === CaptchaProvider::TURNSTILE && $this->turnstileService !== null && !$this->turnstileService->hasHttpClient()) {

@@ -447,7 +447,7 @@
 
             if (window.turnstile) {
                 renderWidgets();
-            } else if (script) {
+            } else if (script && document.readyState !== 'complete') {
                 watchdog = setTimeout(settleError, 15000);
                 script.addEventListener('load', renderWidgets, { once: true });
                 script.addEventListener('error', settleError, { once: true });

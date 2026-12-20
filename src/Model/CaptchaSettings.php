@@ -88,10 +88,7 @@ final readonly class CaptchaSettings
 
     public function hasTurnstileKeys(): bool
     {
-        return $this->turnstileSiteKey !== null
-            && trim($this->turnstileSiteKey) !== ''
-            && $this->turnstileSecretKey !== null
-            && trim($this->turnstileSecretKey) !== '';
+        return $this->turnstileSiteKey !== null && $this->turnstileSecretKey !== null;
     }
 
     /**

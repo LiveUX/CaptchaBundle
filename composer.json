@@ -50,6 +50,7 @@
         "symfony/ux-twig-component": "^2.20|^3.0"
     },
     "suggest": {
+        "ext-intl": "Required for internationalized (IDN) Turnstile allowed_hostnames validation and punycode conversion",
         "symfony/asset-mapper": "Recommended for zero-build Stimulus controller asset delivery",
         "symfony/clock": "Recommended for deterministic ALTCHA expiration handling and testing",
         "symfony/console": "Recommended for the liveux:captcha:doctor CLI diagnostics command",

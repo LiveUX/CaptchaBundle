@@ -152,7 +152,8 @@ final class LiveUXHubDataCollector extends DataCollector
                 continue;
             }
             $entryLabel = is_string($entry['label'] ?? null) ? $entry['label'] : '';
-            $entryValue = is_string($entry['value'] ?? null) ? $entry['value'] : (is_scalar($entry['value'] ?? null) ? (string) $entry['value'] : '');
+            $rawValue = $entry['value'] ?? null;
+            $entryValue = is_string($rawValue) ? $rawValue : (is_bool($rawValue) ? ($rawValue ? 'true' : 'false') : (is_scalar($rawValue) ? (string) $rawValue : ''));
             if ($entryLabel === '') {
                 continue;
             }

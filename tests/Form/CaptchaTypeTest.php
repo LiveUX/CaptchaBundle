@@ -3215,6 +3215,194 @@ final class CaptchaTypeTest extends TestCase
         $fbRoot->submit(['_hp_website' => 'bot'], false);
         self::assertFalse($fbRoot->isValid(), 'Fallback depth cutoff must raise inactive cycle-dependent child above 0 in probedTypes.');
         self::assertSame([], $fbRoot->getExtraData());
+
+        // 28. CaptchaType added in a collection PRE_SUBMIT listener (priority 1..255) before scalar wipe still fails closed on validation_groups=false
+        $lateValidatorExt = new class extends \Symfony\Component\Form\AbstractTypeExtension {
+            public static function getExtendedTypes(): iterable
+            {
+                yield FormType::class;
+            }
+
+            public function configureOptions(\Symfony\Component\OptionsResolver\OptionsResolver $resolver): void
+            {
+                $resolver->setDefaults([
+                    'constraints' => [],
+                    'validation_groups' => null,
+                ]);
+            }
+        };
+        $lateFactory = Forms::createFormFactoryBuilder()
+            ->addType(new CaptchaType($verifier, $requestStack))
+            ->addTypeExtension($lateValidatorExt)
+            ->addTypeExtension(new CaptchaFormTypeExtension(requestStack: $requestStack))
+            ->getFormFactory();
+        $seenValidAtZero = null;
+        $lateRootBuilder = $lateFactory->createBuilder(FormType::class, null, [
+            'validation_groups' => false,
+            'constraints' => [],
+        ]);
+        $lateCollection = $lateFactory->createNamedBuilder('items', \Symfony\Component\Form\Extension\Core\Type\CollectionType::class, [], [
+            'allow_add' => true,
+            'allow_delete' => true,
+            'prototype' => false,
+            'auto_initialize' => false,
+        ]);
+        $lateCollection->addEventListener(\Symfony\Component\Form\FormEvents::PRE_SUBMIT, static function (\Symfony\Component\Form\FormEvent $event): void {
+            $event->getForm()->add('captcha', CaptchaType::class, ['form_code' => 'contact']);
+        }, 1);
+        $lateRootBuilder->add($lateCollection);
+        $lateRootBuilder->addEventListener(\Symfony\Component\Form\FormEvents::POST_SUBMIT, static function (\Symfony\Component\Form\FormEvent $event) use (&$seenValidAtZero): void {
+            $seenValidAtZero = $event->getForm()->isValid();
+        }, 0);
+        $lateRoot = $lateRootBuilder->getForm();
+        $lateRoot->submit(['items' => 'scalar-wipe']);
+        self::assertFalse($seenValidAtZero, 'Scalar-wiped collection with PRE_SUBMIT-added CaptchaType must be invalid at POST_SUBMIT priority 0.');
+        self::assertFalse($lateRoot->isValid());
+
+        // 29. CaptchaType::POST_SUBMIT loads settings only once per field submit
+        $settingsCalls = 0;
+        $countingProvider = new class($settings, $settingsCalls) implements \LiveUX\CaptchaBundle\Contract\CaptchaSettingsProviderInterface {
+            public function __construct(
+                private readonly CaptchaSettings $settings,
+                private int &$calls,
+            ) {
+            }
+
+            public function getSettings(): CaptchaSettings
+            {
+                ++$this->calls;
+
+                return $this->settings;
+            }
+
+            public function clearCache(): void
+            {
+            }
+        };
+        $countingVerifier = new CaptchaVerifier($countingProvider, $altcha, new TurnstileService(new MockHttpClient()));
+        $countingFactory = Forms::createFormFactoryBuilder()
+            ->addType(new CaptchaType($countingVerifier, $requestStack))
+            ->addTypeExtension(new CaptchaFormTypeExtension(requestStack: $requestStack, captchaVerifier: $countingVerifier))
+            ->getFormFactory();
+        $countingForm = $countingFactory->createBuilder(FormType::class)
+            ->add('captcha', CaptchaType::class, ['form_code' => 'contact'])
+            ->getForm();
+        $validToken = $this->solveChallenge($altcha->createChallenge(5000, 'contact'));
+        self::assertNotNull($validToken);
+        $countingForm->submit(['captcha' => $validToken]);
+        self::assertTrue($countingForm->isValid());
+        self::assertSame(1, $settingsCalls, 'Single CaptchaType field submit must call getSettings() once.');
+
+        // 30. entryTypeHasEnabledCaptcha() skips Core non-compound TextType before pinning object options or hitting budget/depth limits
+        $probeMethod = new \ReflectionMethod(CaptchaFormTypeExtension::class, 'entryTypeHasEnabledCaptcha');
+        $objOpt = new \stdClass();
+        $probedTypes = [];
+        $probedObjects = [];
+        $activeKeys = [];
+        $cycleDeps = [];
+        $probedCycleDeps = [];
+        $activeTypeCounts = [];
+        $hitDepth = false;
+        $hitBudget = false;
+        $hitType = false;
+        $probeCount = 128;
+        $probeResult = $probeMethod->invokeArgs(null, [
+            $countingForm->getConfig(),
+            TextType::class,
+            ['attr' => ['obj' => $objOpt]],
+            &$probedTypes,
+            &$hitDepth,
+            16,
+            &$probedObjects,
+            &$activeKeys,
+            &$cycleDeps,
+            &$probedCycleDeps,
+            &$activeTypeCounts,
+            &$probeCount,
+            &$hitBudget,
+            &$hitType,
+        ]);
+        self::assertFalse($probeResult);
+        self::assertSame([], $probedObjects, 'Skipped Core non-compound type must not pin object options.');
+        $flags = [$hitDepth, $hitBudget];
+        self::assertSame([false, false], $flags, 'Skipped Core non-compound type must not trigger depth or probe budget limits.');
+
+        // 31. liveux_captcha_row preserves literal help="0" when captcha_enabled is false and label is false
+        $twig = new \Twig\Environment(new \Twig\Loader\FilesystemLoader([dirname(__DIR__, 2) . '/templates']));
+        $twig->addFunction(new \Twig\TwigFunction('form_widget', static fn (mixed $form): string => 'FORM_WIDGET'));
+        $twig->addFunction(new \Twig\TwigFunction('form_row', static fn (mixed $form): string => 'FORM_ROW'));
+        $formTemplate = $twig->load('form/captcha_widget.html.twig');
+        self::assertSame('FORM_ROW', $formTemplate->renderBlock('liveux_captcha_row', [
+            'captcha_enabled' => false,
+            'errors' => [],
+            'help' => '0',
+            'label' => false,
+            'form' => 'dummy_form',
+        ]));
+        self::assertSame('FORM_WIDGET', $formTemplate->renderBlock('liveux_captcha_row', [
+            'captcha_enabled' => false,
+            'errors' => [],
+            'help' => null,
+            'label' => false,
+            'form' => 'dummy_form',
+        ]));
+
+        // 32. Transient getSettings() failure logs once, calls getSettings() once per field, and does not burn fallback/token slots for sibling fields
+        $transientCalls = 0;
+        $transientProvider = new class($settings, $transientCalls) implements \LiveUX\CaptchaBundle\Contract\CaptchaSettingsProviderInterface {
+            public function __construct(
+                private readonly CaptchaSettings $settings,
+                private int &$calls,
+            ) {
+            }
+
+            public function getSettings(): CaptchaSettings
+            {
+                ++$this->calls;
+                if ($this->calls === 1) {
+                    throw new \RuntimeException('Transient DB hiccup');
+                }
+
+                return $this->settings;
+            }
+
+            public function clearCache(): void
+            {
+            }
+        };
+        $loggedErrors = [];
+        $logger = new class($loggedErrors) extends \Psr\Log\AbstractLogger {
+            /**
+             * @param list<string> $logs
+             */
+            public function __construct(private array &$logs)
+            {
+            }
+
+            /**
+             * @param array<mixed> $context
+             */
+            public function log($level, string|\Stringable $message, array $context = []): void
+            {
+                $this->logs[] = (string) $message;
+            }
+        };
+        $transientVerifier = new CaptchaVerifier($transientProvider, $altcha, new TurnstileService(new MockHttpClient()), logger: $logger);
+        $transientFactory = Forms::createFormFactoryBuilder()
+            ->addType(new CaptchaType($transientVerifier, $requestStack))
+            ->addTypeExtension(new CaptchaFormTypeExtension(requestStack: $requestStack, captchaVerifier: $transientVerifier))
+            ->getFormFactory();
+        $transientForm = $transientFactory->createBuilder(FormType::class)
+            ->add('opt', CaptchaType::class, ['form_code' => 'optional_off'])
+            ->add('req', CaptchaType::class, ['form_code' => 'contact'])
+            ->getForm();
+        $transientToken = $this->solveChallenge($altcha->createChallenge(5000, 'contact'));
+        self::assertNotNull($transientToken);
+        $transientForm->submit(['_captcha_token' => $transientToken]);
+        self::assertSame(2, $transientCalls, 'Each CaptchaType field must call getSettings() once even on transient failure.');
+        self::assertCount(1, $loggedErrors, 'Transient settings failure must be logged.');
+        self::assertCount(1, $transientForm->get('opt')->getErrors());
+        self::assertCount(0, $transientForm->get('req')->getErrors(), 'Transient failure on sibling field must not burn fallback slot or single-use token.');
     }
 
     /**

@@ -72,11 +72,18 @@ Eğer sağlayıcı olarak `turnstile` seçilmiş ancak `site_key` veya `secret_k
 - Symfony 6.4, 7.x veya 8.x
 - `symfony/twig-bundle`, `symfony/ux-twig-component`, `symfony/stimulus-bundle`
 - İsteğe bağlı (önerilen) paketler:
+  - `ext-intl`: Uluslararası alan adları (IDN) için Turnstile `allowed_hostnames` doğrulaması ve punycode dönüşümü için
   - `symfony/asset-mapper`: Build aracı (Webpack/Vite) olmadan JS ve CSS yüklemek için
+  - `symfony/clock`: Deterministik ALTCHA süre sonu kontrolü ve testler için
+  - `symfony/console`: `liveux:captcha:doctor` tanılama komutu için
+  - `symfony/form`: `CaptchaType` Symfony FormType kullanımı için
   - `symfony/http-client`: Cloudflare Turnstile sunucu doğrulaması için
+  - `symfony/lock`: Eşzamanlı isteklerde atomik tek kullanımlık ALTCHA replay kilidi için
   - `symfony/rate-limiter`: ALTCHA challenge ucuna gelen istekleri sınırlandırmak için
   - `symfony/security-http`: Symfony `form_login` ekranlarını otomatik korumak için
   - `symfony/translation`: İngilizce / Türkçe arayüz ve hata metinleri için
+  - `symfony/web-profiler-bundle`: Debug Toolbar ve LiveUX Profiler Hub paneli için
+  - `symfony/webpack-encore-bundle`: AssetMapper yerine Webpack Encore ile derleme için
 
 ---
 

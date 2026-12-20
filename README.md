@@ -72,11 +72,18 @@ If `turnstile` is selected while `site_key` or `secret_key` is empty, the bundle
 - Symfony 6.4, 7.x, or 8.x
 - `symfony/twig-bundle`, `symfony/ux-twig-component`, `symfony/stimulus-bundle`
 - Optional:
+  - `ext-intl` for internationalized (IDN) Turnstile `allowed_hostnames` validation and punycode conversion
   - `symfony/asset-mapper` for zero-build JS and CSS loading
+  - `symfony/clock` for deterministic ALTCHA expiration handling and testing
+  - `symfony/console` for the `liveux:captcha:doctor` diagnostics command
+  - `symfony/form` for the `CaptchaType` Symfony FormType
   - `symfony/http-client` for Cloudflare Turnstile server-side verification
+  - `symfony/lock` for atomic single-use ALTCHA replay locking across concurrent requests
   - `symfony/rate-limiter` to limit requests to the ALTCHA challenge endpoint
   - `symfony/security-http` for automatic `form_login` protection
   - `symfony/translation` for translated UI labels and error messages
+  - `symfony/web-profiler-bundle` for the Debug Toolbar and LiveUX Profiler Hub panel
+  - `symfony/webpack-encore-bundle` as an alternative to AssetMapper for Webpack Encore builds
 
 ---
 

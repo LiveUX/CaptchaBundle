@@ -177,4 +177,55 @@ final class CaptchaDataCollectorTest extends TestCase
         $unserializedHub->reset();
         self::assertSame([], $unserializedHub->getPanels());
     }
+
+    public function testCountsSkippedVerificationsSeparatelyAndFormatsBooleanHubMetrics(): void
+    {
+        $skippedRecorder = new CaptchaProfilerRecorder();
+        $skippedRecorder->recordVerification('contact', 'disabled', true, 'skipped', 0.1);
+        $disabledCollector = new CaptchaDataCollector(
+            new StaticCaptchaSettingsProvider(new CaptchaSettings(provider: CaptchaProvider::DISABLED)),
+            $skippedRecorder,
+        );
+        $disabledCollector->collect(new Request(), new Response());
+
+        self::assertSame(0, $disabledCollector->getPassedCount());
+        self::assertSame(0, $disabledCollector->getFailedCount());
+        self::assertSame(1, $disabledCollector->getSkippedCount());
+        $disabledSummary = $disabledCollector->getLiveuxProfilerSummary();
+        self::assertSame('normal', $disabledSummary['status']);
+        self::assertSame('1 skipped', $disabledSummary['badge']);
+        self::assertSame('0 pass / 0 fail / 1 skip', $disabledSummary['metrics'][3]['value']);
+
+        $fallbackRecorder = new CaptchaProfilerRecorder();
+        $fallbackRecorder->recordVerification('login', 'disabled', true, 'skipped', 0.2);
+        $fallbackCollector = new CaptchaDataCollector(
+            new StaticCaptchaSettingsProvider(new CaptchaSettings(provider: CaptchaProvider::TURNSTILE, enabledForms: ['login'])),
+            $fallbackRecorder,
+        );
+        $fallbackCollector->collect(new Request(), new Response());
+        $fallbackSummary = $fallbackCollector->getLiveuxProfilerSummary();
+        self::assertSame('warning', $fallbackSummary['status']);
+        self::assertSame('fallback', $fallbackSummary['badge']);
+
+        $hub = new LiveUXHubDataCollector();
+        $boolCollector = new class {
+            /**
+             * @return array<string, mixed>
+             */
+            public function getLiveuxProfilerSummary(): array
+            {
+                return [
+                    'label' => 'BoolTest',
+                    'status' => 'normal',
+                    'metrics' => [
+                        ['label' => 'Enabled', 'value' => true],
+                        ['label' => 'Disabled', 'value' => false],
+                    ],
+                ];
+            }
+        };
+        $normalized = $hub->summarize($boolCollector, 'Fallback');
+        self::assertSame('true', $normalized['metrics'][0]['value']);
+        self::assertSame('false', $normalized['metrics'][1]['value']);
+    }
 }

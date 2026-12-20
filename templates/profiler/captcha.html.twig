@@ -22,7 +22,7 @@
             </div>
             <div class="sf-toolbar-info-piece">
                 <b>Verifications</b>
-                <span>{{ collector.passedCount }} pass / {{ collector.failedCount }} fail</span>
+                <span>{{ collector.passedCount }} pass / {{ collector.failedCount }} fail{% if collector.skippedCount > 0 %} / {{ collector.skippedCount }} skip{% endif %}</span>
             </div>
         {% endset %}
 
@@ -70,8 +70,8 @@
             <span class="label">Honeypot Trap</span>
         </div>
         <div class="metric">
-            <span class="value">{{ collector.passedCount }} / {{ collector.failedCount }}</span>
-            <span class="label">Pass / Fail</span>
+            <span class="value">{{ collector.passedCount }} / {{ collector.failedCount }}{% if collector.skippedCount > 0 %} / {{ collector.skippedCount }}{% endif %}</span>
+            <span class="label">Pass / Fail{% if collector.skippedCount > 0 %} / Skip{% endif %}</span>
         </div>
         <div class="metric">
             <span class="value">{{ collector.totalDurationMs|number_format(2) }} <span class="unit">ms</span></span>
@@ -139,7 +139,9 @@
                         <td><code>{{ entry.formCode }}</code></td>
                         <td><code>{{ entry.provider }}</code></td>
                         <td>
-                            {% if entry.passed %}
+                            {% if entry.reason == 'skipped' %}
+                                <span class="badge">SKIP</span>
+                            {% elseif entry.passed %}
                                 <span class="badge status-success">PASS</span>
                             {% else %}
                                 <span class="badge status-error">FAIL</span>

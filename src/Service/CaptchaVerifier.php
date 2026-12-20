@@ -99,9 +99,9 @@ final readonly class CaptchaVerifier
         ?string $tokenField = null,
         ?string $honeypotField = null,
     ): ?string {
-        ['payload' => $payload, 'unreadableJson' => $unreadableJson] = $this->readPayload($request);
+        ['payload' => $payload, 'unreadableJson' => $unreadableJson, 'scannedBag' => $scannedBag] = $this->readPayload($request);
         [$primaryKey, $token] = $this->extractTokenFromPayload($payload, $tokenField);
-        $honeypot = $this->extractHoneypotFromRequest($request, $payload, $honeypotField, $primaryKey, $unreadableJson);
+        $honeypot = $this->extractHoneypotFromRequest($request, $payload, $honeypotField, $primaryKey, $unreadableJson, $scannedBag);
 
         return $this->verify(
             token: $token,
@@ -163,12 +163,12 @@ final readonly class CaptchaVerifier
      */
     public function extractRequestFields(Request $request, ?string $tokenField = null, ?string $honeypotField = null): array
     {
-        ['payload' => $payload, 'unreadableJson' => $unreadableJson] = $this->readPayload($request);
+        ['payload' => $payload, 'unreadableJson' => $unreadableJson, 'scannedBag' => $scannedBag] = $this->readPayload($request);
         [$activeTokenField, $token] = $this->extractTokenFromPayload($payload, $tokenField);
 
         return [
             'token' => $token,
-            'honeypot' => $this->extractHoneypotFromRequest($request, $payload, $honeypotField, $activeTokenField, $unreadableJson),
+            'honeypot' => $this->extractHoneypotFromRequest($request, $payload, $honeypotField, $activeTokenField, $unreadableJson, $scannedBag),
         ];
     }
 
@@ -182,9 +182,9 @@ final readonly class CaptchaVerifier
             throw new \InvalidArgumentException('CAPTCHA token_field must contain 1 to 64 alphanumeric, underscore, or hyphen characters.');
         }
         $primaryKey = $customTokenField !== '' ? $customTokenField : $this->tokenField;
-        ['payload' => $payload, 'unreadableJson' => $unreadableJson] = $this->readPayload($request);
+        ['payload' => $payload, 'unreadableJson' => $unreadableJson, 'scannedBag' => $scannedBag] = $this->readPayload($request);
 
-        return $this->extractHoneypotFromRequest($request, $payload, $honeypotField, $primaryKey, $unreadableJson);
+        return $this->extractHoneypotFromRequest($request, $payload, $honeypotField, $primaryKey, $unreadableJson, $scannedBag);
     }
 
     /**
@@ -196,6 +196,7 @@ final readonly class CaptchaVerifier
         ?string $honeypotField,
         string $activeTokenField,
         bool $unreadableJson = false,
+        ?object $scannedBag = null,
     ): string {
         $honeypot = $this->extractHoneypotFromPayload($payload, $honeypotField, $activeTokenField);
         if ($honeypot === '') {
@@ -205,6 +206,9 @@ final readonly class CaptchaVerifier
                 ? [$request->query]
                 : ($effectiveIsQuery ? [$request->request, $request->query] : [$request->request]);
             foreach ($bags as $bag) {
+                if ($bag === $scannedBag) {
+                    continue;
+                }
                 if ($bag->count() > 0) {
                     $candidate = $this->extractHoneypotFromPayload($bag->all(), $honeypotField, $activeTokenField);
                     if ($candidate !== '') {
@@ -223,14 +227,14 @@ final readonly class CaptchaVerifier
     /**
      * @param array<mixed> $payload
      */
-    private function extractHoneypotFromPayload(array $payload, ?string $honeypotField = null, ?string $activeTokenField = null): string
+    private function extractHoneypotFromPayload(array $payload, ?string $honeypotField, string $activeTokenField): string
     {
         $customHoneypotField = $honeypotField !== null ? trim($honeypotField) : '';
         if ($customHoneypotField !== '' && preg_match(self::FIELD_PATTERN, $customHoneypotField) !== 1) {
             throw new \InvalidArgumentException('CAPTCHA honeypot_field must contain 1 to 64 alphanumeric, underscore, or hyphen characters.');
         }
         $honeypotKey = $customHoneypotField !== '' ? $customHoneypotField : $this->honeypotField;
-        if (strtolower($honeypotKey) === 'cf-turnstile-response' || $honeypotKey === ($activeTokenField ?? $this->tokenField)) {
+        if (strtolower($honeypotKey) === 'cf-turnstile-response' || $honeypotKey === $activeTokenField) {
             throw new \InvalidArgumentException('CAPTCHA honeypot_field must not collide with token_field or "cf-turnstile-response".');
         }
         $rawHoneypot = $payload[$honeypotKey] ?? null;
@@ -261,66 +265,78 @@ final readonly class CaptchaVerifier
      * (malformed/conflicting Content-Length, oversized > 64 KB, read error, or invalid/overly nested JSON) so
      * honeypot-only verification fails closed without throwing exceptions.
      *
-     * @return array{payload: array<mixed>, unreadableJson: bool}
+     * @return array{payload: array<mixed>, unreadableJson: bool, scannedBag: ?object}
      */
     private function readPayload(Request $request): array
     {
         $contentTypes = $request->headers->all('content-type');
         $essences = [];
+        $essence = '';
         $hasEmptyEssence = false;
         foreach ($contentTypes as $rawHeader) {
             if (!is_string($rawHeader)) {
-                return ['payload' => [], 'unreadableJson' => true];
+                return ['payload' => [], 'unreadableJson' => true, 'scannedBag' => null];
             }
             $headerEssence = strtolower(trim(explode(';', $rawHeader, 2)[0]));
             if ($headerEssence !== '') {
                 $essences[$headerEssence] = true;
+                $essence = $headerEssence;
             } else {
                 $hasEmptyEssence = true;
             }
         }
         if (count($essences) > 1 || ($hasEmptyEssence && $essences !== [])) {
-            return ['payload' => [], 'unreadableJson' => true];
+            return ['payload' => [], 'unreadableJson' => true, 'scannedBag' => null];
         }
-        $essence = self::contentTypeEssence($request);
+        $requestFormat = $request->getRequestFormat(null);
+        $isJsonFormat = $requestFormat !== null && str_contains(strtolower($requestFormat), 'json');
+        $multipartBoundary = '';
         if (
             $essence === 'multipart/form-data'
             && $contentTypes !== []
             && (count($contentTypes) > 1 || str_contains((string) reset($contentTypes), ';'))
-            && self::extractMultipartBoundary($request) === ''
         ) {
-            return ['payload' => [], 'unreadableJson' => true];
+            $multipartBoundary = self::extractMultipartBoundary($request, $isJsonFormat);
+            if ($multipartBoundary === '') {
+                return ['payload' => [], 'unreadableJson' => true, 'scannedBag' => null];
+            }
         }
         $realIsQuery = \in_array($request->getRealMethod(), ['GET', 'HEAD', 'OPTIONS', 'TRACE'], true);
         $isQueryMethod = $realIsQuery
             || ($request->request->count() === 0 && \in_array($request->getMethod(), ['GET', 'HEAD'], true));
-        if ($essence === 'multipart/form-data' && ($request->request->count() > 0 || $request->files->count() > 0)) {
-            $requestFormat = $request->getRequestFormat(null);
-            if ($requestFormat !== null && str_contains(strtolower($requestFormat), 'json')) {
-                return $this->inspectMultipartJsonOverride($request, $realIsQuery ? $request->query->all() : $request->request->all());
-            }
+        if ($essence === 'multipart/form-data' && ($request->request->count() > 0 || $request->files->count() > 0) && $isJsonFormat) {
+            $sourceBag = $realIsQuery ? $request->query : $request->request;
+
+            return $this->inspectMultipartJsonOverride($request, $sourceBag->all(), $sourceBag, $multipartBoundary);
         }
-        if (!$this->isJsonRequest($request, $essence)) {
+        if (!$this->isJsonRequest($request, $essence, $isJsonFormat)) {
+            $sourceBag = $isQueryMethod ? $request->query : $request->request;
+
             return [
-                'payload' => $isQueryMethod ? $request->query->all() : $request->request->all(),
+                'payload' => $sourceBag->all(),
                 'unreadableJson' => false,
+                'scannedBag' => $sourceBag,
             ];
         }
 
         // Never pull tokens from query parameters on real POST JSON requests even if X-HTTP-Method-Override rewrites getMethod().
-        $form = $realIsQuery ? $request->query->all() : $request->request->all();
+        $sourceBag = $realIsQuery ? $request->query : $request->request;
+        $form = $sourceBag->all();
         $isExplicitJson = $this->hasExplicitJsonContentType($request, $essence);
         $isFormUrlEncoded = $essence === 'application/x-www-form-urlencoded';
-        $fallback = ($isFormUrlEncoded || ($realIsQuery && $essence === '')) ? $form : [];
+        $hasFallbackBag = $isFormUrlEncoded || ($realIsQuery && $essence === '');
+        $fallback = $hasFallbackBag ? $form : [];
+        $fallbackBag = $hasFallbackBag ? $sourceBag : null;
 
         $lengthCheck = $this->validateContentLength($request, true);
         if (!$lengthCheck['valid']) {
-            return ['payload' => [], 'unreadableJson' => true];
+            return ['payload' => [], 'unreadableJson' => true, 'scannedBag' => null];
         }
         if ($lengthCheck['oversized']) {
             return [
                 'payload' => $fallback,
                 'unreadableJson' => !$isFormUrlEncoded || $this->isOversizedFormUrlEncodedJson($request, $form),
+                'scannedBag' => $fallbackBag,
             ];
         }
 
@@ -331,6 +347,7 @@ final readonly class CaptchaVerifier
                 return [
                     'payload' => $fallback,
                     'unreadableJson' => $isExplicitJson || !$isFormUrlEncoded || $this->looksLikeJsonObjectFallback($form),
+                    'scannedBag' => $fallbackBag,
                 ];
             }
             $content = stream_get_contents($stream, self::MAX_JSON_BYTES + 1);
@@ -338,6 +355,7 @@ final readonly class CaptchaVerifier
             return [
                 'payload' => $fallback,
                 'unreadableJson' => $isExplicitJson || !$isFormUrlEncoded || $this->looksLikeJsonObjectFallback($form),
+                'scannedBag' => $fallbackBag,
             ];
         }
         if (!is_string($content) || strlen($content) > self::MAX_JSON_BYTES) {
@@ -347,10 +365,11 @@ final readonly class CaptchaVerifier
             return [
                 'payload' => $fallback,
                 'unreadableJson' => $isExplicitJson || !$isFormUrlEncoded || $looksJson,
+                'scannedBag' => $fallbackBag,
             ];
         }
         if ($content === '') {
-            return ['payload' => $form, 'unreadableJson' => false];
+            return ['payload' => $form, 'unreadableJson' => false, 'scannedBag' => $sourceBag];
         }
 
         try {
@@ -361,26 +380,19 @@ final readonly class CaptchaVerifier
             return [
                 'payload' => $fallback,
                 'unreadableJson' => $isExplicitJson || $looksJson,
+                'scannedBag' => $fallbackBag,
             ];
         }
 
         if (!is_array($data)) {
-            return ['payload' => $fallback, 'unreadableJson' => false];
+            return ['payload' => $fallback, 'unreadableJson' => false, 'scannedBag' => $fallbackBag];
         }
 
-        if ($form === []) {
-            return ['payload' => $data, 'unreadableJson' => false];
-        }
-
-        // Merge when an upstream listener populated $request->request on a JSON request, without letting empty form keys mask a JSON honeypot.
-        $merged = array_replace($form, $data);
-        foreach ($form as $key => $value) {
-            if (($merged[$key] ?? '') === '' && $value !== null && $value !== '') {
-                $merged[$key] = $value;
-            }
-        }
-
-        return ['payload' => $merged, 'unreadableJson' => false];
+        return [
+            'payload' => $this->mergeFormAndJsonPayload($form, $data),
+            'unreadableJson' => false,
+            'scannedBag' => null,
+        ];
     }
 
     /**
@@ -448,14 +460,14 @@ final readonly class CaptchaVerifier
         return ['valid' => true, 'oversized' => $isOversized];
     }
 
-    private static function extractMultipartBoundary(Request $request): string
+    private static function extractMultipartBoundary(Request $request, bool $strictTokens = true): string
     {
         $resolved = null;
         foreach ($request->headers->all('content-type') as $rawHeader) {
             if (!is_string($rawHeader)) {
                 return '';
             }
-            $parsed = self::parseMultipartBoundaryHeader($rawHeader);
+            $parsed = self::parseMultipartBoundaryHeader($rawHeader, $strictTokens);
             if ($parsed === '' || ($resolved !== null && $resolved !== $parsed)) {
                 return '';
             }
@@ -465,13 +477,19 @@ final readonly class CaptchaVerifier
         return $resolved ?? '';
     }
 
-    private static function parseMultipartBoundaryHeader(string $header): string
+    private static function parseMultipartBoundaryHeader(string $header, bool $strictTokens = true): string
     {
         $raw = rtrim($header, " \t");
         $semiPos = strpos($raw, ';');
         if ($semiPos === false) {
             return '';
         }
+
+        // Allow RFC 2046 bcharsnospace (excluding ',' to keep comma-joined headers rejected) on non-JSON HTML uploads.
+        $valuePattern = $strictTokens
+            ? '[!#$%&\'*+\-.^_`|~0-9A-Za-z]+'
+            : '[!#$%&\'*+\-.^_`|~0-9A-Za-z=:\/()?]+';
+        $paramRegex = '/\G[ \t]*;[ \t]*([!#$%&\'*+\-.^_`|~0-9A-Za-z]+)=(?:"((?:[^"\\\\]|\\\\.)*)"|(' . $valuePattern . '))(?=[ \t]*(?:;|\z))/';
 
         $offset = $semiPos;
         $length = strlen($raw);
@@ -481,7 +499,7 @@ final readonly class CaptchaVerifier
                 $offset += strlen($emptyMatch[0]);
                 continue;
             }
-            if (preg_match('/\G[ \t]*;[ \t]*([!#$%&\'*+\-.^_`|~0-9A-Za-z]+)=(?:"((?:[^"\\\\]|\\\\.)*)"|([!#$%&\'*+\-.^_`|~0-9A-Za-z]+))(?=[ \t]*(?:;|\z))/', $raw, $matches, 0, $offset) !== 1) {
+            if (preg_match($paramRegex, $raw, $matches, 0, $offset) !== 1) {
                 return '';
             }
             if (strtolower($matches[1]) === 'boundary') {
@@ -503,59 +521,78 @@ final readonly class CaptchaVerifier
      *
      * @param array<mixed> $form
      *
-     * @return array{payload: array<mixed>, unreadableJson: bool}
+     * @return array{payload: array<mixed>, unreadableJson: bool, scannedBag: ?object}
      */
-    private function inspectMultipartJsonOverride(Request $request, array $form): array
+    private function inspectMultipartJsonOverride(Request $request, array $form, object $sourceBag, string $boundary): array
     {
         if (!$this->validateContentLength($request, false)['valid']) {
-            return ['payload' => [], 'unreadableJson' => true];
+            return ['payload' => [], 'unreadableJson' => true, 'scannedBag' => null];
         }
 
         try {
             $stream = $request->getContent(true);
             if (!is_resource($stream)) {
-                return ['payload' => [], 'unreadableJson' => true];
+                return ['payload' => [], 'unreadableJson' => true, 'scannedBag' => null];
             }
             $content = stream_get_contents($stream, self::MAX_JSON_BYTES + 1);
         } catch (\Throwable) {
-            return ['payload' => [], 'unreadableJson' => true];
+            return ['payload' => [], 'unreadableJson' => true, 'scannedBag' => null];
         }
 
         if (!is_string($content)) {
-            return ['payload' => [], 'unreadableJson' => true];
+            return ['payload' => [], 'unreadableJson' => true, 'scannedBag' => null];
         }
         if ($content === '') {
-            return ['payload' => $form, 'unreadableJson' => false];
+            return ['payload' => $form, 'unreadableJson' => false, 'scannedBag' => $sourceBag];
         }
 
         $trimmed = ltrim($content, " \t\r\n");
         $lineEnd = strlen($content) > self::MAX_JSON_BYTES ? '\r?\n' : '(?:\r?\n|\z)';
-        if ($trimmed !== '' && $trimmed[0] !== '{') {
-            $boundary = self::extractMultipartBoundary($request);
-            if ($boundary !== '' && preg_match('/(?:^|\r?\n)--' . preg_quote($boundary, '/') . '(?:--)?[ \t]*' . $lineEnd . '/', $content) === 1) {
-                return ['payload' => $form, 'unreadableJson' => false];
-            }
+        if (
+            $trimmed !== ''
+            && $trimmed[0] !== '{'
+            && $boundary !== ''
+            && preg_match('/(?:^|\r?\n)--' . preg_quote($boundary, '/') . '(?:--)?[ \t]*' . $lineEnd . '/', $content) === 1
+        ) {
+            return ['payload' => $form, 'unreadableJson' => false, 'scannedBag' => $sourceBag];
         }
 
         if (strlen($content) > self::MAX_JSON_BYTES) {
-            return ['payload' => [], 'unreadableJson' => true];
+            return ['payload' => [], 'unreadableJson' => true, 'scannedBag' => null];
         }
         if ($trimmed === '') {
-            return ['payload' => $form, 'unreadableJson' => false];
+            return ['payload' => $form, 'unreadableJson' => false, 'scannedBag' => $sourceBag];
         }
 
         try {
             $data = json_decode($content, true, 512, \JSON_THROW_ON_ERROR);
         } catch (\JsonException) {
-            return ['payload' => [], 'unreadableJson' => true];
+            return ['payload' => [], 'unreadableJson' => true, 'scannedBag' => null];
         }
 
         if (!is_array($data)) {
-            return ['payload' => [], 'unreadableJson' => true];
+            return ['payload' => [], 'unreadableJson' => true, 'scannedBag' => null];
         }
 
+        return [
+            'payload' => $this->mergeFormAndJsonPayload($form, $data),
+            'unreadableJson' => false,
+            'scannedBag' => null,
+        ];
+    }
+
+    /**
+     * Merges upstream-populated form fields with decoded JSON without letting empty form keys mask a JSON honeypot.
+     *
+     * @param array<mixed> $form
+     * @param array<mixed> $data
+     *
+     * @return array<mixed>
+     */
+    private function mergeFormAndJsonPayload(array $form, array $data): array
+    {
         if ($form === []) {
-            return ['payload' => $data, 'unreadableJson' => false];
+            return $data;
         }
 
         $merged = array_replace($form, $data);
@@ -565,7 +602,7 @@ final readonly class CaptchaVerifier
             }
         }
 
-        return ['payload' => $merged, 'unreadableJson' => false];
+        return $merged;
     }
 
     /**
@@ -580,13 +617,6 @@ final readonly class CaptchaVerifier
         $firstKey = array_key_first($form);
 
         return is_string($firstKey) && str_starts_with(ltrim($firstKey), '{');
-    }
-
-    private static function contentTypeEssence(Request $request): string
-    {
-        $raw = (string) $request->headers->get('Content-Type', '');
-
-        return strtolower(trim(explode(';', $raw, 2)[0]));
     }
 
     private function hasExplicitJsonContentType(Request $request, string $essence): bool
@@ -605,19 +635,13 @@ final readonly class CaptchaVerifier
         return false;
     }
 
-    private function isJsonRequest(Request $request, string $essence): bool
+    private function isJsonRequest(Request $request, string $essence, bool $isJsonFormat): bool
     {
         if ($essence === 'multipart/form-data' && ($request->request->count() > 0 || $request->files->count() > 0)) {
             return false;
         }
 
-        if ($this->hasExplicitJsonContentType($request, $essence)) {
-            return true;
-        }
-
-        $requestFormat = $request->getRequestFormat(null);
-
-        return $requestFormat !== null && str_contains(strtolower($requestFormat), 'json');
+        return $this->hasExplicitJsonContentType($request, $essence) || $isJsonFormat;
     }
 
     /**
@@ -634,8 +658,27 @@ final readonly class CaptchaVerifier
     ): ?string {
         $startedAtNs = hrtime(true);
         $cleanFormCode = trim($formCode);
+        $loaded = $this->loadSettingsForVerification($cleanFormCode, $startedAtNs);
+        if (is_string($loaded)) {
+            return $loaded;
+        }
+
+        return $this->verifyWithSettings($loaded, $token, $cleanFormCode, $clientIp, $honeypotValue, $startedAtNs);
+    }
+
+    /**
+     * Loads CAPTCHA settings once for verification, logging and recording settings_error on failure.
+     *
+     * @internal
+     *
+     * @return CaptchaSettings|non-empty-string
+     */
+    public function loadSettingsForVerification(string $formCode, int|float|null $startedAtNs = null): CaptchaSettings|string
+    {
+        $startedAtNs ??= hrtime(true);
+        $cleanFormCode = trim($formCode);
         try {
-            $settings = $this->settingsProvider->getSettings();
+            return $this->settingsProvider->getSettings();
         } catch (\Throwable $e) {
             $this->logger?->error('Failed to load CAPTCHA settings during verification; failing closed.', [
                 'form_code' => $cleanFormCode,
@@ -648,6 +691,24 @@ final readonly class CaptchaVerifier
                 'Security verification is temporarily unavailable. Please try again later.',
             );
         }
+    }
+
+    /**
+     * @internal verifies using already-loaded settings so CaptchaType avoids calling getSettings() twice per submit
+     *
+     * @return non-empty-string|null
+     */
+    public function verifyWithSettings(
+        CaptchaSettings $settings,
+        #[\SensitiveParameter]
+        ?string $token,
+        string $formCode,
+        ?string $clientIp = null,
+        ?string $honeypotValue = null,
+        int|float|null $startedAtNs = null,
+    ): ?string {
+        $startedAtNs ??= hrtime(true);
+        $cleanFormCode = trim($formCode);
         $effectiveProvider = $settings->effectiveProvider();
 
         if ($settings->honeypotEnabled && $honeypotValue !== null && $honeypotValue !== '') {
