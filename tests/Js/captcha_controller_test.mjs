@@ -6369,4 +6369,799 @@ test('External form_attr rebinds after DOMContentLoaded, theme observer tracks h
     assert.match(pgHtml, /--pg-success:\s*#047857/);
     assert.match(pgHtml, /--pg-warning:\s*#92400e/);
     assert.match(pgHtml, /--pg-danger:\s*#b91c1c/);
+    assert.match(cssCode, /--liveux-captcha-error:\s*var\(--bs-danger-text-emphasis,\s*var\(--bs-danger,/);
+    assert.match(cssCode, /--liveux-captcha-accent:\s*var\(--bs-primary-text-emphasis,\s*var\(--bs-primary,/);
+    assert.match(bannerHtml, /\.ts-circle\s*\{[^}]*background:\s*#047857/);
+
+    // ReDoS guard: 5000-space malformed rgb()/hsl() values must return null quickly in #detectRootComputedTheme()
+    const redosStart = Date.now();
+    const prevComputedBgRedos = computedBg;
+    computedBg = `rgb(1${' '.repeat(5000)}1${' '.repeat(5000)}!)`;
+    const redosWidget = createEl(['liveux-captcha', 'liveux-captcha--skin-shadcn']);
+    const redosCtrl = new sandbox.CaptchaController(redosWidget);
+    redosCtrl.providerValue = 'altcha';
+    redosCtrl.hasThemeValue = true;
+    redosCtrl.themeValue = 'dark';
+    redosCtrl.modeValue = 'checkbox';
+    redosCtrl.connect();
+    computedBg = `hsl(1${' '.repeat(5000)}1${' '.repeat(5000)}!)`;
+    redosCtrl.themeValueChanged('dark');
+    redosCtrl.disconnect();
+    computedBg = prevComputedBgRedos;
+    assert.ok(Date.now() - redosStart < 250, 'Malformed whitespace-padded rgb()/hsl() tokens must not cause ReDoS');
+
+    // Connected form changing form="ext1" -> form="" must unbind old connected form
+    const connExtForm = createEl();
+    connExtForm.tagName = 'FORM';
+    connExtForm.id = 'ext1';
+    connExtForm.setAttribute('id', 'ext1');
+    connExtForm.isConnected = true;
+    formsById.set('ext1', connExtForm);
+    const disassocWidget = createEl(['liveux-captcha']);
+    const disassocToken = createEl();
+    disassocToken.setAttribute('form', 'ext1');
+    const disassocCtrl = new sandbox.CaptchaController(disassocWidget);
+    disassocCtrl.providerValue = 'altcha';
+    disassocCtrl.modeValue = 'checkbox';
+    disassocCtrl.hasTokenInputTarget = true;
+    disassocCtrl.tokenInputTarget = disassocToken;
+    disassocCtrl.connect();
+    assert.equal(disassocCtrl._form, connExtForm);
+    disassocToken.setAttribute('form', '');
+    docListeners.get('turbo:morph')();
+    assert.equal(disassocCtrl._form, null, 'Disassociating form="" on a connected form must unbind and clear _form');
+    assert.equal(connExtForm.listeners.has('submit'), false);
+    disassocCtrl.disconnect();
+
+    // Unfocused mode="auto" widget inside an id-less <form> must re-arm document focusin when turbo:morph adds id="f1" and form="f1" on the same connected <form>
+    const sameForm = createEl();
+    sameForm.tagName = 'FORM';
+    sameForm.isConnected = true;
+    const sameFormWidget = createEl(['liveux-captcha']);
+    const sameFormToken = createEl();
+    sameFormToken.form = sameForm;
+    const sameFormCtrl = new sandbox.CaptchaController(sameFormWidget);
+    sameFormCtrl.providerValue = 'altcha';
+    sameFormCtrl.modeValue = 'auto';
+    sameFormCtrl.hasTokenInputTarget = true;
+    sameFormCtrl.tokenInputTarget = sameFormToken;
+    sameFormCtrl.connect();
+    assert.equal(sameFormCtrl._form, sameForm);
+    assert.equal(sameFormCtrl._hasExternalFormAttr, false);
+    assert.equal(docListeners.has('focusin'), false, 'Id-less nested form must not attach document focusin initially');
+    sameForm.id = 'f1';
+    sameForm.setAttribute('id', 'f1');
+    formsById.set('f1', sameForm);
+    sameFormToken.setAttribute('form', 'f1');
+    docListeners.get('turbo:morph')();
+    assert.equal(sameFormCtrl._form, sameForm);
+    assert.equal(sameFormCtrl._formId, 'f1');
+    assert.equal(sameFormCtrl._hasExternalFormAttr, true);
+    assert.equal(docListeners.has('focusin'), true, 'Adding id="f1" and form="f1" on the same connected form must re-arm document focusin');
+    assert.equal(sameForm.listeners.has('focusin'), true);
+
+    // Removing form="f1" and id="f1" must clear _formId/_hasExternalFormAttr and disarm document focusin
+    sameForm.id = '';
+    sameForm.setAttribute('id', '');
+    sameFormToken.removeAttribute('form');
+    formsById.delete('f1');
+    docListeners.get('turbo:morph')();
+    assert.equal(sameFormCtrl._formId, '');
+    assert.equal(sameFormCtrl._hasExternalFormAttr, false);
+    assert.equal(docListeners.has('focusin'), false, 'Removing id/form on the same connected form must disarm document focusin');
+    assert.equal(sameForm.listeners.has('focusin'), true, 'Clean true -> false must keep form focusin armed');
+
+    // Changing form.id without form attribute on tokenInput must still update _formId and arm/disarm document focusin
+    sameForm.id = 'f2';
+    sameForm.setAttribute('id', 'f2');
+    formsById.set('f2', sameForm);
+    docListeners.get('turbo:morph')();
+    assert.equal(sameFormCtrl._formId, 'f2');
+    assert.equal(sameFormCtrl._hasExternalFormAttr, true);
+    assert.equal(docListeners.has('focusin'), true, 'Adding id="f2" without tokenInput[form] must arm document focusin');
+
+    // Expired inline challenge, _altchaError, and in-flight _solvePromise must NOT re-arm document focusin on id/form flips
+    // Start disarmed so iteration 1 also verifies setup re-arming non-vacuously.
+    sameFormCtrl._inlineChallengeExpired = true;
+    sameForm.id = '';
+    sameForm.setAttribute('id', '');
+    formsById.clear();
+    docListeners.get('turbo:morph')();
+    assert.equal(sameForm.listeners.has('focusin'), false, 'Pre-loop disarm before iteration 1');
+    sameFormCtrl._inlineChallengeExpired = false;
+    for (const [label, applyState] of [
+        ['_inlineChallengeExpired', (c) => { c._inlineChallengeExpired = true; }],
+        ['_altchaError', (c) => { c._altchaError = true; }],
+        ['_solvePromise', (c) => { c._solvePromise = new Promise(() => {}); }],
+    ]) {
+        sameFormCtrl._inlineChallengeExpired = false;
+        sameFormCtrl._altchaError = false;
+        sameFormCtrl._solvePromise = null;
+        sameForm.id = 'f_setup';
+        sameForm.setAttribute('id', 'f_setup');
+        formsById.set('f_setup', sameForm);
+        docListeners.get('turbo:morph')();
+        assert.equal(sameForm.listeners.has('focusin'), true, `${label}: setup re-armed form focusin`);
+        sameForm.id = '';
+        sameForm.setAttribute('id', '');
+        formsById.clear();
+        docListeners.get('turbo:morph')();
+        assert.equal(docListeners.has('focusin'), false, `${label}: setup disarmed doc focusin`);
+        assert.equal(sameForm.listeners.has('focusin'), true, `${label}: setup keeps form focusin armed`);
+        applyState(sameFormCtrl);
+        sameForm.id = 'f3';
+        sameForm.setAttribute('id', 'f3');
+        formsById.set('f3', sameForm);
+        docListeners.get('turbo:morph')();
+        assert.equal(sameFormCtrl._formId, 'f3');
+        assert.equal(docListeners.has('focusin'), false, `${label}: must not re-arm document focusin`);
+        assert.equal(sameForm.listeners.has('focusin'), true, `${label}: form focusin still armed before true -> false`);
+        // true -> false under blocking guard (even when _focusRoot === null) must disarm form focusin symmetrically
+        sameForm.id = '';
+        sameForm.setAttribute('id', '');
+        formsById.delete('f3');
+        docListeners.get('turbo:morph')();
+        assert.equal(docListeners.has('focusin'), false, `${label}: true -> false must keep document focusin disarmed`);
+        assert.equal(sameForm.listeners.has('focusin'), false, `${label}: true -> false must disarm form focusin even when _focusRoot is null`);
+        assert.equal(sameFormCtrl._focusRoot, null);
+        sameFormCtrl._inlineChallengeExpired = false;
+        sameFormCtrl._altchaError = false;
+        sameFormCtrl._solvePromise = null;
+    }
+
+    // _altchaError combined with _hasActiveServerError or _preserveResetError must still preserve/re-arm focusin listeners like #rearmAutoAltchaIfNeeded()
+    for (const errFlag of ['_hasActiveServerError', '_preserveResetError']) {
+        sameForm.id = 'f_srv';
+        sameForm.setAttribute('id', 'f_srv');
+        formsById.set('f_srv', sameForm);
+        sameFormCtrl._altchaError = true;
+        sameFormCtrl[errFlag] = true;
+        docListeners.get('turbo:morph')();
+        assert.equal(docListeners.has('focusin'), true, `_altchaError with ${errFlag} must re-arm document focusin`);
+        sameForm.id = '';
+        sameForm.setAttribute('id', '');
+        formsById.delete('f_srv');
+        docListeners.get('turbo:morph')();
+        assert.equal(docListeners.has('focusin'), false);
+        assert.equal(sameForm.listeners.has('focusin'), true, `_altchaError with ${errFlag} must keep form focusin on true -> false`);
+        sameFormCtrl[errFlag] = false;
+        sameFormCtrl._altchaError = false;
+    }
+
+    // Removing id on true -> false while a blocking guard is active (starting from armed _focusRoot = document) must disarm both document and form focusin
+    sameForm.id = 'f_blk';
+    sameForm.setAttribute('id', 'f_blk');
+    formsById.set('f_blk', sameForm);
+    docListeners.get('turbo:morph')();
+    assert.equal(docListeners.has('focusin'), true);
+    sameFormCtrl._inlineChallengeExpired = true;
+    sameForm.id = '';
+    sameForm.setAttribute('id', '');
+    formsById.delete('f_blk');
+    docListeners.get('turbo:morph')();
+    assert.equal(docListeners.has('focusin'), false);
+    assert.equal(sameForm.listeners.has('focusin'), false, 'Blocking guard on true -> false must disarm form focusin');
+    assert.equal(sameFormCtrl._focusRoot, null);
+    sameFormCtrl._inlineChallengeExpired = false;
+    sameForm.id = 'f_disc';
+    sameForm.setAttribute('id', 'f_disc');
+    formsById.set('f_disc', sameForm);
+    docListeners.get('turbo:morph')();
+    assert.equal(docListeners.has('focusin'), true, 'Pre-disconnect armed doc focusin');
+    sameFormCtrl.disconnect();
+    assert.equal(docListeners.has('focusin'), false, 'sameFormCtrl.disconnect() must clean up armed focusin');
+    formsById.delete('f_disc');
+
+    // Replacement form binding must honor #rearmAutoAltchaIfNeeded() _altchaError and _solvePromise guards
+    const ext1 = createEl();
+    ext1.tagName = 'FORM';
+    ext1.id = 'ef';
+    ext1.setAttribute('id', 'ef');
+    ext1.isConnected = true;
+    formsById.set('ef', ext1);
+    const replWidget = createEl(['liveux-captcha']);
+    const replToken = createEl();
+    replToken.setAttribute('form', 'ef');
+    const replCtrl = new sandbox.CaptchaController(replWidget);
+    replCtrl.providerValue = 'altcha';
+    replCtrl.modeValue = 'auto';
+    replCtrl.hasTokenInputTarget = true;
+    replCtrl.tokenInputTarget = replToken;
+    replCtrl.connect();
+    replCtrl._altchaError = true;
+    ext1.isConnected = false;
+    const ext2 = createEl();
+    ext2.tagName = 'FORM';
+    ext2.id = 'ef';
+    ext2.setAttribute('id', 'ef');
+    ext2.isConnected = true;
+    formsById.set('ef', ext2);
+    docListeners.get('turbo:morph')();
+    assert.equal(replCtrl._form, ext2);
+    assert.equal(ext2.listeners.has('focusin'), false, 'Replacement bind with _altchaError must not arm form focusin');
+    assert.equal(docListeners.has('focusin'), false, 'Replacement bind with _altchaError must not arm document focusin');
+    replCtrl._altchaError = false;
+    replCtrl._solvePromise = new Promise(() => {});
+    ext2.isConnected = false;
+    const ext3 = createEl();
+    ext3.tagName = 'FORM';
+    ext3.id = 'ef';
+    ext3.setAttribute('id', 'ef');
+    ext3.isConnected = true;
+    formsById.set('ef', ext3);
+    docListeners.get('turbo:morph')();
+    assert.equal(replCtrl._form, ext3);
+    assert.equal(ext3.listeners.has('focusin'), false, 'Replacement bind with in-flight _solvePromise must not arm form focusin');
+    assert.equal(docListeners.has('focusin'), false, 'Replacement bind with in-flight _solvePromise must not arm document focusin');
+    replCtrl._hasActiveServerError = true;
+    ext3.isConnected = false;
+    const ext4 = createEl();
+    ext4.tagName = 'FORM';
+    ext4.id = 'ef';
+    ext4.setAttribute('id', 'ef');
+    ext4.isConnected = true;
+    formsById.set('ef', ext4);
+    docListeners.get('turbo:morph')();
+    assert.equal(replCtrl._form, ext4);
+    assert.equal(ext4.listeners.has('focusin'), false, 'Replacement bind with _hasActiveServerError and in-flight _solvePromise must not arm form focusin');
+    assert.equal(docListeners.has('focusin'), false, 'Replacement bind with _hasActiveServerError and in-flight _solvePromise must not arm document focusin');
+    replCtrl._hasActiveServerError = false;
+    replCtrl._solvePromise = null;
+    replCtrl.disconnect();
+    formsById.delete('ef');
+
+    // turbo:morph-element (rearmAutoAltcha=false) must defer arming until the microtask runs (both non-expired and expired cases)
+    const morphElWidget = createEl(['liveux-captcha']);
+    const morphElForm = createEl();
+    morphElForm.tagName = 'FORM';
+    morphElForm.isConnected = true;
+    const morphElToken = createEl();
+    morphElToken.form = morphElForm;
+    const morphElCtrl = new sandbox.CaptchaController(morphElWidget);
+    morphElCtrl.providerValue = 'altcha';
+    morphElCtrl.modeValue = 'auto';
+    morphElCtrl.hasTokenInputTarget = true;
+    morphElCtrl.tokenInputTarget = morphElToken;
+    morphElCtrl.connect();
+    assert.equal(docListeners.has('focusin'), false);
+    morphElForm.id = 'f4';
+    morphElForm.setAttribute('id', 'f4');
+    morphElToken.setAttribute('form', 'f4');
+    formsById.set('f4', morphElForm);
+    morphElWidget.listeners.get('turbo:morph-element')({ target: morphElWidget });
+    assert.equal(morphElCtrl._formId, 'f4');
+    assert.equal(docListeners.has('focusin'), false, 'turbo:morph-element must defer focusin arming synchronously');
+    await Promise.resolve();
+    assert.equal(docListeners.has('focusin'), true, 'turbo:morph-element microtask must arm focusin when non-expired');
+
+    morphElForm.id = '';
+    morphElForm.setAttribute('id', '');
+    morphElToken.removeAttribute('form');
+    formsById.delete('f4');
+    morphElWidget.listeners.get('turbo:morph-element')({ target: morphElWidget });
+    assert.equal(docListeners.has('focusin'), false);
+    assert.equal(morphElForm.listeners.has('focusin'), false, 'turbo:morph-element true -> false must disarm form focusin synchronously');
+    await Promise.resolve();
+    assert.equal(morphElForm.listeners.has('focusin'), true, 'turbo:morph-element microtask must re-arm form focusin when non-expired');
+    morphElForm.id = 'f4b';
+    morphElForm.setAttribute('id', 'f4b');
+    morphElToken.setAttribute('form', 'f4b');
+    formsById.set('f4b', morphElForm);
+    morphElCtrl._inlineChallengeExpired = true;
+    morphElWidget.listeners.get('turbo:morph-element')({ target: morphElWidget });
+    assert.equal(morphElCtrl._formId, 'f4b');
+    assert.equal(docListeners.has('focusin'), false, 'turbo:morph-element must not arm focusin when _inlineChallengeExpired is true');
+    await Promise.resolve();
+    assert.equal(docListeners.has('focusin'), false);
+    morphElCtrl.disconnect();
+    formsById.delete('f4b');
+
+    // Re-entrancy: if #setToken('')'s input listener triggers turbo:before-cache or switches provider away from altcha,
+    // #rearmAutoAltchaIfNeeded() must not re-arm focusin listeners.
+    for (const [label, mutate] of [
+        ['turbo:before-cache', () => docListeners.get('turbo:before-cache')()],
+        ['provider=turnstile', (c) => { c.providerValue = 'turnstile'; c.providerValueChanged(); }],
+    ]) {
+        const reForm = createEl();
+        reForm.tagName = 'FORM';
+        reForm.id = 're_f';
+        reForm.setAttribute('id', 're_f');
+        reForm.isConnected = true;
+        formsById.set('re_f', reForm);
+        const reWidget = createEl(['liveux-captcha']);
+        const reToken = createEl();
+        reToken.setAttribute('form', 're_f');
+        reToken.value = 'stale-token';
+        const reCtrl = new sandbox.CaptchaController(reWidget);
+        reCtrl.providerValue = 'altcha';
+        reCtrl.modeValue = 'auto';
+        reCtrl.hasServerErrorValue = true;
+        reCtrl.serverErrorValue = 'Server error';
+        reCtrl.hasMessageTarget = true;
+        const reMsg = createEl();
+        reCtrl.messageTarget = reMsg;
+        reCtrl.hasTokenInputTarget = true;
+        reCtrl.tokenInputTarget = reToken;
+        if (label === 'provider=turnstile') {
+            reCtrl.hasTurnstileBoxTarget = true;
+            reCtrl.turnstileBoxTarget = createEl();
+            reCtrl.hasSiteKeyValue = true;
+            reCtrl.siteKeyValue = '';
+        }
+        let mutated = false;
+        reToken.dispatchEvent = (ev) => {
+            reToken.listeners.get(ev.type)?.(ev);
+            return true;
+        };
+        reToken.addEventListener('input', () => {
+            mutated = true;
+            mutate(reCtrl);
+        });
+        reCtrl.connect();
+        assert.equal(mutated, true, `${label}: input event must fire synchronously during connect()`);
+        if (label === 'provider=turnstile') {
+            assert.equal(reWidget.classList.contains('liveux-captcha--error'), true, 'connect() must not strip Turnstile error class after re-entrant provider switch');
+            assert.equal(reMsg.textContent, '', 'connect() must not re-apply serverError after re-entrant provider switch');
+        } else {
+            assert.equal(reWidget.classList.contains('liveux-captcha--error'), false, 'connect() must not re-add error class after re-entrant turbo:before-cache');
+            assert.equal(reMsg.textContent, '', 'connect() must not re-apply serverError after re-entrant turbo:before-cache');
+        }
+        assert.equal(reForm.listeners.has('focusin'), false, `${label}: must not arm form focusin after re-entrant transition`);
+        assert.equal(docListeners.has('focusin'), false, `${label}: must not arm document focusin after re-entrant transition`);
+        reCtrl.disconnect();
+        formsById.delete('re_f');
+    }
+
+    // Re-entrancy in providerValueChanged(), solveAltcha(), resetNonceValueChanged(), #mountTurnstile(), and deferral in #tryRebindExternalForm(false)
+    {
+        const pvForm = createEl();
+        pvForm.tagName = 'FORM';
+        pvForm.id = 'pv_f';
+        pvForm.setAttribute('id', 'pv_f');
+        pvForm.isConnected = true;
+        formsById.set('pv_f', pvForm);
+        const pvWidget = createEl(['liveux-captcha']);
+        const pvToken = createEl();
+        pvToken.setAttribute('form', 'pv_f');
+        pvToken.value = 'stale-token';
+        const pvCtrl = new sandbox.CaptchaController(pvWidget);
+        pvCtrl.providerValue = 'altcha';
+        pvCtrl.modeValue = 'auto';
+        pvCtrl.hasTokenInputTarget = true;
+        pvCtrl.tokenInputTarget = pvToken;
+        pvCtrl.connect();
+        let pvSolveCalls = 0;
+        pvCtrl.solveAltcha = () => {
+            pvSolveCalls += 1;
+            return Promise.resolve(false);
+        };
+        pvToken.value = 'stale-token-2';
+        pvToken.dispatchEvent = (ev) => {
+            pvToken.listeners.get(ev.type)?.(ev);
+            return true;
+        };
+        pvToken.addEventListener('input', () => docListeners.get('turbo:before-cache')());
+        pvCtrl.providerValueChanged();
+        assert.equal(pvCtrl._cachedForTurbo, true);
+        assert.equal(pvSolveCalls, 0, 'providerValueChanged() must not invoke solveAltcha() after re-entrant turbo:before-cache');
+        assert.equal(pvWidget.classList.contains('liveux-captcha--loading'), false);
+        pvCtrl.disconnect();
+
+        // Recursive providerValueChanged() must bail out of outer call once _providerChangeSeq advances
+        const recWidget = createEl(['liveux-captcha']);
+        const recBox = createEl();
+        let recReplaceCalls = 0;
+        recBox.replaceChildren = () => { recReplaceCalls += 1; };
+        const recToken = createEl();
+        recToken.value = 'stale-rec';
+        const recCtrl = new sandbox.CaptchaController(recWidget);
+        recCtrl.providerValue = 'altcha';
+        recCtrl.hasSiteKeyValue = true;
+        recCtrl.siteKeyValue = '';
+        recCtrl.hasTurnstileBoxTarget = true;
+        recCtrl.turnstileBoxTarget = recBox;
+        recCtrl.hasTokenInputTarget = true;
+        recCtrl.tokenInputTarget = recToken;
+        recCtrl._disconnected = false;
+        let recFired = false;
+        recToken.dispatchEvent = (ev) => {
+            recToken.listeners.get(ev.type)?.(ev);
+            return true;
+        };
+        recToken.addEventListener('input', () => {
+            if (!recFired) {
+                recFired = true;
+                recCtrl.providerValue = 'turnstile';
+                recCtrl.providerValueChanged();
+            }
+        });
+        const prevDocCreateRec = sandbox.document.createElement;
+        sandbox.document.createElement = () => createEl();
+        try {
+            recCtrl.providerValueChanged();
+        } finally {
+            sandbox.document.createElement = prevDocCreateRec;
+        }
+        assert.equal(recFired, true);
+        assert.equal(recReplaceCalls, 1, 'Outer providerValueChanged() must return after inner recursive call mounts Turnstile');
+
+        // Turnstile empty siteKey with re-entrant disconnect() during #mountTurnstile()'s #setToken('') must not render error DOM
+        const tsReWidget = createEl(['liveux-captcha']);
+        const tsReBox = createEl();
+        let tsReRendered = false;
+        tsReBox.replaceChildren = () => { tsReRendered = true; };
+        const tsReToken = createEl();
+        tsReToken.value = 'stale-ts';
+        const tsReCtrl = new sandbox.CaptchaController(tsReWidget);
+        tsReCtrl.providerValue = 'turnstile';
+        tsReCtrl.hasSiteKeyValue = true;
+        tsReCtrl.siteKeyValue = '';
+        tsReCtrl.hasTurnstileBoxTarget = true;
+        tsReCtrl.turnstileBoxTarget = tsReBox;
+        tsReCtrl.hasTokenInputTarget = true;
+        tsReCtrl.tokenInputTarget = tsReToken;
+        tsReCtrl._disconnected = false;
+        let tsInputFired = false;
+        tsReToken.dispatchEvent = (ev) => {
+            tsReToken.listeners.get(ev.type)?.(ev);
+            return true;
+        };
+        tsReToken.addEventListener('input', () => {
+            tsInputFired = true;
+            tsReCtrl.disconnect();
+        });
+        const prevDocCreateTsRe = sandbox.document.createElement;
+        sandbox.document.createElement = () => createEl();
+        try {
+            tsReCtrl.themeValueChanged('dark');
+        } finally {
+            sandbox.document.createElement = prevDocCreateTsRe;
+        }
+        assert.equal(tsInputFired, true, 'tsReCtrl input listener must actually fire inside #mountTurnstile()');
+        assert.equal(tsReCtrl._disconnected, true);
+        assert.equal(tsReToken.value, '');
+        assert.equal(tsReRendered, false, '#mountTurnstile() must not render error DOM into a disconnected widget');
+        assert.equal(tsReWidget.classList.contains('liveux-captcha--error'), false);
+
+        // #mountTurnstile() post-loadTurnstileScript() #setToken('') re-entrant disconnect() must not call turnstile.render()
+        const prevTsLate = sandbox.window.turnstile;
+        let lateRenderCalls = 0;
+        sandbox.window.turnstile = {
+            render: () => { lateRenderCalls += 1; return 'late-wid'; },
+            remove: () => {},
+            reset: () => {},
+        };
+        const lateWidget = createEl(['liveux-captcha']);
+        const lateBox = createEl();
+        const lateToken = createEl();
+        lateToken.value = '';
+        const lateCtrl = new sandbox.CaptchaController(lateWidget);
+        lateCtrl.providerValue = 'turnstile';
+        lateCtrl.hasSiteKeyValue = true;
+        lateCtrl.siteKeyValue = '1x00000000000000000000AA';
+        lateCtrl.hasTurnstileBoxTarget = true;
+        lateCtrl.turnstileBoxTarget = lateBox;
+        lateCtrl.hasTokenInputTarget = true;
+        lateCtrl.tokenInputTarget = lateToken;
+        lateCtrl._disconnected = false;
+        let lateInputFired = false;
+        lateToken.dispatchEvent = (ev) => {
+            lateToken.listeners.get(ev.type)?.(ev);
+            return true;
+        };
+        lateToken.addEventListener('input', () => {
+            lateInputFired = true;
+            lateCtrl.disconnect();
+        });
+        try {
+            lateCtrl.providerValueChanged();
+            lateToken.value = 'late-stale';
+            await new Promise((r) => setTimeout(r, 0));
+            assert.equal(lateInputFired, true, 'Post-load #setToken must trigger late input listener');
+            assert.equal(lateRenderCalls, 0, '#mountTurnstile() must not render into a disconnected widget after post-load #setToken');
+        } finally {
+            sandbox.window.turnstile = prevTsLate;
+        }
+
+        // solveAltcha() post-#setToken('', true) re-entrant turbo:before-cache must not fetch or set loading
+        const prevFetchRe = sandbox.fetch;
+        let reFetchCalls = 0;
+        sandbox.fetch = () => {
+            reFetchCalls += 1;
+            return new Promise(() => {});
+        };
+        const saWidget = createEl(['liveux-captcha']);
+        const saToken = createEl();
+        saToken.value = 'expired-tok';
+        const saCtrl = new sandbox.CaptchaController(saWidget);
+        saCtrl.providerValue = 'altcha';
+        saCtrl.modeValue = 'checkbox';
+        saCtrl.hasChallengeUrlValue = true;
+        saCtrl.challengeUrlValue = '/altcha-challenge';
+        saCtrl.hasTokenInputTarget = true;
+        saCtrl.tokenInputTarget = saToken;
+        saCtrl.connect();
+        saToken.value = 'expired-tok';
+        saCtrl._tokenExpiresAt = Math.floor(Date.now() / 1000) - 60;
+        let saInputFired = false;
+        saToken.dispatchEvent = (ev) => {
+            saToken.listeners.get(ev.type)?.(ev);
+            return true;
+        };
+        saToken.addEventListener('input', () => {
+            saInputFired = true;
+            docListeners.get('turbo:before-cache')();
+        });
+        try {
+            assert.equal(await saCtrl.solveAltcha(), false);
+            assert.equal(saInputFired, true);
+            assert.equal(reFetchCalls, 0, 'solveAltcha() must not fetch after re-entrant turbo:before-cache');
+            assert.equal(saWidget.classList.contains('liveux-captcha--loading'), false);
+        } finally {
+            saCtrl.disconnect();
+            sandbox.fetch = prevFetchRe;
+        }
+
+        // resetNonceValueChanged() must not re-add error state after re-entrant turbo:before-cache during reset()
+        const rnWidget = createEl(['liveux-captcha']);
+        const rnMsg = createEl();
+        const rnToken = createEl();
+        rnToken.value = 'used-tok';
+        const rnCtrl = new sandbox.CaptchaController(rnWidget);
+        rnCtrl.providerValue = 'altcha';
+        rnCtrl.modeValue = 'checkbox';
+        rnCtrl.serverErrorValue = 'Bad captcha';
+        rnCtrl.hasMessageTarget = true;
+        rnCtrl.messageTarget = rnMsg;
+        rnCtrl.hasTokenInputTarget = true;
+        rnCtrl.tokenInputTarget = rnToken;
+        rnCtrl.connect();
+        rnToken.value = 'used-tok-2';
+        rnToken.dispatchEvent = (ev) => {
+            rnToken.listeners.get(ev.type)?.(ev);
+            return true;
+        };
+        rnToken.addEventListener('input', () => docListeners.get('turbo:before-cache')());
+        rnCtrl.resetNonceValueChanged('n1');
+        assert.equal(rnWidget.classList.contains('liveux-captcha--error'), false);
+        assert.equal(rnMsg.textContent, '');
+        rnCtrl.disconnect();
+
+        // reset() re-entrant solveAltcha() must preserve loading class, and nested resetNonceValueChanged() must preserve inner clean reset
+        const rstWidget = createEl(['liveux-captcha']);
+        const rstToken = createEl();
+        const rstMsg = createEl();
+        const rstCtrl = new sandbox.CaptchaController(rstWidget);
+        rstCtrl.providerValue = 'altcha';
+        rstCtrl.modeValue = 'checkbox';
+        rstCtrl.hasChallengeUrlValue = true;
+        rstCtrl.challengeUrlValue = '/altcha-challenge';
+        rstCtrl.hasMessageTarget = true;
+        rstCtrl.messageTarget = rstMsg;
+        rstCtrl.hasTokenInputTarget = true;
+        rstCtrl.tokenInputTarget = rstToken;
+        rstCtrl.connect();
+        const prevFetchRst = sandbox.fetch;
+        sandbox.fetch = (_url, init) => new Promise((_resolve, reject) => {
+            init?.signal?.addEventListener('abort', () => reject(new Error('Aborted')), { once: true });
+        });
+        rstToken.value = 'old-rst';
+        rstToken.dispatchEvent = (ev) => {
+            rstToken.listeners.get(ev.type)?.(ev);
+            return true;
+        };
+        let rstFired = false;
+        rstToken.addEventListener('input', () => {
+            if (!rstFired) {
+                rstFired = true;
+                void rstCtrl.solveAltcha();
+            }
+        });
+        try {
+            rstCtrl.reset();
+            assert.equal(rstFired, true);
+            assert.equal(rstWidget.classList.contains('liveux-captcha--loading'), true, 'reset() must not strip loading class from re-entrant solveAltcha()');
+        } finally {
+            rstCtrl.disconnect();
+            sandbox.fetch = prevFetchRst;
+        }
+
+        const nestWidget = createEl(['liveux-captcha']);
+        const nestMsg = createEl();
+        const nestToken = createEl();
+        const nestCtrl = new sandbox.CaptchaController(nestWidget);
+        nestCtrl.providerValue = 'altcha';
+        nestCtrl.modeValue = 'auto';
+        nestCtrl.serverErrorValue = 'Outer err';
+        nestCtrl.hasMessageTarget = true;
+        nestCtrl.messageTarget = nestMsg;
+        nestCtrl.hasTokenInputTarget = true;
+        nestCtrl.tokenInputTarget = nestToken;
+        nestCtrl.connect();
+        nestToken.value = 'outer-tok';
+        let nestFired = false;
+        nestToken.dispatchEvent = (ev) => {
+            nestToken.listeners.get(ev.type)?.(ev);
+            return true;
+        };
+        nestToken.addEventListener('input', () => {
+            if (!nestFired) {
+                nestFired = true;
+                nestCtrl.serverErrorValue = '';
+                nestCtrl.resetNonceValueChanged('n2');
+            }
+        });
+        nestCtrl.resetNonceValueChanged('n1');
+        assert.equal(nestFired, true);
+        assert.equal(nestWidget.classList.contains('liveux-captcha--error'), false, 'Outer resetNonceValueChanged() must not overwrite inner clean reset');
+        assert.equal(nestMsg.textContent, '');
+        assert.equal(Boolean(nestCtrl._skipResetAutoSolve), false, 'Outer resetNonceValueChanged() must restore _skipResetAutoSolve');
+        nestCtrl.disconnect();
+
+        // reset() catch must not orphan a widget remounted re-entrantly inside turnstile.reset()
+        const prevTsCatch = sandbox.window.turnstile;
+        let orphanRemounted = false;
+        sandbox.window.turnstile = {
+            render: () => 'w2',
+            remove: () => {},
+            reset: () => {
+                orphanRemounted = true;
+                tsOrphanCtrl._widgetId = 'w2';
+                tsOrphanCtrl._mountGen = (tsOrphanCtrl._mountGen || 0) + 1;
+                throw new Error('reset boom');
+            },
+        };
+        const tsOrphanWidget = createEl(['liveux-captcha']);
+        const tsOrphanBox = createEl();
+        tsOrphanBox.querySelector = () => null;
+        tsOrphanBox.children = [{ tagName: 'IFRAME' }];
+        const tsOrphanToken = createEl();
+        const tsOrphanCtrl = new sandbox.CaptchaController(tsOrphanWidget);
+        tsOrphanCtrl.providerValue = 'turnstile';
+        tsOrphanCtrl.hasTurnstileBoxTarget = true;
+        tsOrphanCtrl.turnstileBoxTarget = tsOrphanBox;
+        tsOrphanCtrl.hasTokenInputTarget = true;
+        tsOrphanCtrl.tokenInputTarget = tsOrphanToken;
+        tsOrphanCtrl._disconnected = false;
+        tsOrphanCtrl._widgetId = 'w1';
+        tsOrphanCtrl._mountGen = 1;
+        try {
+            tsOrphanCtrl.reset();
+            assert.equal(orphanRemounted, true);
+            assert.equal(tsOrphanCtrl._widgetId, 'w2', 'reset() catch must not clear a re-entrantly mounted widget ID');
+        } finally {
+            sandbox.window.turnstile = prevTsCatch;
+        }
+
+        // Same-ID reuse in re-entrant remount inside turnstile.reset() must keep _widgetId intact,
+        // and providerValueChanged() switching to ALTCHA must preserve liveux-captcha--error when serverError fires in turnstile.remove()
+        const prevTsReuse = sandbox.window.turnstile;
+        sandbox.window.turnstile = {
+            render: () => 'w1',
+            remove: () => {
+                pvErrCtrl.serverErrorValue = 'Server error';
+                pvErrCtrl.serverErrorValueChanged('Server error');
+            },
+            reset: () => {
+                tsReuseCtrl._mountGen = (tsReuseCtrl._mountGen || 0) + 1;
+                tsReuseCtrl._widgetId = 'w1';
+                throw new Error('reset boom');
+            },
+        };
+        const tsReuseWidget = createEl(['liveux-captcha']);
+        const tsReuseBox = createEl();
+        tsReuseBox.querySelector = () => null;
+        tsReuseBox.children = [{ tagName: 'IFRAME' }];
+        const tsReuseCtrl = new sandbox.CaptchaController(tsReuseWidget);
+        tsReuseCtrl.providerValue = 'turnstile';
+        tsReuseCtrl.hasTurnstileBoxTarget = true;
+        tsReuseCtrl.turnstileBoxTarget = tsReuseBox;
+        tsReuseCtrl._disconnected = false;
+        tsReuseCtrl._widgetId = 'w1';
+        tsReuseCtrl._mountGen = 1;
+
+        const pvErrWidget = createEl(['liveux-captcha']);
+        const pvErrMsg = createEl();
+        const pvErrCtrl = new sandbox.CaptchaController(pvErrWidget);
+        pvErrCtrl.providerValue = 'altcha';
+        pvErrCtrl.modeValue = 'checkbox';
+        pvErrCtrl.hasMessageTarget = true;
+        pvErrCtrl.messageTarget = pvErrMsg;
+        pvErrCtrl._disconnected = false;
+        pvErrCtrl._widgetId = 'old-ts';
+        try {
+            tsReuseCtrl.reset();
+            assert.equal(tsReuseCtrl._widgetId, 'w1', 'reset() catch must not null reused widget ID after mountGen changed');
+            pvErrCtrl.providerValueChanged();
+            assert.equal(pvErrCtrl._hasActiveServerError, true);
+            assert.equal(pvErrMsg.textContent, 'Server error');
+            assert.equal(pvErrWidget.classList.contains('liveux-captcha--error'), true, 'providerValueChanged() must preserve liveux-captcha--error on active server error');
+        } finally {
+            sandbox.window.turnstile = prevTsReuse;
+        }
+
+        // Transient turnstile.reset() error with no re-entrancy must remove prevWidgetId synchronously before remounting
+        const prevTsRm = sandbox.window.turnstile;
+        const tsRmCalls = [];
+        let widgetIdInsideRemove = 'not-called';
+        sandbox.window.turnstile = {
+            render: () => {
+                tsRmCalls.push('render');
+                return 'w-next';
+            },
+            remove: (id) => {
+                widgetIdInsideRemove = tsRmCtrl._widgetId;
+                tsRmCalls.push(`remove:${id}`);
+            },
+            reset: (id) => {
+                tsRmCalls.push(`reset:${id}`);
+                throw new Error('transient reset error');
+            },
+        };
+        const tsRmWidget = createEl(['liveux-captcha']);
+        const tsRmBox = createEl();
+        tsRmBox.querySelector = () => null;
+        tsRmBox.children = [{ tagName: 'IFRAME' }];
+        const tsRmCtrl = new sandbox.CaptchaController(tsRmWidget);
+        tsRmCtrl.providerValue = 'turnstile';
+        tsRmCtrl.hasSiteKeyValue = true;
+        tsRmCtrl.siteKeyValue = '1x00000000000000000000AA';
+        tsRmCtrl.hasTurnstileBoxTarget = true;
+        tsRmCtrl.turnstileBoxTarget = tsRmBox;
+        tsRmCtrl._disconnected = false;
+        tsRmCtrl._widgetId = 'w-old';
+        tsRmCtrl._mountGen = 1;
+        try {
+            tsRmCtrl.reset();
+            assert.deepEqual(tsRmCalls, ['reset:w-old', 'remove:w-old'], 'reset() catch must call turnstile.remove(prevWidgetId) synchronously before remounting');
+            assert.equal(widgetIdInsideRemove, null, 'reset() catch must null _widgetId before calling turnstile.remove(prevWidgetId)');
+            assert.equal(tsRmCtrl._widgetId, null);
+            await new Promise((r) => setTimeout(r, 0));
+            assert.deepEqual(tsRmCalls, ['reset:w-old', 'remove:w-old', 'render']);
+            assert.equal(tsRmCtrl._widgetId, 'w-next');
+            assert.equal(tsRmCtrl._turnstileFailed, false);
+        } finally {
+            sandbox.window.turnstile = prevTsRm;
+        }
+
+        // #tryRebindExternalForm(false) with expired remote ALTCHA token must not arm focusin synchronously
+        const expForm1 = createEl();
+        expForm1.tagName = 'FORM';
+        expForm1.id = 'exp_f';
+        expForm1.setAttribute('id', 'exp_f');
+        expForm1.isConnected = true;
+        formsById.set('exp_f', expForm1);
+        const expWidget = createEl(['liveux-captcha']);
+        const expToken = createEl();
+        expToken.setAttribute('form', 'exp_f');
+        const expPayload = Buffer.from(JSON.stringify({ salt: `0123456789abcdef01234567?expires=${Math.floor(Date.now() / 1000) - 60}&s=1&` })).toString('base64');
+        expToken.value = expPayload;
+        const expCtrl = new sandbox.CaptchaController(expWidget);
+        expCtrl.providerValue = 'altcha';
+        expCtrl.modeValue = 'auto';
+        expCtrl.hasChallengeUrlValue = true;
+        expCtrl.challengeUrlValue = '/altcha-challenge';
+        expCtrl.hasTokenInputTarget = true;
+        expCtrl.tokenInputTarget = expToken;
+        expCtrl.connect();
+        expToken.value = expPayload;
+        expForm1.isConnected = false;
+        const expForm2 = createEl();
+        expForm2.tagName = 'FORM';
+        expForm2.id = 'exp_f';
+        expForm2.setAttribute('id', 'exp_f');
+        expForm2.isConnected = true;
+        formsById.set('exp_f', expForm2);
+        expWidget.listeners.get('turbo:morph-element')({ target: expWidget });
+        assert.equal(expCtrl._form, expForm2);
+        assert.equal(expForm2.listeners.has('focusin'), false, 'turbo:morph-element with expired remote token must defer form focusin arming');
+        assert.equal(docListeners.has('focusin'), false, 'turbo:morph-element with expired remote token must defer document focusin arming');
+        await Promise.resolve();
+        assert.equal(expForm2.listeners.has('focusin'), true, 'turbo:morph-element microtask must arm form focusin');
+        assert.equal(docListeners.has('focusin'), true, 'turbo:morph-element microtask must arm document focusin');
+        assert.equal(expToken.value, '');
+        expCtrl.disconnect();
+        formsById.delete('pv_f');
+        formsById.delete('exp_f');
+    }
 });

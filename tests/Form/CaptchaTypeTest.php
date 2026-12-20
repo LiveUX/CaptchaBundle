@@ -3449,6 +3449,26 @@ final class CaptchaTypeTest extends TestCase
         $hpSeqForm->submit(['items' => [], '_hp_website' => 'bot']);
         self::assertSame(1, $hpCalls, 'enforceUnhandledRootHoneypot() must load settings once.');
         self::assertFalse($hpSeqForm->isValid(), 'Honeypot enabled on single loaded settings must reject submission with 1 settings read.');
+
+        // 34. Default CaptchaType disables Symfony TrimListener so oversized whitespace-padded tokens fail before trim()
+        $trimFactory = Forms::createFormFactoryBuilder()
+            ->addType(new CaptchaType($verifier, $requestStack))
+            ->getFormFactory();
+        $paddedValidToken = $this->solveChallenge($altcha->createChallenge(5000, 'contact'));
+        self::assertNotNull($paddedValidToken);
+
+        $oversizedPaddedForm = $trimFactory->createBuilder(FormType::class)
+            ->add('captcha', CaptchaType::class, ['form_code' => 'contact'])
+            ->getForm();
+        $oversizedPaddedForm->submit(['captcha' => str_repeat(' ', 4097) . $paddedValidToken]);
+        self::assertFalse($oversizedPaddedForm->isValid(), 'Oversized whitespace-padded token must fail validation before trim().');
+        self::assertCount(1, $oversizedPaddedForm->get('captcha')->getErrors());
+
+        $shortPaddedForm = $trimFactory->createBuilder(FormType::class)
+            ->add('captcha', CaptchaType::class, ['form_code' => 'contact'])
+            ->getForm();
+        $shortPaddedForm->submit(['captcha' => ' ' . $paddedValidToken]);
+        self::assertTrue($shortPaddedForm->isValid(), 'Valid token with normal leading whitespace must still pass.');
     }
 
     /**

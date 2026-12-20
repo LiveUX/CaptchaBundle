@@ -292,7 +292,13 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
                     $rawToken = $data[$tokenField];
                     $hasPrimaryAux = true;
                     $foundAuxKey = true;
-                    $primaryAux = $rawToken === null ? '' : (is_string($rawToken) ? trim($rawToken) : '__non_string_token__');
+                    if ($rawToken === null) {
+                        $primaryAux = '';
+                    } elseif (is_string($rawToken)) {
+                        $primaryAux = strlen($rawToken) > 4096 ? substr($rawToken, 0, 4097) : trim($rawToken);
+                    } else {
+                        $primaryAux = '__non_string_token__';
+                    }
                     if ($hasCaptchaNow) {
                         unset($data[$tokenField]);
                         $patched = true;
@@ -302,7 +308,9 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
                     $rawTurnstile = $data['cf-turnstile-response'];
                     $hasTurnstileAux = true;
                     $foundAuxKey = true;
-                    $turnstileAux = is_string($rawTurnstile) ? trim($rawTurnstile) : '';
+                    $turnstileAux = is_string($rawTurnstile)
+                        ? (strlen($rawTurnstile) > 4096 ? substr($rawTurnstile, 0, 4097) : trim($rawTurnstile))
+                        : '';
                     if ($hasCaptchaNow) {
                         unset($data['cf-turnstile-response']);
                         $patched = true;
@@ -312,7 +320,7 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
                     $rawHoneypot = $data[$honeypotField];
                     $foundAuxKey = true;
                     if ($rawHoneypot !== null && $rawHoneypot !== '') {
-                        $capturedHoneypot = is_string($rawHoneypot) ? $rawHoneypot : '__non_string_honeypot__';
+                        $capturedHoneypot = is_string($rawHoneypot) ? '__honeypot_triggered__' : '__non_string_honeypot__';
                     }
                     if ($hasCaptchaNow) {
                         unset($data[$honeypotField]);
@@ -669,7 +677,7 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
 
     private static function isClearMissingFalse(FormInterface $form): bool
     {
-        foreach (debug_backtrace(\DEBUG_BACKTRACE_PROVIDE_OBJECT, 16) as $frame) {
+        foreach (debug_backtrace(\DEBUG_BACKTRACE_PROVIDE_OBJECT, 64) as $frame) {
             if (($frame['object'] ?? null) === $form && $frame['function'] === 'submit') {
                 $args = $frame['args'] ?? [];
 

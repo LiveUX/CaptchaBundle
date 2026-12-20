@@ -99,16 +99,54 @@ final readonly class CaptchaVerifier
         ?string $tokenField = null,
         ?string $honeypotField = null,
     ): ?string {
+        $this->validateFieldOverrides($tokenField, $honeypotField);
+        $startedAtNs = hrtime(true);
+        $cleanFormCode = trim($formCode);
+        $loaded = $this->loadSettingsForVerification($cleanFormCode, $startedAtNs);
+        if (is_string($loaded)) {
+            return $loaded;
+        }
+        if (!$loaded->honeypotEnabled && !$loaded->isFormEnabled($cleanFormCode)) {
+            return $this->verifyWithSettings(
+                settings: $loaded,
+                token: null,
+                formCode: $cleanFormCode,
+                clientIp: $request->getClientIp(),
+                honeypotValue: null,
+                startedAtNs: $startedAtNs,
+            );
+        }
+
         ['payload' => $payload, 'unreadableJson' => $unreadableJson, 'scannedBag' => $scannedBag] = $this->readPayload($request);
         [$primaryKey, $token] = $this->extractTokenFromPayload($payload, $tokenField);
         $honeypot = $this->extractHoneypotFromRequest($request, $payload, $honeypotField, $primaryKey, $unreadableJson, $scannedBag);
 
-        return $this->verify(
+        return $this->verifyWithSettings(
+            settings: $loaded,
             token: $token,
-            formCode: $formCode,
+            formCode: $cleanFormCode,
             clientIp: $request->getClientIp(),
             honeypotValue: $honeypot,
+            startedAtNs: $startedAtNs,
         );
+    }
+
+    private function validateFieldOverrides(?string $tokenField, ?string $honeypotField): void
+    {
+        $customTokenField = $tokenField !== null ? trim($tokenField) : '';
+        if ($customTokenField !== '' && preg_match(self::FIELD_PATTERN, $customTokenField) !== 1) {
+            throw new \InvalidArgumentException('CAPTCHA token_field must contain 1 to 64 alphanumeric, underscore, or hyphen characters.');
+        }
+        $primaryKey = $customTokenField !== '' ? $customTokenField : $this->tokenField;
+
+        $customHoneypotField = $honeypotField !== null ? trim($honeypotField) : '';
+        if ($customHoneypotField !== '' && preg_match(self::FIELD_PATTERN, $customHoneypotField) !== 1) {
+            throw new \InvalidArgumentException('CAPTCHA honeypot_field must contain 1 to 64 alphanumeric, underscore, or hyphen characters.');
+        }
+        $honeypotKey = $customHoneypotField !== '' ? $customHoneypotField : $this->honeypotField;
+        if (strtolower($honeypotKey) === 'cf-turnstile-response' || $honeypotKey === $primaryKey) {
+            throw new \InvalidArgumentException('CAPTCHA honeypot_field must not collide with token_field or "cf-turnstile-response".');
+        }
     }
 
     /**

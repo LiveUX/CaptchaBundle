@@ -368,7 +368,7 @@ ALTCHA dört farklı modda kullanılabilir (`liveux_captcha.yaml` içinden genel
 
 - `default`: Saf HTML/CSS veya herhangi bir CSS framework'ü ile uyumlu nötr tasarım.
 - `shadcn`: Tailwind v4 / Shadcn v2 CSS `<color>` değişkenlerini (`--background`, `--muted`, `--muted-foreground`, `color-mix()` desteği yoksa `--accent`, `--input`, `--border`, `--foreground`, `--primary`, `--destructive`, `--radius`) okur (Tailwind v3 / Shadcn v1 yalın HSL kanal üçlüleri geçerli CSS `<color>` değeri değildir).
-- `bootstrap`: Bootstrap 5.3+ CSS değişkenlerini (`--bs-body-bg`, `--bs-tertiary-bg`, `--bs-secondary-bg`, `--bs-border-color`, `--bs-body-color`, `--bs-secondary-color`, `--bs-primary`, `--bs-danger`, `--bs-border-radius`) otomatik okur.
+- `bootstrap`: Bootstrap 5.3+ CSS değişkenlerini (`--bs-body-bg`, `--bs-tertiary-bg`, `--bs-secondary-bg`, `--bs-border-color`, `--bs-body-color`, `--bs-secondary-color`, `--bs-primary-text-emphasis` / `--bs-primary`, `--bs-danger-text-emphasis` / `--bs-danger`, `--bs-border-radius`) otomatik okur.
 - `minimal`: Şeffaf arka planlı sade görünüm.
 - `unstyled`: Varsayılan `.liveux-captcha*` kök sınıflarını kapatır; kendi CSS'inizi sıfırdan yazmak istediğinizde kullanılır (iç öğeler `.liveux-captcha__*` sınıflarını korur; `captcha.css` yalnızca `.liveux-captcha__honeypot[hidden]`, `.liveux-captcha__message[hidden]`, `.liveux-captcha__icon[hidden]` ve `.liveux-captcha__hidden` öğelerini gizli tutar).
 

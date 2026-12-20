@@ -219,8 +219,8 @@
     --liveux-captcha-checkbox-border: var(--bs-secondary-color, var(--_liveux-fb-checkbox-border));
     --liveux-captcha-text: var(--bs-body-color, var(--_liveux-fb-text));
     --liveux-captcha-muted: var(--bs-secondary-color, var(--_liveux-fb-muted));
-    --liveux-captcha-accent: var(--bs-primary, var(--_liveux-fb-accent));
-    --liveux-captcha-error: var(--bs-danger, var(--_liveux-fb-error));
+    --liveux-captcha-accent: var(--bs-primary-text-emphasis, var(--bs-primary, var(--_liveux-fb-accent)));
+    --liveux-captcha-error: var(--bs-danger-text-emphasis, var(--bs-danger, var(--_liveux-fb-error)));
     --liveux-captcha-radius: var(--bs-border-radius, 0.375rem);
 }
 

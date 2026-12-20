@@ -103,15 +103,22 @@ final class CaptchaType extends AbstractType
                     clientIp: $request?->getClientIp(),
                     honeypotValue: $honeypot,
                 );
-            } elseif (is_string($submittedToken) && trim($submittedToken) !== '') {
-                $cleanSubmitted = trim($submittedToken);
+            } elseif (is_string($submittedToken) && strlen($submittedToken) > 4096) {
+                $error = $this->captchaVerifier->verify(
+                    token: substr($submittedToken, 0, 4097),
+                    formCode: $formCode,
+                    clientIp: $request?->getClientIp(),
+                    honeypotValue: $honeypot,
+                );
+            } elseif (is_string($submittedToken) && ($cleanSubmitted = trim($submittedToken)) !== '') {
                 $startedAtNs = hrtime(true);
                 $loaded = $this->captchaVerifier->loadSettingsForVerification($formCode, $startedAtNs);
                 if (is_string($loaded)) {
                     $error = $loaded;
                 } else {
                     $isRequired = $this->isRequiredInSettings($loaded, $formCode);
-                    if ($isRequired && $this->isTokenAlreadySpent($cleanSubmitted, $request, $rootForm)) {
+                    $tokenHash = $isRequired ? hash('sha256', $cleanSubmitted) : '';
+                    if ($isRequired && $this->isTokenHashAlreadySpent($tokenHash, $request, $rootForm)) {
                         $error = $this->captchaVerifier->verifyWithSettings(
                             settings: $loaded,
                             token: '',
@@ -122,7 +129,7 @@ final class CaptchaType extends AbstractType
                         );
                     } else {
                         if ($isRequired) {
-                            $this->markTokenSpent($cleanSubmitted, $request, $rootForm);
+                            $this->markTokenHashSpent($tokenHash, $request, $rootForm);
                         }
                         $error = $this->captchaVerifier->verifyWithSettings(
                             settings: $loaded,
@@ -141,13 +148,15 @@ final class CaptchaType extends AbstractType
                     $error = $loaded;
                 } else {
                     $isRequired = $this->isRequiredInSettings($loaded, $formCode);
-                    $effectiveCaptured = ($isRequired && $capturedToken !== '' && $this->isTokenAlreadySpent($capturedToken, $request, $rootForm))
+                    $capturedOversized = strlen($capturedToken) > 4096;
+                    $capturedHash = ($isRequired && $capturedToken !== '' && !$capturedOversized) ? hash('sha256', $capturedToken) : '';
+                    $effectiveCaptured = ($capturedHash !== '' && $this->isTokenHashAlreadySpent($capturedHash, $request, $rootForm))
                         ? ''
                         : $capturedToken;
                     if ($isRequired) {
                         $this->consumeFallbackSlot($request, $rootForm);
-                        if ($effectiveCaptured !== '') {
-                            $this->markTokenSpent($effectiveCaptured, $request, $rootForm);
+                        if ($effectiveCaptured !== '' && $capturedHash !== '') {
+                            $this->markTokenHashSpent($capturedHash, $request, $rootForm);
                         }
                     }
                     $error = $this->captchaVerifier->verifyWithSettings(
@@ -170,7 +179,9 @@ final class CaptchaType extends AbstractType
                     if ($isRequired) {
                         $this->consumeFallbackSlot($request, $rootForm);
                     }
-                    if ($isRequired && $candidateToken !== '' && $this->isTokenAlreadySpent($candidateToken, $request, $rootForm)) {
+                    $candidateOversized = strlen($candidateToken) > 4096;
+                    $candidateHash = ($isRequired && $candidateToken !== '' && !$candidateOversized) ? hash('sha256', $candidateToken) : '';
+                    if ($candidateHash !== '' && $this->isTokenHashAlreadySpent($candidateHash, $request, $rootForm)) {
                         $error = $this->captchaVerifier->verifyWithSettings(
                             settings: $loaded,
                             token: '',
@@ -180,8 +191,8 @@ final class CaptchaType extends AbstractType
                             startedAtNs: $startedAtNs,
                         );
                     } else {
-                        if ($isRequired && $candidateToken !== '') {
-                            $this->markTokenSpent($candidateToken, $request, $rootForm);
+                        if ($candidateHash !== '') {
+                            $this->markTokenHashSpent($candidateHash, $request, $rootForm);
                         }
                         $error = $this->captchaVerifier->verifyWithSettings(
                             settings: $loaded,
@@ -275,9 +286,8 @@ final class CaptchaType extends AbstractType
         return $settings->isFormEnabled($cleanCode);
     }
 
-    private function isTokenAlreadySpent(string $cleanToken, ?Request $request, FormInterface $rootForm): bool
+    private function isTokenHashAlreadySpent(string $tokenHash, ?Request $request, FormInterface $rootForm): bool
     {
-        $tokenHash = hash('sha256', $cleanToken);
         if (CaptchaFormTypeExtension::isTokenSpentOnRoot($rootForm, $tokenHash)) {
             return true;
         }
@@ -294,9 +304,8 @@ final class CaptchaType extends AbstractType
         return false;
     }
 
-    private function markTokenSpent(string $cleanToken, ?Request $request, FormInterface $rootForm): void
+    private function markTokenHashSpent(string $tokenHash, ?Request $request, FormInterface $rootForm): void
     {
-        $tokenHash = hash('sha256', $cleanToken);
         CaptchaFormTypeExtension::markTokenSpentOnRoot($rootForm, $tokenHash);
         if ($request !== null) {
             $mainRequest = $this->requestStack->getMainRequest();
@@ -471,6 +480,7 @@ final class CaptchaType extends AbstractType
             'label' => false,
             'required' => false,
             'compound' => false,
+            'trim' => false,
         ]);
 
         $resolver->setAllowedTypes('form_code', 'string');

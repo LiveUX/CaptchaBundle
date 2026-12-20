@@ -3166,6 +3166,516 @@ final class CaptchaSecurityHardeningTest extends TestCase
             ], '');
             self::assertNull($hpOnlyVerifier->verifyRequest($numericCtReq, 'login'));
         }
+
+        // 27. LiveUXProfilerHubPass preserves existing panels registered via named '$panels' argument
+        $hubContainer = new \Symfony\Component\DependencyInjection\ContainerBuilder();
+        $hubContainer->register('profiler', \stdClass::class);
+        $hubContainer->register(\LiveUX\CaptchaBundle\DependencyInjection\Compiler\LiveUXProfilerHubPass::HUB_SERVICE_ID, \LiveUX\CaptchaBundle\DataCollector\LiveUXHubDataCollector::class)
+            ->setArgument('$panels', [
+                ['id' => 'other_liveux', 'label' => 'Other', 'template' => '@Other/panel.html.twig', 'priority' => 10],
+            ]);
+        $hubContainer->register('captcha_panel_def', \stdClass::class)
+            ->addTag(\LiveUX\CaptchaBundle\DependencyInjection\Compiler\LiveUXProfilerHubPass::PANEL_TAG, [
+                'id' => 'liveux_captcha',
+                'label' => 'Captcha',
+                'template' => '@LiveUXCaptcha/profiler/captcha.html.twig',
+                'priority' => 60,
+            ]);
+        (new \LiveUX\CaptchaBundle\DependencyInjection\Compiler\LiveUXProfilerHubPass())->process($hubContainer);
+        $hubArgs = $hubContainer->getDefinition(\LiveUX\CaptchaBundle\DependencyInjection\Compiler\LiveUXProfilerHubPass::HUB_SERVICE_ID)->getArguments();
+        self::assertArrayHasKey('$panels', $hubArgs);
+        self::assertArrayNotHasKey(0, $hubArgs);
+        self::assertIsArray($hubArgs['$panels']);
+        self::assertCount(2, $hubArgs['$panels']);
+
+        $bothArgsContainer = new \Symfony\Component\DependencyInjection\ContainerBuilder();
+        $bothArgsContainer->register('profiler', \stdClass::class);
+        $bothArgsContainer->register(\LiveUX\CaptchaBundle\DependencyInjection\Compiler\LiveUXProfilerHubPass::HUB_SERVICE_ID, \LiveUX\CaptchaBundle\DataCollector\LiveUXHubDataCollector::class)
+            ->setArgument(0, [
+                ['id' => 'positional', 'label' => 'Pos', 'template' => '@Pos/panel.html.twig', 'priority' => 5],
+            ])
+            ->setArgument('$panels', [
+                ['id' => 'named', 'label' => 'Named', 'template' => '@Named/panel.html.twig', 'priority' => 10],
+            ]);
+        $bothArgsContainer->register('captcha_panel_def', \stdClass::class)
+            ->addTag(\LiveUX\CaptchaBundle\DependencyInjection\Compiler\LiveUXProfilerHubPass::PANEL_TAG, [
+                'id' => 'liveux_captcha',
+                'label' => 'Captcha',
+                'template' => '@LiveUXCaptcha/profiler/captcha.html.twig',
+                'priority' => 60,
+            ]);
+        (new \LiveUX\CaptchaBundle\DependencyInjection\Compiler\LiveUXProfilerHubPass())->process($bothArgsContainer);
+        $bothArgs = $bothArgsContainer->getDefinition(\LiveUX\CaptchaBundle\DependencyInjection\Compiler\LiveUXProfilerHubPass::HUB_SERVICE_ID)->getArguments();
+        self::assertIsArray($bothArgs['$panels']);
+        self::assertCount(2, $bothArgs['$panels']);
+        self::assertSame(['liveux_captcha', 'named'], array_column($bothArgs['$panels'], 'id'));
+
+        // 27b. Reverse order (named '$panels' first, positional 0 second), ChildDefinition index_0/inherited args, static %param%, and dynamic Reference
+        $revArgsContainer = new \Symfony\Component\DependencyInjection\ContainerBuilder();
+        $revArgsContainer->register('profiler', \stdClass::class);
+        $revArgsContainer->register(\LiveUX\CaptchaBundle\DependencyInjection\Compiler\LiveUXProfilerHubPass::HUB_SERVICE_ID, \LiveUX\CaptchaBundle\DataCollector\LiveUXHubDataCollector::class)
+            ->setArgument('$panels', [
+                ['id' => 'named', 'label' => 'Named', 'template' => '@Named/panel.html.twig', 'priority' => 10],
+            ])
+            ->setArgument(0, [
+                ['id' => 'positional', 'label' => 'Pos', 'template' => '@Pos/panel.html.twig', 'priority' => 5],
+            ]);
+        $revArgsContainer->register('captcha_panel_def', \stdClass::class)
+            ->addTag(\LiveUX\CaptchaBundle\DependencyInjection\Compiler\LiveUXProfilerHubPass::PANEL_TAG, [
+                'id' => 'liveux_captcha',
+                'label' => 'Captcha',
+                'template' => '@LiveUXCaptcha/profiler/captcha.html.twig',
+                'priority' => 60,
+            ]);
+        (new \LiveUX\CaptchaBundle\DependencyInjection\Compiler\LiveUXProfilerHubPass())->process($revArgsContainer);
+        $revArgs = $revArgsContainer->getDefinition(\LiveUX\CaptchaBundle\DependencyInjection\Compiler\LiveUXProfilerHubPass::HUB_SERVICE_ID)->getArguments();
+        self::assertIsArray($revArgs[0]);
+        self::assertSame(['liveux_captcha', 'positional'], array_column($revArgs[0], 'id'));
+
+        $childContainer = new \Symfony\Component\DependencyInjection\ContainerBuilder();
+        $childContainer->register('profiler', \stdClass::class);
+        $childContainer->register('liveux.hub.parent', \LiveUX\CaptchaBundle\DataCollector\LiveUXHubDataCollector::class)
+            ->setAbstract(true)
+            ->setArgument(0, [
+                ['id' => 'parent_pos', 'label' => 'Parent', 'template' => '@Parent/panel.html.twig', 'priority' => 1],
+            ]);
+        $childHub = (new \Symfony\Component\DependencyInjection\ChildDefinition('liveux.hub.parent'))
+            ->setPublic(true)
+            ->replaceArgument(0, [
+                ['id' => 'child_pos', 'label' => 'Child', 'template' => '@Child/panel.html.twig', 'priority' => 5],
+            ]);
+        $childContainer->setDefinition(\LiveUX\CaptchaBundle\DependencyInjection\Compiler\LiveUXProfilerHubPass::HUB_SERVICE_ID, $childHub);
+        $childContainer->register('captcha_panel_def', \stdClass::class)
+            ->addTag(\LiveUX\CaptchaBundle\DependencyInjection\Compiler\LiveUXProfilerHubPass::PANEL_TAG, [
+                'id' => 'liveux_captcha',
+                'label' => 'Captcha',
+                'template' => '@LiveUXCaptcha/profiler/captcha.html.twig',
+                'priority' => 60,
+            ]);
+        (new \LiveUX\CaptchaBundle\DependencyInjection\Compiler\LiveUXProfilerHubPass())->process($childContainer);
+        $childContainer->compile();
+        $childCollector = $childContainer->get(\LiveUX\CaptchaBundle\DependencyInjection\Compiler\LiveUXProfilerHubPass::HUB_SERVICE_ID);
+        self::assertInstanceOf(\LiveUX\CaptchaBundle\DataCollector\LiveUXHubDataCollector::class, $childCollector);
+        self::assertSame(['liveux_captcha', 'child_pos'], array_column($childCollector->getPanels(), 'id'));
+
+        $childNamedParentContainer = new \Symfony\Component\DependencyInjection\ContainerBuilder();
+        $childNamedParentContainer->register('profiler', \stdClass::class);
+        $childNamedParentContainer->register('liveux.hub.named_parent', \LiveUX\CaptchaBundle\DataCollector\LiveUXHubDataCollector::class)
+            ->setAbstract(true)
+            ->setArgument('$panels', [
+                ['id' => 'parent_named', 'label' => 'ParentNamed', 'template' => '@Parent/panel.html.twig', 'priority' => 5],
+            ]);
+        $childNamedParentContainer->setDefinition(
+            \LiveUX\CaptchaBundle\DependencyInjection\Compiler\LiveUXProfilerHubPass::HUB_SERVICE_ID,
+            (new \Symfony\Component\DependencyInjection\ChildDefinition('liveux.hub.named_parent'))->setPublic(true),
+        );
+        $childNamedParentContainer->register('captcha_panel_def', \stdClass::class)
+            ->addTag(\LiveUX\CaptchaBundle\DependencyInjection\Compiler\LiveUXProfilerHubPass::PANEL_TAG, [
+                'id' => 'liveux_captcha',
+                'label' => 'Captcha',
+                'template' => '@LiveUXCaptcha/profiler/captcha.html.twig',
+                'priority' => 60,
+            ]);
+        (new \LiveUX\CaptchaBundle\DependencyInjection\Compiler\LiveUXProfilerHubPass())->process($childNamedParentContainer);
+        $childNamedParentContainer->compile();
+        $childNamedCollector = $childNamedParentContainer->get(\LiveUX\CaptchaBundle\DependencyInjection\Compiler\LiveUXProfilerHubPass::HUB_SERVICE_ID);
+        self::assertInstanceOf(\LiveUX\CaptchaBundle\DataCollector\LiveUXHubDataCollector::class, $childNamedCollector);
+        self::assertSame(['liveux_captcha', 'parent_named'], array_column($childNamedCollector->getPanels(), 'id'));
+
+        $paramHubContainer = new \Symfony\Component\DependencyInjection\ContainerBuilder();
+        $paramHubContainer->register('profiler', \stdClass::class);
+        $paramHubContainer->setParameter('test_liveux_panels', [
+            ['id' => ' liveux_captcha ', 'label' => '   ', 'template' => '@Old/panel.html.twig', 'priority' => 1],
+            ['id' => 'param_panel', 'label' => 'Param', 'template' => '@Param/panel.html.twig', 'priority' => 10],
+        ]);
+        $paramHubContainer->register(\LiveUX\CaptchaBundle\DependencyInjection\Compiler\LiveUXProfilerHubPass::HUB_SERVICE_ID, \LiveUX\CaptchaBundle\DataCollector\LiveUXHubDataCollector::class)
+            ->setPublic(true)
+            ->setArgument('$panels', '%test_liveux_panels%');
+        $paramHubContainer->register('captcha_panel_def', \stdClass::class)
+            ->addTag(\LiveUX\CaptchaBundle\DependencyInjection\Compiler\LiveUXProfilerHubPass::PANEL_TAG, [
+                'id' => 'liveux_captcha',
+                'label' => 'Captcha',
+                'template' => '@LiveUXCaptcha/profiler/captcha.html.twig',
+                'priority' => 60,
+            ]);
+        (new \LiveUX\CaptchaBundle\DependencyInjection\Compiler\LiveUXProfilerHubPass())->process($paramHubContainer);
+        $paramHubContainer->compile();
+        $paramCollector = $paramHubContainer->get(\LiveUX\CaptchaBundle\DependencyInjection\Compiler\LiveUXProfilerHubPass::HUB_SERVICE_ID);
+        self::assertInstanceOf(\LiveUX\CaptchaBundle\DataCollector\LiveUXHubDataCollector::class, $paramCollector);
+        self::assertSame(['liveux_captcha', 'param_panel'], array_column($paramCollector->getPanels(), 'id'));
+
+        $refHubContainer = new \Symfony\Component\DependencyInjection\ContainerBuilder();
+        $refHubContainer->register('profiler', \stdClass::class);
+        $panelsRef = new \Symfony\Component\DependencyInjection\Reference('custom_panels_array');
+        $refHubContainer->register(\LiveUX\CaptchaBundle\DependencyInjection\Compiler\LiveUXProfilerHubPass::HUB_SERVICE_ID, \LiveUX\CaptchaBundle\DataCollector\LiveUXHubDataCollector::class)
+            ->setArgument('$panels', $panelsRef);
+        $refHubContainer->register('captcha_panel_def', \stdClass::class)
+            ->addTag(\LiveUX\CaptchaBundle\DependencyInjection\Compiler\LiveUXProfilerHubPass::PANEL_TAG, [
+                'id' => 'liveux_captcha',
+                'label' => 'Captcha',
+                'template' => '@LiveUXCaptcha/profiler/captcha.html.twig',
+                'priority' => 60,
+            ]);
+        (new \LiveUX\CaptchaBundle\DependencyInjection\Compiler\LiveUXProfilerHubPass())->process($refHubContainer);
+        self::assertSame($panelsRef, $refHubContainer->getDefinition(\LiveUX\CaptchaBundle\DependencyInjection\Compiler\LiveUXProfilerHubPass::HUB_SERVICE_ID)->getArgument('$panels'));
+
+        // 27c. Aliased hub and parent definitions, numeric/index_00 ChildDefinition args, 9-hop param chains, resolved ParameterBag escaping, and dynamic/invalid panel entries
+        $addCaptchaPanelTag = static function (\Symfony\Component\DependencyInjection\ContainerBuilder $c): void {
+            $c->register('captcha_panel_def', \stdClass::class)
+                ->addTag(\LiveUX\CaptchaBundle\DependencyInjection\Compiler\LiveUXProfilerHubPass::PANEL_TAG, [
+                    'id' => 'liveux_captcha',
+                    'label' => 'Captcha',
+                    'template' => '@LiveUXCaptcha/profiler/captcha.html.twig',
+                    'priority' => 60,
+                ]);
+        };
+        $pass = new \LiveUX\CaptchaBundle\DependencyInjection\Compiler\LiveUXProfilerHubPass();
+
+        // Aliased HUB_SERVICE_ID keeps alias and merges into target definition
+        $aliasedHubContainer = new \Symfony\Component\DependencyInjection\ContainerBuilder();
+        $aliasedHubContainer->register('profiler', \stdClass::class);
+        $aliasedHubContainer->register('acme.custom_hub', \LiveUX\CaptchaBundle\DataCollector\LiveUXHubDataCollector::class)
+            ->setPublic(true)
+            ->setArgument('$panels', [['id' => 'acme', 'label' => 'Acme', 'template' => '@Acme/panel.html.twig', 'priority' => 5]]);
+        $aliasedHubContainer->setAlias(\LiveUX\CaptchaBundle\DependencyInjection\Compiler\LiveUXProfilerHubPass::HUB_SERVICE_ID, 'acme.custom_hub')->setPublic(true);
+        $addCaptchaPanelTag($aliasedHubContainer);
+        $pass->process($aliasedHubContainer);
+        self::assertTrue($aliasedHubContainer->hasAlias(\LiveUX\CaptchaBundle\DependencyInjection\Compiler\LiveUXProfilerHubPass::HUB_SERVICE_ID));
+        $aliasedHubContainer->compile();
+        $aliasedCollector = $aliasedHubContainer->get(\LiveUX\CaptchaBundle\DependencyInjection\Compiler\LiveUXProfilerHubPass::HUB_SERVICE_ID);
+        self::assertInstanceOf(\LiveUX\CaptchaBundle\DataCollector\LiveUXHubDataCollector::class, $aliasedCollector);
+        self::assertSame(['liveux_captcha', 'acme'], array_column($aliasedCollector->getPanels(), 'id'));
+
+        // ChildDefinition whose parent is an alias inherits parent panels
+        $aliasedParentContainer = new \Symfony\Component\DependencyInjection\ContainerBuilder();
+        $aliasedParentContainer->register('profiler', \stdClass::class);
+        $aliasedParentContainer->register('liveux.hub.real_parent', \LiveUX\CaptchaBundle\DataCollector\LiveUXHubDataCollector::class)
+            ->setAbstract(true)
+            ->setArgument(0, [['id' => 'parent_alias_panel', 'label' => 'PA', 'template' => '@PA/p.html.twig', 'priority' => 5]]);
+        $aliasedParentContainer->setAlias('liveux.hub.parent_alias', 'liveux.hub.real_parent');
+        $aliasedParentContainer->setDefinition(
+            \LiveUX\CaptchaBundle\DependencyInjection\Compiler\LiveUXProfilerHubPass::HUB_SERVICE_ID,
+            (new \Symfony\Component\DependencyInjection\ChildDefinition('liveux.hub.parent_alias'))->setPublic(true),
+        );
+        $addCaptchaPanelTag($aliasedParentContainer);
+        $pass->process($aliasedParentContainer);
+        $aliasedParentContainer->compile();
+        $aliasedParentCollector = $aliasedParentContainer->get(\LiveUX\CaptchaBundle\DependencyInjection\Compiler\LiveUXProfilerHubPass::HUB_SERVICE_ID);
+        self::assertInstanceOf(\LiveUX\CaptchaBundle\DataCollector\LiveUXHubDataCollector::class, $aliasedParentCollector);
+        self::assertSame(['liveux_captcha', 'parent_alias_panel'], array_column($aliasedParentCollector->getPanels(), 'id'));
+
+        // ChildDefinition with both numeric 0 and index_0 updates index_0 directly
+        $bothZeroContainer = new \Symfony\Component\DependencyInjection\ContainerBuilder();
+        $bothZeroContainer->register('profiler', \stdClass::class);
+        $bothZeroContainer->register('liveux.hub.empty_parent', \LiveUX\CaptchaBundle\DataCollector\LiveUXHubDataCollector::class)->setAbstract(true);
+        $bothZeroContainer->setDefinition(
+            \LiveUX\CaptchaBundle\DependencyInjection\Compiler\LiveUXProfilerHubPass::HUB_SERVICE_ID,
+            (new \Symfony\Component\DependencyInjection\ChildDefinition('liveux.hub.empty_parent'))
+                ->setPublic(true)
+                ->addArgument([['id' => 'a', 'label' => 'A', 'template' => '@A/p.html.twig', 'priority' => 1]])
+                ->replaceArgument(0, [['id' => 'b', 'label' => 'B', 'template' => '@B/p.html.twig', 'priority' => 2]]),
+        );
+        $addCaptchaPanelTag($bothZeroContainer);
+        $pass->process($bothZeroContainer);
+        $bothZeroContainer->compile();
+        $bothZeroCollector = $bothZeroContainer->get(\LiveUX\CaptchaBundle\DependencyInjection\Compiler\LiveUXProfilerHubPass::HUB_SERVICE_ID);
+        self::assertInstanceOf(\LiveUX\CaptchaBundle\DataCollector\LiveUXHubDataCollector::class, $bothZeroCollector);
+        self::assertSame(['liveux_captcha', 'b'], array_column($bothZeroCollector->getPanels(), 'id'));
+
+        // Non-canonical index_00 and numeric string '00' match ResolveChildDefinitionsPass
+        $index00Container = new \Symfony\Component\DependencyInjection\ContainerBuilder();
+        $index00Container->register('profiler', \stdClass::class);
+        $index00Container->register('liveux.hub.p00', \LiveUX\CaptchaBundle\DataCollector\LiveUXHubDataCollector::class)
+            ->setAbstract(true)
+            ->setArgument(0, [['id' => 'parent_p16', 'label' => 'P16', 'template' => '@P/p.html.twig', 'priority' => 1]]);
+        $index00Container->setDefinition(
+            \LiveUX\CaptchaBundle\DependencyInjection\Compiler\LiveUXProfilerHubPass::HUB_SERVICE_ID,
+            (new \Symfony\Component\DependencyInjection\ChildDefinition('liveux.hub.p00'))
+                ->setPublic(true)
+                ->setArgument('index_0', [['id' => 'a', 'label' => 'A', 'template' => '@A/p.html.twig', 'priority' => 1]])
+                ->setArgument('index_00', [['id' => 'b', 'label' => 'B', 'template' => '@B/p.html.twig', 'priority' => 2]]),
+        );
+        $addCaptchaPanelTag($index00Container);
+        $pass->process($index00Container);
+        $index00Container->compile();
+        $index00Collector = $index00Container->get(\LiveUX\CaptchaBundle\DependencyInjection\Compiler\LiveUXProfilerHubPass::HUB_SERVICE_ID);
+        self::assertInstanceOf(\LiveUX\CaptchaBundle\DataCollector\LiveUXHubDataCollector::class, $index00Collector);
+        self::assertSame(['liveux_captcha', 'b'], array_column($index00Collector->getPanels(), 'id'));
+
+        $numStrContainer = new \Symfony\Component\DependencyInjection\ContainerBuilder();
+        $numStrContainer->register('profiler', \stdClass::class);
+        $numStrContainer->register('liveux.hub.empty_num', \LiveUX\CaptchaBundle\DataCollector\LiveUXHubDataCollector::class)->setAbstract(true);
+        $numStrContainer->setDefinition(
+            \LiveUX\CaptchaBundle\DependencyInjection\Compiler\LiveUXProfilerHubPass::HUB_SERVICE_ID,
+            (new \Symfony\Component\DependencyInjection\ChildDefinition('liveux.hub.empty_num'))
+                ->setPublic(true)
+                ->setArgument('00', [['id' => 'numstr', 'label' => 'N', 'template' => '@N/p.html.twig', 'priority' => 5]]),
+        );
+        $addCaptchaPanelTag($numStrContainer);
+        $pass->process($numStrContainer);
+        $numStrContainer->compile();
+        $numStrCollector = $numStrContainer->get(\LiveUX\CaptchaBundle\DependencyInjection\Compiler\LiveUXProfilerHubPass::HUB_SERVICE_ID);
+        self::assertInstanceOf(\LiveUX\CaptchaBundle\DataCollector\LiveUXHubDataCollector::class, $numStrCollector);
+        self::assertSame(['liveux_captcha', 'numstr'], array_column($numStrCollector->getPanels(), 'id'));
+
+        // Missing parent definition and self-cycle leave ChildDefinition untouched for later passes / DI errors
+        $missingParentContainer = new \Symfony\Component\DependencyInjection\ContainerBuilder();
+        $missingParentContainer->register('profiler', \stdClass::class);
+        $missingChild = new \Symfony\Component\DependencyInjection\ChildDefinition('liveux.hub.later_parent');
+        $missingParentContainer->setDefinition(\LiveUX\CaptchaBundle\DependencyInjection\Compiler\LiveUXProfilerHubPass::HUB_SERVICE_ID, $missingChild);
+        $addCaptchaPanelTag($missingParentContainer);
+        $pass->process($missingParentContainer);
+        self::assertSame([], $missingChild->getArguments());
+
+        $selfCycleContainer = new \Symfony\Component\DependencyInjection\ContainerBuilder();
+        $selfCycleContainer->register('profiler', \stdClass::class);
+        $selfCycleChild = (new \Symfony\Component\DependencyInjection\ChildDefinition(\LiveUX\CaptchaBundle\DependencyInjection\Compiler\LiveUXProfilerHubPass::HUB_SERVICE_ID))
+            ->addArgument([['id' => 'self_p', 'label' => 'S', 'template' => '@S/p.html.twig', 'priority' => 1]]);
+        $selfCycleContainer->setDefinition(\LiveUX\CaptchaBundle\DependencyInjection\Compiler\LiveUXProfilerHubPass::HUB_SERVICE_ID, $selfCycleChild);
+        $addCaptchaPanelTag($selfCycleContainer);
+        $pass->process($selfCycleContainer);
+        self::assertCount(1, $selfCycleChild->getArguments());
+
+        // 9-hop parameter chain, array-element param, scalar field params, and resolved ParameterBag re-escaping
+        $deepParamContainer = new \Symfony\Component\DependencyInjection\ContainerBuilder();
+        $deepParamContainer->register('profiler', \stdClass::class);
+        $deepParamContainer->setParameter('other_prio', 99);
+        $deepParamContainer->setParameter('dup_id', 'liveux_captcha');
+        $deepParamContainer->setParameter('one_panel', ['id' => 'one', 'label' => 'One', 'template' => '@O/p.html.twig', 'priority' => '%other_prio%']);
+        $deepParamContainer->setParameter('p9', [
+            '%one_panel%',
+            ['id' => '%dup_id%', 'label' => 'Old', 'template' => '@Old/p.html.twig', 'priority' => 1],
+        ]);
+        for ($i = 8; $i >= 1; --$i) {
+            $deepParamContainer->setParameter('p' . $i, '%p' . ($i + 1) . '%');
+        }
+        $deepParamContainer->register(\LiveUX\CaptchaBundle\DependencyInjection\Compiler\LiveUXProfilerHubPass::HUB_SERVICE_ID, \LiveUX\CaptchaBundle\DataCollector\LiveUXHubDataCollector::class)
+            ->setPublic(true)
+            ->setArgument('$panels', '%p1%');
+        $addCaptchaPanelTag($deepParamContainer);
+        $pass->process($deepParamContainer);
+        $deepParamContainer->compile();
+        $deepCollector = $deepParamContainer->get(\LiveUX\CaptchaBundle\DependencyInjection\Compiler\LiveUXProfilerHubPass::HUB_SERVICE_ID);
+        self::assertInstanceOf(\LiveUX\CaptchaBundle\DataCollector\LiveUXHubDataCollector::class, $deepCollector);
+        self::assertSame(['one', 'liveux_captcha'], array_column($deepCollector->getPanels(), 'id'));
+        self::assertSame(99, $deepCollector->getPanels()[0]['priority']);
+
+        $escapedBagContainer = new \Symfony\Component\DependencyInjection\ContainerBuilder();
+        $escapedBagContainer->register('profiler', \stdClass::class);
+        $escapedBagContainer->setParameter('other_param', 'EXPANDED');
+        $escapedBagContainer->setParameter('p_esc', [['id' => 'esc', 'label' => '%%other_param%%', 'template' => '@E/p.html.twig', 'priority' => 1]]);
+        $escapedBagContainer->getParameterBag()->resolve();
+        $escapedBagContainer->register(\LiveUX\CaptchaBundle\DependencyInjection\Compiler\LiveUXProfilerHubPass::HUB_SERVICE_ID, \LiveUX\CaptchaBundle\DataCollector\LiveUXHubDataCollector::class)
+            ->setPublic(true)
+            ->setArgument('$panels', '%p_esc%');
+        $addCaptchaPanelTag($escapedBagContainer);
+        $pass->process($escapedBagContainer);
+        $escapedBagContainer->compile();
+        $escapedCollector = $escapedBagContainer->get(\LiveUX\CaptchaBundle\DependencyInjection\Compiler\LiveUXProfilerHubPass::HUB_SERVICE_ID);
+        self::assertInstanceOf(\LiveUX\CaptchaBundle\DataCollector\LiveUXHubDataCollector::class, $escapedCollector);
+        self::assertSame('%other_param%', $escapedCollector->getPanels()[1]['label']);
+
+        // Dynamic entry Reference and invalid scalar parameter are left untouched
+        $dynEntryContainer = new \Symfony\Component\DependencyInjection\ContainerBuilder();
+        $dynEntryContainer->register('profiler', \stdClass::class);
+        $dynEntryRef = new \Symfony\Component\DependencyInjection\Reference('dyn_panel');
+        $dynEntryContainer->register(\LiveUX\CaptchaBundle\DependencyInjection\Compiler\LiveUXProfilerHubPass::HUB_SERVICE_ID, \LiveUX\CaptchaBundle\DataCollector\LiveUXHubDataCollector::class)
+            ->setArgument('$panels', [$dynEntryRef]);
+        $addCaptchaPanelTag($dynEntryContainer);
+        $pass->process($dynEntryContainer);
+        self::assertSame([$dynEntryRef], $dynEntryContainer->getDefinition(\LiveUX\CaptchaBundle\DependencyInjection\Compiler\LiveUXProfilerHubPass::HUB_SERVICE_ID)->getArgument('$panels'));
+
+        $scalarParamContainer = new \Symfony\Component\DependencyInjection\ContainerBuilder();
+        $scalarParamContainer->register('profiler', \stdClass::class);
+        $scalarParamContainer->setParameter('scalar_p', 'oops');
+        $scalarParamContainer->register(\LiveUX\CaptchaBundle\DependencyInjection\Compiler\LiveUXProfilerHubPass::HUB_SERVICE_ID, \LiveUX\CaptchaBundle\DataCollector\LiveUXHubDataCollector::class)
+            ->setArgument('$panels', '%scalar_p%');
+        $addCaptchaPanelTag($scalarParamContainer);
+        $pass->process($scalarParamContainer);
+        self::assertSame('%scalar_p%', $scalarParamContainer->getDefinition(\LiveUX\CaptchaBundle\DependencyInjection\Compiler\LiveUXProfilerHubPass::HUB_SERVICE_ID)->getArgument('$panels'));
+
+        // 27d. Resolved ParameterBag stops after 1 hop, inline placeholders near %/%% bail out, cross-field cycles do not mutate, array-key placeholders and nested/extra dynamic values bail out, literal null matches collectPanels()
+        $oneHopContainer = new \Symfony\Component\DependencyInjection\ContainerBuilder();
+        $oneHopContainer->register('profiler', \stdClass::class);
+        $oneHopContainer->setParameter('other_lbl', 'HIJACKED_LABEL');
+        $oneHopContainer->setParameter('p_label', '%%other_lbl%%');
+        $oneHopContainer->setParameter('p_missing', '%%missing_param%%');
+        $oneHopContainer->getParameterBag()->resolve();
+        $oneHopContainer->register(\LiveUX\CaptchaBundle\DependencyInjection\Compiler\LiveUXProfilerHubPass::HUB_SERVICE_ID, \LiveUX\CaptchaBundle\DataCollector\LiveUXHubDataCollector::class)
+            ->setPublic(true)
+            ->setArgument('$panels', [
+                ['id' => 'esc1', 'label' => '%p_label%', 'template' => '@E/p.html.twig', 'priority' => 1],
+                ['id' => 'esc2', 'label' => '%p_missing%', 'template' => '@E/p.html.twig', 'priority' => 1],
+            ]);
+        $addCaptchaPanelTag($oneHopContainer);
+        $pass->process($oneHopContainer);
+        $oneHopContainer->compile();
+        $oneHopCollector = $oneHopContainer->get(\LiveUX\CaptchaBundle\DependencyInjection\Compiler\LiveUXProfilerHubPass::HUB_SERVICE_ID);
+        self::assertInstanceOf(\LiveUX\CaptchaBundle\DataCollector\LiveUXHubDataCollector::class, $oneHopCollector);
+        $oneHopById = array_column($oneHopCollector->getPanels(), 'label', 'id');
+        self::assertSame('%other_lbl%', $oneHopById['esc1']);
+        self::assertSame('%missing_param%', $oneHopById['esc2']);
+        self::assertArrayHasKey('liveux_captcha', $oneHopById);
+
+        $scalarEscContainer = new \Symfony\Component\DependencyInjection\ContainerBuilder();
+        $scalarEscContainer->register('profiler', \stdClass::class);
+        $scalarEscContainer->setParameter('other_panels', [['id' => 'hijack', 'label' => 'H', 'template' => '@H/p.twig', 'priority' => 1]]);
+        $scalarEscContainer->setParameter('p_scalar_esc', '%%other_panels%%');
+        $scalarEscContainer->getParameterBag()->resolve();
+        $scalarEscContainer->register(\LiveUX\CaptchaBundle\DependencyInjection\Compiler\LiveUXProfilerHubPass::HUB_SERVICE_ID, \LiveUX\CaptchaBundle\DataCollector\LiveUXHubDataCollector::class)
+            ->setArgument('$panels', '%p_scalar_esc%');
+        $addCaptchaPanelTag($scalarEscContainer);
+        $pass->process($scalarEscContainer);
+        self::assertSame('%p_scalar_esc%', $scalarEscContainer->getDefinition(\LiveUX\CaptchaBundle\DependencyInjection\Compiler\LiveUXProfilerHubPass::HUB_SERVICE_ID)->getArgument('$panels'));
+
+        $adjPlaceholderContainer = new \Symfony\Component\DependencyInjection\ContainerBuilder();
+        $adjPlaceholderContainer->register('profiler', \stdClass::class);
+        $adjPlaceholderContainer->setParameter('pct', '50');
+        $adjPlaceholderPanels = [['id' => 'pct', 'label' => '%pct%%', 'template' => '@P/p.html.twig', 'priority' => 1]];
+        $adjPlaceholderContainer->register(\LiveUX\CaptchaBundle\DependencyInjection\Compiler\LiveUXProfilerHubPass::HUB_SERVICE_ID, \LiveUX\CaptchaBundle\DataCollector\LiveUXHubDataCollector::class)
+            ->setArgument('$panels', $adjPlaceholderPanels);
+        $addCaptchaPanelTag($adjPlaceholderContainer);
+        $pass->process($adjPlaceholderContainer);
+        self::assertSame($adjPlaceholderPanels, $adjPlaceholderContainer->getDefinition(\LiveUX\CaptchaBundle\DependencyInjection\Compiler\LiveUXProfilerHubPass::HUB_SERVICE_ID)->getArgument('$panels'));
+
+        $envAdjContainer = new \Symfony\Component\DependencyInjection\ContainerBuilder();
+        $envAdjContainer->register('profiler', \stdClass::class);
+        $envAdjPanels = [['id' => 'envp', 'label' => '%%%env(FOO)%%', 'template' => '@P/p.html.twig', 'priority' => 1]];
+        $envAdjContainer->register(\LiveUX\CaptchaBundle\DependencyInjection\Compiler\LiveUXProfilerHubPass::HUB_SERVICE_ID, \LiveUX\CaptchaBundle\DataCollector\LiveUXHubDataCollector::class)
+            ->setArgument('$panels', $envAdjPanels);
+        $addCaptchaPanelTag($envAdjContainer);
+        $pass->process($envAdjContainer);
+        self::assertSame($envAdjPanels, $envAdjContainer->getDefinition(\LiveUX\CaptchaBundle\DependencyInjection\Compiler\LiveUXProfilerHubPass::HUB_SERVICE_ID)->getArgument('$panels'));
+
+        $crossCycleContainer = new \Symfony\Component\DependencyInjection\ContainerBuilder();
+        $crossCycleContainer->register('profiler', \stdClass::class);
+        $crossCycleContainer->setParameter('cyc_panels', [['id' => 'x', 'label' => '%cyc_panels%', 'template' => '@X/p.html.twig', 'priority' => 1]]);
+        $crossCycleContainer->register(\LiveUX\CaptchaBundle\DependencyInjection\Compiler\LiveUXProfilerHubPass::HUB_SERVICE_ID, \LiveUX\CaptchaBundle\DataCollector\LiveUXHubDataCollector::class)
+            ->setArgument('$panels', '%cyc_panels%');
+        $addCaptchaPanelTag($crossCycleContainer);
+        $pass->process($crossCycleContainer);
+        self::assertSame('%cyc_panels%', $crossCycleContainer->getDefinition(\LiveUX\CaptchaBundle\DependencyInjection\Compiler\LiveUXProfilerHubPass::HUB_SERVICE_ID)->getArgument('$panels'));
+
+        $keyPlaceholderContainer = new \Symfony\Component\DependencyInjection\ContainerBuilder();
+        $keyPlaceholderContainer->register('profiler', \stdClass::class);
+        $keyPlaceholderContainer->setParameter('k', 'id');
+        $keyPanels = [['%k%' => 'from_param_key', 'label' => 'PK', 'template' => '@PK/p.twig', 'priority' => 5]];
+        $keyPlaceholderContainer->register(\LiveUX\CaptchaBundle\DependencyInjection\Compiler\LiveUXProfilerHubPass::HUB_SERVICE_ID, \LiveUX\CaptchaBundle\DataCollector\LiveUXHubDataCollector::class)
+            ->setArgument('$panels', $keyPanels);
+        $addCaptchaPanelTag($keyPlaceholderContainer);
+        $pass->process($keyPlaceholderContainer);
+        self::assertSame($keyPanels, $keyPlaceholderContainer->getDefinition(\LiveUX\CaptchaBundle\DependencyInjection\Compiler\LiveUXProfilerHubPass::HUB_SERVICE_ID)->getArgument('$panels'));
+
+        $outerKeyContainer = new \Symfony\Component\DependencyInjection\ContainerBuilder();
+        $outerKeyContainer->register('profiler', \stdClass::class);
+        $outerKeyPanels = ['%missing_key%' => ['id' => 'a', 'label' => 'A', 'template' => '@A/p.twig', 'priority' => 1]];
+        $outerKeyContainer->register(\LiveUX\CaptchaBundle\DependencyInjection\Compiler\LiveUXProfilerHubPass::HUB_SERVICE_ID, \LiveUX\CaptchaBundle\DataCollector\LiveUXHubDataCollector::class)
+            ->setArgument('$panels', $outerKeyPanels);
+        $addCaptchaPanelTag($outerKeyContainer);
+        $pass->process($outerKeyContainer);
+        self::assertSame($outerKeyPanels, $outerKeyContainer->getDefinition(\LiveUX\CaptchaBundle\DependencyInjection\Compiler\LiveUXProfilerHubPass::HUB_SERVICE_ID)->getArgument('$panels'));
+
+        $nestedRefContainer = new \Symfony\Component\DependencyInjection\ContainerBuilder();
+        $nestedRefContainer->register('profiler', \stdClass::class);
+        $nestedRefPanels = [['id' => 'x', 'label' => [new \Symfony\Component\DependencyInjection\Reference('side_effect')], 'template' => '@X/p.twig', 'priority' => 1]];
+        $nestedRefContainer->register(\LiveUX\CaptchaBundle\DependencyInjection\Compiler\LiveUXProfilerHubPass::HUB_SERVICE_ID, \LiveUX\CaptchaBundle\DataCollector\LiveUXHubDataCollector::class)
+            ->setArgument('$panels', $nestedRefPanels);
+        $addCaptchaPanelTag($nestedRefContainer);
+        $pass->process($nestedRefContainer);
+        self::assertSame($nestedRefPanels, $nestedRefContainer->getDefinition(\LiveUX\CaptchaBundle\DependencyInjection\Compiler\LiveUXProfilerHubPass::HUB_SERVICE_ID)->getArgument('$panels'));
+
+        $extraKeyContainer = new \Symfony\Component\DependencyInjection\ContainerBuilder();
+        $extraKeyContainer->register('profiler', \stdClass::class);
+        $extraKeyPanels = [['id' => 'x', 'label' => 'X', 'template' => '@X/p.twig', 'priority' => 1, 'extra' => new \Symfony\Component\DependencyInjection\Reference('side_effect')]];
+        $extraKeyContainer->register(\LiveUX\CaptchaBundle\DependencyInjection\Compiler\LiveUXProfilerHubPass::HUB_SERVICE_ID, \LiveUX\CaptchaBundle\DataCollector\LiveUXHubDataCollector::class)
+            ->setArgument('$panels', $extraKeyPanels);
+        $addCaptchaPanelTag($extraKeyContainer);
+        $pass->process($extraKeyContainer);
+        self::assertSame($extraKeyPanels, $extraKeyContainer->getDefinition(\LiveUX\CaptchaBundle\DependencyInjection\Compiler\LiveUXProfilerHubPass::HUB_SERVICE_ID)->getArgument('$panels'));
+
+        $nullFieldContainer = new \Symfony\Component\DependencyInjection\ContainerBuilder();
+        $nullFieldContainer->register('profiler', \stdClass::class);
+        $nullFieldContainer->register(\LiveUX\CaptchaBundle\DependencyInjection\Compiler\LiveUXProfilerHubPass::HUB_SERVICE_ID, \LiveUX\CaptchaBundle\DataCollector\LiveUXHubDataCollector::class)
+            ->setPublic(true)
+            ->setArgument('$panels', [['id' => 'other', 'label' => null, 'template' => '@O/p.html.twig', 'priority' => null]]);
+        $addCaptchaPanelTag($nullFieldContainer);
+        $pass->process($nullFieldContainer);
+        $nullFieldContainer->compile();
+        $nullFieldCollector = $nullFieldContainer->get(\LiveUX\CaptchaBundle\DependencyInjection\Compiler\LiveUXProfilerHubPass::HUB_SERVICE_ID);
+        self::assertInstanceOf(\LiveUX\CaptchaBundle\DataCollector\LiveUXHubDataCollector::class, $nullFieldCollector);
+        self::assertSame(['liveux_captcha', 'other'], array_column($nullFieldCollector->getPanels(), 'id'));
+        self::assertSame('other', $nullFieldCollector->getPanels()[1]['label']);
+        self::assertSame(0, $nullFieldCollector->getPanels()[1]['priority']);
+
+        // Resolved EnvPlaceholderParameterBag placeholders (%env(...)% and inline %env(...)%) must not be rewritten into raw env_<hash> strings
+        $envBagContainer = new \Symfony\Component\DependencyInjection\ContainerBuilder();
+        $envBagContainer->register('profiler', \stdClass::class);
+        $envBagContainer->setParameter('env_panels', [
+            ['id' => '%env(ID)%', 'label' => '%env(LBL)%', 'template' => '@E/p.twig', 'priority' => '%env(int:PRIO)%'],
+            ['id' => 'inline_env', 'label' => 'prefix %env(FOO)%', 'template' => '@E/p.twig', 'priority' => 5],
+        ]);
+        $envBagContainer->getParameterBag()->resolve();
+        $envBagContainer->register(\LiveUX\CaptchaBundle\DependencyInjection\Compiler\LiveUXProfilerHubPass::HUB_SERVICE_ID, \LiveUX\CaptchaBundle\DataCollector\LiveUXHubDataCollector::class)
+            ->setArgument('$panels', '%env_panels%');
+        $addCaptchaPanelTag($envBagContainer);
+        $pass->process($envBagContainer);
+        self::assertSame('%env_panels%', $envBagContainer->getDefinition(\LiveUX\CaptchaBundle\DependencyInjection\Compiler\LiveUXProfilerHubPass::HUB_SERVICE_ID)->getArgument('$panels'));
+
+        // DI bindings ($panels / array $panels) on direct or inherited ChildDefinition hubs must be preserved for ResolveBindingsPass
+        $boundHubContainer = new \Symfony\Component\DependencyInjection\ContainerBuilder();
+        $boundHubContainer->register('profiler', \stdClass::class);
+        $boundPanels = [['id' => 'bound', 'label' => 'Bound', 'template' => '@B/p.twig', 'priority' => 5]];
+        $boundHubContainer->register(\LiveUX\CaptchaBundle\DependencyInjection\Compiler\LiveUXProfilerHubPass::HUB_SERVICE_ID, \LiveUX\CaptchaBundle\DataCollector\LiveUXHubDataCollector::class)
+            ->setPublic(true)
+            ->setAutowired(true)
+            ->setBindings(['$panels' => $boundPanels]);
+        $addCaptchaPanelTag($boundHubContainer);
+        $pass->process($boundHubContainer);
+        $boundHubContainer->compile();
+        $boundCollector = $boundHubContainer->get(\LiveUX\CaptchaBundle\DependencyInjection\Compiler\LiveUXProfilerHubPass::HUB_SERVICE_ID);
+        self::assertInstanceOf(\LiveUX\CaptchaBundle\DataCollector\LiveUXHubDataCollector::class, $boundCollector);
+        self::assertSame(['bound'], array_column($boundCollector->getPanels(), 'id'));
+
+        $boundChildContainer = new \Symfony\Component\DependencyInjection\ContainerBuilder();
+        $boundChildContainer->register('profiler', \stdClass::class);
+        $boundParentPanels = [['id' => 'bound_parent', 'label' => 'BP', 'template' => '@BP/p.twig', 'priority' => 5]];
+        $boundChildContainer->register('liveux.hub.bound_parent', \LiveUX\CaptchaBundle\DataCollector\LiveUXHubDataCollector::class)
+            ->setAbstract(true)
+            ->setAutowired(true)
+            ->setBindings(['array $panels' => $boundParentPanels]);
+        $boundChildContainer->setDefinition(
+            \LiveUX\CaptchaBundle\DependencyInjection\Compiler\LiveUXProfilerHubPass::HUB_SERVICE_ID,
+            (new \Symfony\Component\DependencyInjection\ChildDefinition('liveux.hub.bound_parent'))->setPublic(true),
+        );
+        $addCaptchaPanelTag($boundChildContainer);
+        $pass->process($boundChildContainer);
+        $boundChildContainer->compile();
+        $boundChildCollector = $boundChildContainer->get(\LiveUX\CaptchaBundle\DependencyInjection\Compiler\LiveUXProfilerHubPass::HUB_SERVICE_ID);
+        self::assertInstanceOf(\LiveUX\CaptchaBundle\DataCollector\LiveUXHubDataCollector::class, $boundChildCollector);
+        self::assertSame(['bound_parent'], array_column($boundChildCollector->getPanels(), 'id'));
+
+        // 28. verifyRequest() skips reading/decoding request bodies when provider and honeypot are both disabled
+        $disabledVerifier = new CaptchaVerifier(
+            new StaticCaptchaSettingsProvider(new CaptchaSettings(provider: CaptchaProvider::DISABLED, honeypotEnabled: false)),
+            new AltchaService('test-secret-0123456789', new ArrayAdapter()),
+            new TurnstileService(new MockHttpClient()),
+        );
+        $getContentCalls = 0;
+        $countingJsonReq = new class($getContentCalls) extends Request {
+            public function __construct(private int &$calls)
+            {
+                parent::__construct([], [], [], [], [], ['REQUEST_METHOD' => 'POST', 'CONTENT_TYPE' => 'application/json'], '{}');
+            }
+
+            public function getContent(bool $asResource = false): mixed
+            {
+                ++$this->calls;
+
+                return parent::getContent($asResource);
+            }
+        };
+        self::assertNull($disabledVerifier->verifyRequest($countingJsonReq, 'login'));
+        self::assertSame(0, $getContentCalls, 'verifyRequest() must skip reading request bodies when both CAPTCHA and honeypot are inactive.');
     }
 
     /**
