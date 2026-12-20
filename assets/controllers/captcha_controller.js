@@ -706,6 +706,10 @@ export default class extends Controller {
                 clearTimeout(this._submitCheckTimer);
                 this._submitCheckTimer = null;
             }
+            if (this._resetCheckTimer !== null) {
+                clearTimeout(this._resetCheckTimer);
+                this._resetCheckTimer = null;
+            }
             this._pendingSubmits = [];
             this.#abortInFlight();
             this._solvePromise = null;
@@ -1118,6 +1122,8 @@ export default class extends Controller {
         this._revealLinks = [];
         this._revealBodyMatchCleanup = null;
         this._themeObserver = null;
+        this._themeMediaQuery = null;
+        this._onThemeMediaChange = null;
         this._onDomReady = null;
         this._tokenExpiryLeadOverride = null;
         this._inlineChallengeExpired = false;
@@ -1439,9 +1445,10 @@ export default class extends Controller {
             if (this._resetCheckTimer !== null) {
                 clearTimeout(this._resetCheckTimer);
             }
+            const resetForm = event?.currentTarget || null;
             this._resetCheckTimer = setTimeout(() => {
                 this._resetCheckTimer = null;
-                if (!this._disconnected && !this._cachedForTurbo && !event.defaultPrevented) {
+                if (!this._disconnected && !this._cachedForTurbo && !event.defaultPrevented && (!resetForm || resetForm === this._form)) {
                     this.reset();
                 }
             }, 0);
@@ -1823,6 +1830,10 @@ export default class extends Controller {
         this._hasActiveServerError = false;
         this._turnstileFailed = false;
         this._altchaError = false;
+        if (this._resetCheckTimer !== null) {
+            clearTimeout(this._resetCheckTimer);
+            this._resetCheckTimer = null;
+        }
         this.#disarmAutoFocusListeners();
         this.#abortInFlight();
         this.#setToken('', true);
@@ -2607,16 +2618,52 @@ export default class extends Controller {
             }
             this._themeObserver = null;
         }
+        if (this._themeMediaQuery && this._onThemeMediaChange) {
+            try {
+                if (typeof this._themeMediaQuery.removeEventListener === 'function') {
+                    this._themeMediaQuery.removeEventListener('change', this._onThemeMediaChange);
+                } else if (typeof this._themeMediaQuery.removeListener === 'function') {
+                    this._themeMediaQuery.removeListener(this._onThemeMediaChange);
+                }
+            } catch {
+                // ignore media query cleanup errors
+            }
+        }
+        this._themeMediaQuery = null;
+        this._onThemeMediaChange = null;
     }
 
     #syncThemeObserver() {
         this.#clearThemeObserver();
         if (
             this._disconnected
-            || typeof MutationObserver !== 'function'
             || this.#resolvedTheme() === 'auto'
             || (!elementHasClass(this.element, 'liveux-captcha--skin-shadcn') && !elementHasClass(this.element, 'liveux-captcha--skin-bootstrap'))
         ) {
+            return;
+        }
+        if (typeof matchMedia === 'function') {
+            try {
+                const mq = matchMedia('(prefers-color-scheme: dark)');
+                const onChange = () => {
+                    if (!this._disconnected && !this._cachedForTurbo) {
+                        this.#syncSkinThemeOverride();
+                    }
+                };
+                if (mq && typeof mq.addEventListener === 'function') {
+                    mq.addEventListener('change', onChange);
+                    this._themeMediaQuery = mq;
+                    this._onThemeMediaChange = onChange;
+                } else if (mq && typeof mq.addListener === 'function') {
+                    mq.addListener(onChange);
+                    this._themeMediaQuery = mq;
+                    this._onThemeMediaChange = onChange;
+                }
+            } catch {
+                // ignore environments with restricted matchMedia
+            }
+        }
+        if (typeof MutationObserver !== 'function') {
             return;
         }
         const targets = [];
@@ -2673,8 +2720,32 @@ export default class extends Controller {
         }
     }
 
+    #unbindFormListeners() {
+        if (this._resetCheckTimer !== null) {
+            clearTimeout(this._resetCheckTimer);
+            this._resetCheckTimer = null;
+        }
+        this.#disarmAutoFocusListeners();
+        if (!this._form) {
+            return;
+        }
+        const evtProto = typeof EventTarget !== 'undefined' ? EventTarget : null;
+        const formRm = getUnclobberedMethod(this._form, 'removeEventListener', evtProto);
+        if (formRm) {
+            formRm.call(this._form, 'submit', this._onFormSubmit, { capture: true });
+            formRm.call(this._form, 'turbo:submit-start', this._onTurboSubmitStart);
+            formRm.call(this._form, 'reset', this._onFormReset);
+        } else if (typeof this._form.removeEventListener === 'function') {
+            this._form.removeEventListener('submit', this._onFormSubmit, { capture: true });
+            this._form.removeEventListener('turbo:submit-start', this._onTurboSubmitStart);
+            this._form.removeEventListener('reset', this._onFormReset);
+        }
+    }
+
     #tryRebindExternalForm(rearmAutoAltcha = true) {
-        if (this._disconnected || this._form || !this._hasExplicitFormAttr) {
+        const nodeProto = typeof Node !== 'undefined' ? Node : null;
+        const isFormConnected = (el) => getUnclobberedProp(el, 'isConnected', nodeProto) !== false;
+        if (this._disconnected || (!this._hasExplicitFormAttr && (!this._form || isFormConnected(this._form)))) {
             return;
         }
         const elemProto = typeof Element !== 'undefined' ? Element : null;
@@ -2689,16 +2760,28 @@ export default class extends Controller {
                     ? Boolean(tokenHasAttrFn.call(this.tokenInputTarget, 'form'))
                     : (rawInputFormAttr !== null && rawInputFormAttr !== undefined);
                 explicitFormId = hasExplicitFormAttr && typeof rawInputFormAttr === 'string' ? rawInputFormAttr.trim() : '';
-                this._explicitFormId = explicitFormId;
             }
         }
         const form = this.#resolveFormElement(elemProto, explicitFormId, hasExplicitFormAttr);
-        if (!form) {
+        if (this._form && isFormConnected(this._form) && form === this._form) {
             return;
+        }
+        if (!form || !isFormConnected(form)) {
+            if (this._form && !isFormConnected(this._form)) {
+                this.#unbindFormListeners();
+                this._form = null;
+                this._hasExplicitFormAttr = hasExplicitFormAttr;
+                this._explicitFormId = explicitFormId;
+            }
+            return;
+        }
+        if (this._form && this._form !== form) {
+            this.#unbindFormListeners();
         }
         const hadInheritedModel = this.#hasInheritedDataModel();
         this._form = form;
         this._hasExplicitFormAttr = hasExplicitFormAttr;
+        this._explicitFormId = explicitFormId;
         const formGetAttr = getUnclobberedMethod(form, 'getAttribute', elemProto);
         const rawFormId = formGetAttr ? formGetAttr.call(form, 'id') : getUnclobberedProp(form, 'id', elemProto);
         const resolvedFormId = typeof rawFormId === 'string' ? rawFormId.trim() : '';
@@ -2815,7 +2898,7 @@ export default class extends Controller {
         if (/^[a-zA-Z0-9_-]{1,32}$/.test(clean)) {
             return clean;
         }
-        const sanitized = clean.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 20);
+        const sanitized = clean.replace(/[^a-zA-Z0-9_-]/gu, '_').slice(0, 20);
         const hash = sha256FallbackHex(clean).slice(0, 11);
         return `${sanitized}_${hash}`;
     }

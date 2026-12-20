@@ -3403,6 +3403,52 @@ final class CaptchaTypeTest extends TestCase
         self::assertCount(1, $loggedErrors, 'Transient settings failure must be logged.');
         self::assertCount(1, $transientForm->get('opt')->getErrors());
         self::assertCount(0, $transientForm->get('req')->getErrors(), 'Transient failure on sibling field must not burn fallback slot or single-use token.');
+
+        // 33. enforceUnhandledRootHoneypot() loads settings once and avoids TOCTOU errors when honeypot is toggled between reads
+        $hpCalls = 0;
+        $hpSettingsSequence = [
+            new CaptchaSettings(provider: CaptchaProvider::ALTCHA, enabledForms: ['default'], honeypotEnabled: true),
+            new CaptchaSettings(provider: CaptchaProvider::DISABLED, honeypotEnabled: false),
+        ];
+        $hpSeqProvider = new class($hpSettingsSequence, $hpCalls) implements \LiveUX\CaptchaBundle\Contract\CaptchaSettingsProviderInterface {
+            /**
+             * @param list<CaptchaSettings> $sequence
+             */
+            public function __construct(
+                private readonly array $sequence,
+                private int &$calls,
+            ) {
+            }
+
+            public function getSettings(): CaptchaSettings
+            {
+                $idx = min($this->calls, count($this->sequence) - 1);
+                ++$this->calls;
+
+                return $this->sequence[$idx];
+            }
+
+            public function clearCache(): void
+            {
+            }
+        };
+        $hpSeqVerifier = new CaptchaVerifier($hpSeqProvider, $altcha, new TurnstileService(new MockHttpClient()));
+        $hpSeqFactory = Forms::createFormFactoryBuilder()
+            ->addType(new CaptchaType($hpSeqVerifier, $requestStack))
+            ->addTypeExtension(new CaptchaFormTypeExtension(requestStack: $requestStack, captchaVerifier: $hpSeqVerifier))
+            ->getFormFactory();
+        $hpSeqForm = $hpSeqFactory->createBuilder(FormType::class)
+            ->add('items', \Symfony\Component\Form\Extension\Core\Type\CollectionType::class, [
+                'entry_type' => CaptchaType::class,
+                'entry_options' => ['form_code' => 'contact'],
+                'allow_add' => true,
+                'allow_delete' => true,
+                'prototype' => false,
+            ])
+            ->getForm();
+        $hpSeqForm->submit(['items' => [], '_hp_website' => 'bot']);
+        self::assertSame(1, $hpCalls, 'enforceUnhandledRootHoneypot() must load settings once.');
+        self::assertFalse($hpSeqForm->isValid(), 'Honeypot enabled on single loaded settings must reject submission with 1 settings read.');
     }
 
     /**

@@ -378,11 +378,15 @@ final class CaptchaType extends AbstractType
 
     private static function matchesLiveComponentForm(object $component, FormInterface $rootForm): bool
     {
-        $reflection = new \ReflectionObject($component);
         if (
             !method_exists($component, 'submitFormOnRender')
             || !method_exists($component, 'getFormName')
-            || !self::hasHierarchyProperty($reflection, 'formValues')
+        ) {
+            return false;
+        }
+        $reflection = new \ReflectionObject($component);
+        if (
+            !self::hasHierarchyProperty($reflection, 'formValues')
             || !self::hasHierarchyProperty($reflection, 'isValidated')
         ) {
             return false;
@@ -414,7 +418,9 @@ final class CaptchaType extends AbstractType
     }
 
     /**
-     * @param \ReflectionClass<object> $reflection
+     * @template T of object
+     *
+     * @param \ReflectionClass<T> $reflection
      */
     private static function hasHierarchyProperty(\ReflectionClass $reflection, string $property): bool
     {
@@ -428,7 +434,9 @@ final class CaptchaType extends AbstractType
     }
 
     /**
-     * @param \ReflectionClass<object> $reflection
+     * @template T of object
+     *
+     * @param \ReflectionClass<T> $reflection
      *
      * @return array{bool, mixed}
      */

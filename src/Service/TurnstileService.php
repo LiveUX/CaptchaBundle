@@ -113,7 +113,7 @@ final readonly class TurnstileService
             return $clean;
         }
 
-        $sanitized = preg_replace('/[^a-zA-Z0-9_-]/', '_', $clean) ?? '';
+        $sanitized = preg_replace('/[^a-zA-Z0-9_-]/u', '_', $clean) ?? preg_replace('/[^a-zA-Z0-9_-]/', '_', $clean) ?? '';
         $hash = substr(hash('sha256', $clean), 0, 11);
 
         return substr($sanitized, 0, 20) . '_' . $hash;

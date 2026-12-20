@@ -18,7 +18,7 @@
     --_liveux-fb-bg-hover: var(--_liveux-inh-bg-hover, #f1f5f9);
     --_liveux-fb-surface: var(--_liveux-inh-surface, #ffffff);
     --_liveux-fb-border: var(--_liveux-inh-border, #cbd5e1);
-    --_liveux-fb-checkbox-border: var(--_liveux-inh-checkbox-border, #94a3b8);
+    --_liveux-fb-checkbox-border: var(--_liveux-inh-checkbox-border, #64748b);
     --_liveux-fb-text: var(--_liveux-inh-text, #0f172a);
     --_liveux-fb-muted: var(--_liveux-inh-muted, #475569);
     --_liveux-fb-accent: var(--_liveux-inh-accent, #2563eb);
@@ -61,7 +61,7 @@
         --_liveux-inh-bg-hover: #273449;
         --_liveux-inh-surface: #0f172a;
         --_liveux-inh-border: #334155;
-        --_liveux-inh-checkbox-border: #64748b;
+        --_liveux-inh-checkbox-border: #94a3b8;
         --_liveux-inh-text: #f8fafc;
         --_liveux-inh-muted: #94a3b8;
         --_liveux-inh-accent: #60a5fa;
@@ -74,7 +74,7 @@
     --_liveux-inh-bg-hover: #f1f5f9;
     --_liveux-inh-surface: #ffffff;
     --_liveux-inh-border: #cbd5e1;
-    --_liveux-inh-checkbox-border: #94a3b8;
+    --_liveux-inh-checkbox-border: #64748b;
     --_liveux-inh-text: #0f172a;
     --_liveux-inh-muted: #475569;
     --_liveux-inh-accent: #2563eb;
@@ -86,7 +86,7 @@
     --_liveux-inh-bg-hover: #273449;
     --_liveux-inh-surface: #0f172a;
     --_liveux-inh-border: #334155;
-    --_liveux-inh-checkbox-border: #64748b;
+    --_liveux-inh-checkbox-border: #94a3b8;
     --_liveux-inh-text: #f8fafc;
     --_liveux-inh-muted: #94a3b8;
     --_liveux-inh-accent: #60a5fa;
@@ -98,7 +98,7 @@
     --_liveux-inh-bg-hover: #f1f5f9;
     --_liveux-inh-surface: #ffffff;
     --_liveux-inh-border: #cbd5e1;
-    --_liveux-inh-checkbox-border: #94a3b8;
+    --_liveux-inh-checkbox-border: #64748b;
     --_liveux-inh-text: #0f172a;
     --_liveux-inh-muted: #475569;
     --_liveux-inh-accent: #2563eb;
@@ -110,7 +110,7 @@
     --_liveux-inh-bg-hover: #273449;
     --_liveux-inh-surface: #0f172a;
     --_liveux-inh-border: #334155;
-    --_liveux-inh-checkbox-border: #64748b;
+    --_liveux-inh-checkbox-border: #94a3b8;
     --_liveux-inh-text: #f8fafc;
     --_liveux-inh-muted: #94a3b8;
     --_liveux-inh-accent: #60a5fa;
@@ -122,7 +122,7 @@
     --_liveux-inh-bg-hover: #f1f5f9;
     --_liveux-inh-surface: #ffffff;
     --_liveux-inh-border: #cbd5e1;
-    --_liveux-inh-checkbox-border: #94a3b8;
+    --_liveux-inh-checkbox-border: #64748b;
     --_liveux-inh-text: #0f172a;
     --_liveux-inh-muted: #475569;
     --_liveux-inh-accent: #2563eb;
@@ -134,7 +134,7 @@
     --_liveux-inh-bg-hover: #273449;
     --_liveux-inh-surface: #0f172a;
     --_liveux-inh-border: #334155;
-    --_liveux-inh-checkbox-border: #64748b;
+    --_liveux-inh-checkbox-border: #94a3b8;
     --_liveux-inh-text: #f8fafc;
     --_liveux-inh-muted: #94a3b8;
     --_liveux-inh-accent: #60a5fa;
@@ -146,7 +146,7 @@
     --_liveux-inh-bg-hover: #f1f5f9;
     --_liveux-inh-surface: #ffffff;
     --_liveux-inh-border: #cbd5e1;
-    --_liveux-inh-checkbox-border: #94a3b8;
+    --_liveux-inh-checkbox-border: #64748b;
     --_liveux-inh-text: #0f172a;
     --_liveux-inh-muted: #475569;
     --_liveux-inh-accent: #2563eb;
@@ -158,7 +158,7 @@
     --_liveux-inh-bg-hover: #273449;
     --_liveux-inh-surface: #0f172a;
     --_liveux-inh-border: #334155;
-    --_liveux-inh-checkbox-border: #64748b;
+    --_liveux-inh-checkbox-border: #94a3b8;
     --_liveux-inh-text: #f8fafc;
     --_liveux-inh-muted: #94a3b8;
     --_liveux-inh-accent: #60a5fa;
@@ -170,7 +170,7 @@
     --_liveux-fb-bg-hover: #273449;
     --_liveux-fb-surface: #0f172a;
     --_liveux-fb-border: #334155;
-    --_liveux-fb-checkbox-border: #64748b;
+    --_liveux-fb-checkbox-border: #94a3b8;
     --_liveux-fb-text: #f8fafc;
     --_liveux-fb-muted: #94a3b8;
     --_liveux-fb-accent: #60a5fa;
@@ -182,7 +182,7 @@
     --_liveux-fb-bg-hover: #f1f5f9;
     --_liveux-fb-surface: #ffffff;
     --_liveux-fb-border: #cbd5e1;
-    --_liveux-fb-checkbox-border: #94a3b8;
+    --_liveux-fb-checkbox-border: #64748b;
     --_liveux-fb-text: #0f172a;
     --_liveux-fb-muted: #475569;
     --_liveux-fb-accent: #2563eb;
@@ -195,7 +195,7 @@
     --liveux-captcha-bg-hover: var(--accent, var(--_liveux-fb-bg-hover));
     --liveux-captcha-surface: var(--background, var(--_liveux-fb-surface));
     --liveux-captcha-border: var(--input, var(--border, var(--_liveux-fb-border)));
-    --liveux-captcha-checkbox-border: var(--border, var(--_liveux-fb-checkbox-border));
+    --liveux-captcha-checkbox-border: var(--muted-foreground, var(--_liveux-fb-checkbox-border));
     --liveux-captcha-text: var(--foreground, var(--_liveux-fb-text));
     --liveux-captcha-muted: var(--muted-foreground, var(--_liveux-fb-muted));
     --liveux-captcha-accent: var(--primary, var(--_liveux-fb-accent));
@@ -207,7 +207,6 @@
     .liveux-captcha--skin-shadcn {
         --liveux-captcha-bg: color-mix(in oklab, var(--muted, var(--_liveux-fb-bg)) 35%, transparent);
         --liveux-captcha-bg-hover: color-mix(in oklab, var(--muted, var(--_liveux-fb-bg-hover)) 55%, transparent);
-        --liveux-captcha-checkbox-border: color-mix(in oklab, var(--muted-foreground, var(--_liveux-fb-muted)) 55%, transparent);
     }
 }
 
@@ -377,11 +376,25 @@
 }
 
 .liveux-captcha--mode-compact .liveux-captcha__status {
-    display: none;
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+    border: 0;
 }
 
 .liveux-captcha--mode-compact.liveux-captcha--error .liveux-captcha__status {
-    display: block;
+    position: static;
+    width: auto;
+    height: auto;
+    margin: 0;
+    overflow: visible;
+    clip-path: none;
+    white-space: normal;
 }
 
 .liveux-captcha--mode-compact .liveux-captcha__icon {

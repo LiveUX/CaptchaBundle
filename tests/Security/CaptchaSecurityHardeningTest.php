@@ -3116,7 +3116,27 @@ final class CaptchaSecurityHardeningTest extends TestCase
             'CONTENT_TYPE' => 'multipart/form-data; boundary=----=_NextPart_001',
         ], '');
         $jsonRfc2046Req->setRequestFormat('json');
-        self::assertNotNull($hpOnlyVerifier->verifyRequest($jsonRfc2046Req, 'login'), 'JSON format routes must keep strict RFC 9110 tchar boundary validation.');
+        self::assertNull($hpOnlyVerifier->verifyRequest($jsonRfc2046Req, 'login'), 'Valid RFC 2046 boundary parameter must pass on JSON format routes.');
+
+        $jsonBadExtParamReq = Request::create('/api/upload', 'POST', ['username' => 'alice'], [], [], [
+            'CONTENT_TYPE' => 'multipart/form-data; boundary=abc; ext=a=b',
+        ], '');
+        $jsonBadExtParamReq->setRequestFormat('json');
+        self::assertNotNull($hpOnlyVerifier->verifyRequest($jsonBadExtParamReq, 'login'), 'Non-boundary unquoted parameters must stay strict RFC 9110 tchar on JSON format routes.');
+
+        // 25b. Long quoted Content-Type parameters must not exhaust PCRE2 JIT stack and trigger false honeypot errors
+        $longQuotedParamReq = Request::create('/upload', 'POST', ['username' => 'alice'], [], [], [
+            'CONTENT_TYPE' => 'multipart/form-data; boundary=abc; ext="' . str_repeat('x', 10000) . '"',
+        ], '');
+        self::assertNull($hpOnlyVerifier->verifyRequest($longQuotedParamReq, 'login'));
+
+        $escapedQuotedParamReq = Request::create('/upload', 'POST', ['username' => 'alice'], [], [], [
+            'CONTENT_TYPE' => 'multipart/form-data; boundary=abc; ext="' . str_repeat('\\a', 8500) . '"',
+        ], '');
+        self::assertNull($hpOnlyVerifier->verifyRequest($escapedQuotedParamReq, 'login'));
+
+        // 25c. TurnstileService::normalizeAction() replaces UTF-8 code points (matching JS /gu) instead of raw bytes
+        self::assertSame('ileti_im_505d0da7afd', TurnstileService::normalizeAction('iletişim'));
 
         $invalidUtf8Config = new Configuration();
         try {

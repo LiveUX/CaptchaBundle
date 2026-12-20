@@ -555,19 +555,23 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
         }
 
         self::markHoneypotHandled($form);
-        $honeypotEnabled = true;
-        if ($captchaVerifier !== null) {
-            try {
-                $honeypotEnabled = $captchaVerifier->getSettings()->honeypotEnabled;
-            } catch (\Throwable) {
-                $honeypotEnabled = true;
-            }
+        if ($captchaVerifier === null) {
+            $form->addError(new FormError('Security verification failed. Please refresh the page and try again.'));
+
+            return;
         }
-        if ($honeypotEnabled) {
-            $message = $captchaVerifier !== null
-                ? ($captchaVerifier->verify('', 'default', $currentRequest?->getClientIp(), $effectiveHoneypot) ?? 'Security verification failed. Please refresh the page and try again.')
-                : 'Security verification failed. Please refresh the page and try again.';
-            $form->addError(new FormError($message));
+        $startedAtNs = hrtime(true);
+        $loaded = $captchaVerifier->loadSettingsForVerification('default', $startedAtNs);
+        if (is_string($loaded)) {
+            $form->addError(new FormError($loaded));
+
+            return;
+        }
+        if ($loaded->honeypotEnabled) {
+            $message = $captchaVerifier->verifyWithSettings($loaded, '', 'default', $currentRequest?->getClientIp(), $effectiveHoneypot, $startedAtNs);
+            if ($message !== null) {
+                $form->addError(new FormError($message));
+            }
         }
     }
 

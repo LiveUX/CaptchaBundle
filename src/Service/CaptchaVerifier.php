@@ -485,11 +485,12 @@ final readonly class CaptchaVerifier
             return '';
         }
 
-        // Allow RFC 2046 bcharsnospace (excluding ',' to keep comma-joined headers rejected) on non-JSON HTML uploads.
-        $valuePattern = $strictTokens
-            ? '[!#$%&\'*+\-.^_`|~0-9A-Za-z]+'
-            : '[!#$%&\'*+\-.^_`|~0-9A-Za-z=:\/()?]+';
-        $paramRegex = '/\G[ \t]*;[ \t]*([!#$%&\'*+\-.^_`|~0-9A-Za-z]+)=(?:"((?:[^"\\\\]|\\\\.)*)"|(' . $valuePattern . '))(?=[ \t]*(?:;|\z))/';
+        // Allow RFC 2046 bcharsnospace (excluding ',' to keep comma-joined headers rejected) for the boundary parameter,
+        // while keeping non-boundary unquoted parameters strict RFC 9110 tchar on JSON routes.
+        $boundaryValuePattern = '[!#$%&\'*+\-.^_`|~0-9A-Za-z=:\/()?]+';
+        $strictTokenPattern = '/^[!#$%&\'*+\-.^_`|~0-9A-Za-z]+\z/';
+        // Use possessive quantifiers with unescaped-run batching to prevent PCRE2 JIT stack exhaustion on long quoted parameters.
+        $paramRegex = '/\G[ \t]*;[ \t]*([!#$%&\'*+\-.^_`|~0-9A-Za-z]+)=(?:"((?:[^"\\\\]++|\\\\.)*+)"|(' . $boundaryValuePattern . '))(?=[ \t]*(?:;|\z))/';
 
         $offset = $semiPos;
         $length = strlen($raw);
@@ -502,11 +503,14 @@ final readonly class CaptchaVerifier
             if (preg_match($paramRegex, $raw, $matches, 0, $offset) !== 1) {
                 return '';
             }
-            if (strtolower($matches[1]) === 'boundary') {
+            $paramName = strtolower($matches[1]);
+            if ($paramName === 'boundary') {
                 if ($boundary !== null) {
                     return '';
                 }
                 $boundary = ($matches[2] ?? '') !== '' ? (preg_replace('/\\\\(.)/', '$1', $matches[2]) ?? '') : ($matches[3] ?? '');
+            } elseif ($strictTokens && ($matches[3] ?? '') !== '' && preg_match($strictTokenPattern, $matches[3]) !== 1) {
+                return '';
             }
             $offset += strlen($matches[0]);
         }

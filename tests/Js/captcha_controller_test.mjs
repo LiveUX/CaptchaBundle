@@ -6226,4 +6226,147 @@ test('External form_attr rebinds after DOMContentLoaded, theme observer tracks h
     assert.equal(expToken.value, '', 'Expired pre-solved token must be cleared on late bind');
     assert.equal(expDispatched.some((e) => e.value === 'stale-token'), false, 'Expired pre-solved token must never be dispatched to LiveComponent');
     expCtrl.disconnect();
+
+    // Replaced/detached external <form> rebinds on turbo:morph and removes listeners from detached form
+    const oldExtForm = createEl();
+    oldExtForm.tagName = 'FORM';
+    oldExtForm.id = 'swap_form';
+    oldExtForm.setAttribute('id', 'swap_form');
+    oldExtForm.isConnected = true;
+    const newExtForm = createEl();
+    newExtForm.tagName = 'FORM';
+    newExtForm.id = 'swap_form';
+    newExtForm.setAttribute('id', 'swap_form');
+    newExtForm.isConnected = true;
+    formsById.set('swap_form', oldExtForm);
+    const swapWidget = createEl(['liveux-captcha', 'liveux-captcha--skin-shadcn']);
+    const swapToken = createEl();
+    swapToken.setAttribute('form', 'swap_form');
+    const swapCtrl = new sandbox.CaptchaController(swapWidget);
+    swapCtrl.providerValue = 'altcha';
+    swapCtrl.modeValue = 'checkbox';
+    swapCtrl.hasTokenInputTarget = true;
+    swapCtrl.tokenInputTarget = swapToken;
+    swapCtrl.connect();
+    assert.equal(swapCtrl._form, oldExtForm);
+    oldExtForm.isConnected = false;
+    // Pending _resetCheckTimer from detached form must be cancelled when rebinding to replacement form
+    let swapResetCalls = 0;
+    const origSwapReset = swapCtrl.reset.bind(swapCtrl);
+    swapCtrl.reset = () => {
+        swapResetCalls += 1;
+        origSwapReset();
+    };
+    oldExtForm.listeners.get('reset')({ defaultPrevented: false, currentTarget: oldExtForm });
+    formsById.set('swap_form', newExtForm);
+    docListeners.get('turbo:morph')();
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(swapResetCalls, 0, 'Detached form reset timer must be cancelled on rebind');
+    assert.equal(swapCtrl._form, newExtForm, 'Must rebind when previously bound form is detached and replaced');
+    assert.equal(oldExtForm.listeners.has('submit'), false, 'Detached form must have listeners removed');
+    assert.equal(newExtForm.listeners.has('submit'), true, 'Replacement form must have submit listener bound');
+    swapCtrl.disconnect();
+
+    // Detached subtree returning same detached form instance must unbind and null _form instead of rebinding/auto-solving
+    const detWidget = createEl(['liveux-captcha']);
+    const detForm = createEl();
+    detForm.tagName = 'FORM';
+    detForm.id = 'det_same_form';
+    detForm.setAttribute('id', 'det_same_form');
+    detForm.isConnected = true;
+    const detToken = createEl();
+    detToken.setAttribute('form', 'det_same_form');
+    detToken.form = detForm;
+    const detCtrl = new sandbox.CaptchaController(detWidget);
+    detCtrl.providerValue = 'altcha';
+    detCtrl.modeValue = 'auto';
+    detCtrl.hasTokenInputTarget = true;
+    detCtrl.tokenInputTarget = detToken;
+    detCtrl.connect();
+    detForm.isConnected = false;
+    docListeners.get('turbo:morph')();
+    assert.equal(detCtrl._form, null, 'Must unbind and clear _form when resolved form itself is detached');
+    assert.equal(detForm.listeners.has('submit'), false);
+    detCtrl.disconnect();
+
+    // Explicit theme="light" on shadcn subscribes to matchMedia('(prefers-color-scheme: dark)') changes and cleans up on disconnect
+    const prevMatchMedia = sandbox.matchMedia;
+    const mqListeners = new Set();
+    sandbox.matchMedia = () => ({
+        matches: false,
+        addEventListener: (_t, fn) => mqListeners.add(fn),
+        removeEventListener: (_t, fn) => mqListeners.delete(fn),
+    });
+    const prevComputedBg = computedBg;
+    computedBg = '#ffffff';
+    const mqWidget = createEl(['liveux-captcha', 'liveux-captcha--skin-shadcn']);
+    const mqCtrl = new sandbox.CaptchaController(mqWidget);
+    mqCtrl.providerValue = 'altcha';
+    mqCtrl.hasThemeValue = true;
+    mqCtrl.themeValue = 'light';
+    mqCtrl.modeValue = 'checkbox';
+    mqCtrl.connect();
+    assert.equal(mqWidget.getAttribute('data-liveux-theme-override'), null);
+    assert.equal(mqListeners.size, 1, 'Must subscribe to prefers-color-scheme change events');
+    computedBg = '#09090b';
+    for (const fn of mqListeners) {
+        fn();
+    }
+    assert.equal(mqWidget.getAttribute('data-liveux-theme-override'), 'light', 'OS dark mode toggle must add data-liveux-theme-override="light"');
+    mqCtrl.disconnect();
+    assert.equal(mqListeners.size, 0, 'disconnect() must unsubscribe matchMedia listener');
+    computedBg = prevComputedBg;
+    sandbox.matchMedia = prevMatchMedia;
+
+    // Pending _resetCheckTimer must be cancelled by explicit reset() and providerValueChanged()
+    const timerWidget = createEl(['liveux-captcha']);
+    const timerForm = createEl();
+    timerForm.tagName = 'FORM';
+    timerForm.id = 'timer_form';
+    timerForm.setAttribute('id', 'timer_form');
+    formsById.set('timer_form', timerForm);
+    const timerToken = createEl();
+    timerToken.setAttribute('form', 'timer_form');
+    const timerCtrl = new sandbox.CaptchaController(timerWidget);
+    timerCtrl.providerValue = 'altcha';
+    timerCtrl.modeValue = 'checkbox';
+    timerCtrl.hasTokenInputTarget = true;
+    timerCtrl.tokenInputTarget = timerToken;
+    timerCtrl.connect();
+    let resetCalls = 0;
+    const origReset = timerCtrl.reset.bind(timerCtrl);
+    timerCtrl.reset = () => {
+        resetCalls += 1;
+        origReset();
+    };
+    timerForm.listeners.get('reset')({ defaultPrevented: false });
+    timerCtrl.reset();
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(resetCalls, 1, 'Explicit reset() must clear pending _resetCheckTimer');
+    timerForm.listeners.get('reset')({ defaultPrevented: false });
+    timerCtrl.providerValueChanged();
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(resetCalls, 1, 'providerValueChanged() must clear pending _resetCheckTimer');
+    timerCtrl.disconnect();
+
+    // Non-ASCII normalizeAction parity with TurnstileService::normalizeAction('iletişim')
+    assert.match(sourceCode, /clean\.replace\(\/\[\^a-zA-Z0-9_-\]\/gu, '_'\)/);
+
+    // Compact mode status stays visually hidden (accessible to aria-live) and checkbox borders meet WCAG 1.4.11 contrast
+    assert.match(cssCode, /\.liveux-captcha--mode-compact \.liveux-captcha__status\s*\{[^}]*clip-path:\s*inset\(50%\)/);
+    assert.match(cssCode, /--_liveux-fb-checkbox-border:\s*var\(--_liveux-inh-checkbox-border,\s*#64748b\)/);
+    assert.match(cssCode, /--_liveux-inh-checkbox-border:\s*#94a3b8/);
+    assert.match(cssCode, /--liveux-captcha-checkbox-border:\s*var\(--muted-foreground,\s*var\(--_liveux-fb-checkbox-border\)\)/);
+    assert.doesNotMatch(cssCode, /--liveux-captcha-checkbox-border:\s*var\(--border/);
+    assert.doesNotMatch(cssCode, /--liveux-captcha-checkbox-border:\s*color-mix/);
+    assert.match(sourceCode, /getUnclobberedProp\(el,\s*'isConnected',\s*nodeProto\)/);
+    const bannerHtml = fs.readFileSync(path.resolve(__dirname, '../../demo/banner.html'), 'utf8');
+    assert.match(bannerHtml, /\.ts-brand\s*\{[^}]*color:\s*#c2410c/);
+    assert.match(bannerHtml, /\.banner--dark \.ts-brand\s*\{[^}]*color:\s*#f97316/);
+    assert.doesNotMatch(bannerHtml, /\.mini-badge\s*\{[^}]*color:\s*#059669/);
+    const pgHtml = fs.readFileSync(path.resolve(__dirname, '../../index.html'), 'utf8');
+    assert.match(pgHtml, /--pg-muted:\s*#475569/);
+    assert.match(pgHtml, /--pg-success:\s*#047857/);
+    assert.match(pgHtml, /--pg-warning:\s*#92400e/);
+    assert.match(pgHtml, /--pg-danger:\s*#b91c1c/);
 });
