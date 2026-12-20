@@ -3554,7 +3554,10 @@ final class CaptchaTypeTest extends TestCase
         self::assertCount(0, $rootDeletePost);
 
         // Symfony 8.2+ root PolymorphicCollectionType with non-CAPTCHA sibling entry preserves data without stdClass leakage
-        if (class_exists(\Symfony\Component\Form\Extension\Core\Type\PolymorphicCollectionType::class)) {
+        if (
+            class_exists(\Symfony\Component\Form\Extension\Core\Type\PolymorphicCollectionType::class)
+            && interface_exists(\Symfony\Component\Form\EntryTypeProviderInterface::class)
+        ) {
             $polyProvider = new class implements \Symfony\Component\Form\EntryTypeProviderInterface {
                 public function forModelData(mixed $data): string
                 {

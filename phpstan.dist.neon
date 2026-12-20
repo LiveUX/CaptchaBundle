@@ -14,3 +14,7 @@ parameters:
             paths:
                 - src/Controller/AltchaChallengeController.php
                 - tests/Security/CaptchaSecurityHardeningTest.php
+        # PolymorphicCollectionType and EntryTypeProviderInterface exist since symfony/form 8.2. These errors appear only on Symfony 6.4 and 7.4 CI matrices.
+        -
+            message: '#(PolymorphicCollectionType|EntryTypeProviderInterface)#'
+            path: tests/Form/CaptchaTypeTest.php
