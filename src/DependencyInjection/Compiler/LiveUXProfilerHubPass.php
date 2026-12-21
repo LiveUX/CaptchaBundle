@@ -248,19 +248,34 @@ final class LiveUXProfilerHubPass implements CompilerPassInterface
                 $tagDecorators[$idStr] = $definition;
             }
         }
+        /** @var array<string, array<string, true>> $generatedTaggedServices */
+        $generatedTaggedServices = [];
         foreach ($tagDecorators as $idStr => $definition) {
+            $inheritedTags = [];
+            if (!$definition->isAbstract()) {
+                foreach (array_keys($definition->getTags()) as $tagName) {
+                    $tagStr = (string) $tagName;
+                    if ($tagStr !== 'container.tag_decorator' && $tagStr !== 'container.excluded') {
+                        $inheritedTags[] = $tagStr;
+                    }
+                }
+            }
             foreach ($definition->getTag('container.tag_decorator') as $tagAttr) {
                 $decoratesTag = \is_array($tagAttr) ? ($tagAttr['decorates_tag'] ?? null) : null;
                 if (!is_string($decoratesTag) || $decoratesTag === '') {
                     continue;
                 }
-                $taggedServices = $container->findTaggedServiceIds($decoratesTag);
+                $taggedServices = $container->findTaggedServiceIds($decoratesTag) + ($generatedTaggedServices[$decoratesTag] ?? []);
                 $invalidBehavior = $tagAttr['on_invalid'] ?? ContainerInterface::EXCEPTION_ON_INVALID_REFERENCE;
                 if ($taggedServices === [] && $invalidBehavior === ContainerInterface::IGNORE_ON_INVALID_REFERENCE) {
                     continue;
                 }
                 foreach ($taggedServices as $taggedServiceId => $_) {
-                    $byId['.decorator.' . $taggedServiceId . '.' . $idStr] = $byId[$idStr] ?? [];
+                    $generatedId = '.decorator.' . $taggedServiceId . '.' . $idStr;
+                    $byId[$generatedId] = $byId[$idStr] ?? [];
+                    foreach ($inheritedTags as $inheritedTag) {
+                        $generatedTaggedServices[$inheritedTag][$generatedId] = true;
+                    }
                 }
             }
         }
@@ -423,6 +438,11 @@ final class LiveUXProfilerHubPass implements CompilerPassInterface
                 }
                 if ($clearSpec !== null) {
                     $existingList = self::reconcileClearCacheSpecs($existingList, $clearSpec, $support === 'verified', $ownTags !== null);
+                } else {
+                    $existingList = array_values(array_filter(
+                        $existingList,
+                        static fn (mixed $spec): bool => !self::isClearCacheResetSpec($spec),
+                    ));
                 }
                 if ($existingList !== []) {
                     $services[$chainId] ??= new Reference($chainId, ContainerInterface::IGNORE_ON_UNINITIALIZED_REFERENCE);
@@ -723,7 +743,18 @@ final class LiveUXProfilerHubPass implements CompilerPassInterface
         }
 
         if ($clearSpec === null) {
-            return $definition->hasTag('container.tracked_for_reset');
+            $kept = [];
+            foreach ($definition->getTag('container.tracked_for_reset') as $trackedAttr) {
+                if (\is_array($trackedAttr) && !self::isClearCacheResetSpec($trackedAttr['method'] ?? null)) {
+                    $kept[] = $trackedAttr;
+                }
+            }
+            $definition->clearTag('container.tracked_for_reset');
+            foreach ($kept as $trackedAttr) {
+                $definition->addTag('container.tracked_for_reset', $trackedAttr);
+            }
+
+            return $kept !== [];
         }
         foreach ($definition->getTag('container.tracked_for_reset') as $trackedAttr) {
             if (\is_array($trackedAttr) && self::isClearCacheResetSpec($trackedAttr['method'] ?? null)) {

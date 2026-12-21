@@ -82,8 +82,9 @@ final class CaptchaDataCollector extends DataCollector
             ];
         } catch (\Throwable $e) {
             // Never let a broken or unmigrated DB settings provider crash Symfony Profiler or exception pages.
+            $errorMessage = trim($e->getMessage());
             $this->data = array_replace($this->emptyData(), [
-                'settings_error' => $e->getMessage(),
+                'settings_error' => $errorMessage !== '' ? $errorMessage : $e::class,
                 'verifications' => $verifications,
                 'passed_count' => $passedCount,
                 'failed_count' => $failedCount,
@@ -122,8 +123,13 @@ final class CaptchaDataCollector extends DataCollector
     public function getSettingsError(): ?string
     {
         $err = $this->data['settings_error'] ?? null;
+        if (!is_string($err)) {
+            return null;
+        }
 
-        return is_string($err) && $err !== '' ? $err : null;
+        $clean = trim($err);
+
+        return $clean !== '' ? $clean : null;
     }
 
     public function isHoneypotEnabled(): bool

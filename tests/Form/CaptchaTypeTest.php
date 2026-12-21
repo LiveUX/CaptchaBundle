@@ -2754,16 +2754,6 @@ final class CaptchaTypeTest extends TestCase
         self::assertSame(['token' => 'BBB', 'honeypot' => 'BOT'], CaptchaFormTypeExtension::extractRequestFieldsCached($multiVerRoot, $multiVerReq, $vB, null, null));
 
         // 20. PRE_SUBMIT priority-1 listener turning an allow_delete=true CaptchaType collection into a scalar must still fail closed under validation_groups=false
-        $lateWipeRoot = $wipedFactory->createNamedBuilder('profile', FormType::class, ['items' => [['captcha' => '']]], [
-            'validation_groups' => false,
-        ])
-            ->add('items', \Symfony\Component\Form\Extension\Core\Type\CollectionType::class, [
-                'entry_type' => $wipedItemType::class,
-                'allow_add' => false,
-                'allow_delete' => true,
-            ])
-            ->getForm();
-        $lateWipeItems = $lateWipeRoot->get('items');
         $lateWipeBuilder = $wipedFactory->createNamedBuilder('profile', FormType::class, ['items' => [['captcha' => '']]], [
             'validation_groups' => false,
         ]);
@@ -2777,7 +2767,6 @@ final class CaptchaTypeTest extends TestCase
         }, 1);
         $lateWipeForm = $lateWipeBuilder->add($lateItemsBuilder)->getForm();
         $lateWipeForm->submit(['items' => [['captcha' => '']]]);
-        unset($lateWipeRoot, $lateWipeItems);
         self::assertFalse($lateWipeForm->isValid(), 'Collection wiped to scalar at PRE_SUBMIT priority 1 must still fail closed under validation_groups=false.');
 
         // 21. Type-tagged option signatures prevent UnitEnum vs string collisions in probedTypes
@@ -3689,12 +3678,6 @@ final class CaptchaTypeTest extends TestCase
                     ->add('captcha', CaptchaType::class, ['form_code' => 'billing']);
             }
         };
-        $plainItemType = new class extends \Symfony\Component\Form\AbstractType {
-            public function buildForm(\Symfony\Component\Form\FormBuilderInterface $builder, array $options): void
-            {
-                $builder->add('title', TextType::class, ['required' => false]);
-            }
-        };
         $nullDataOnlyCaptchaType = new class extends \Symfony\Component\Form\AbstractType {
             public function buildForm(\Symfony\Component\Form\FormBuilderInterface $builder, array $options): void
             {
@@ -3709,7 +3692,7 @@ final class CaptchaTypeTest extends TestCase
 
         $factory = Forms::createFormFactoryBuilder()
             ->addExtension(new PreloadedExtension(
-                [$captchaType, $itemWithCaptchaType, $plainItemType, $nullDataOnlyCaptchaType],
+                [$captchaType, $itemWithCaptchaType, $nullDataOnlyCaptchaType],
                 [
                     FormType::class => [$ext],
                     \Symfony\Component\Form\Extension\Core\Type\CollectionType::class => [$ext],
@@ -4239,6 +4222,25 @@ final class CaptchaTypeTest extends TestCase
         $unnamedRendered = $unnamedRootTwig->render('unnamed_root_widget.html.twig', ['form' => $unnamedWildcardForm->createView()]);
         self::assertStringNotContainsString('data-model=', $unnamedRendered, 'Unnamed root CaptchaType with wildcard attr data-model="*" must defer binding to client-side #syncLiveModelBinding().');
         self::assertStringNotContainsString('liveux-captcha__honeypot', $unnamedRendered);
+
+        foreach (['on(change) | *', 'norender | *', 'on(change) | norender', 'on(change)', 'norender|on(change)', 'debounce(300)'] as $spacedWildcardModel) {
+            $spacedUnnamedForm = $factory->createNamedBuilder('', CaptchaType::class, null, [
+                'form_code' => 'contact',
+                'attr' => ['data-model' => $spacedWildcardModel],
+            ])->getForm();
+            $spacedRendered = $unnamedRootTwig->render('unnamed_root_widget.html.twig', ['form' => $spacedUnnamedForm->createView()]);
+            self::assertStringNotContainsString('data-model=', $spacedRendered, sprintf('Unnamed root CaptchaType with pipe-padded or modifier-only attr data-model="%s" must defer binding.', $spacedWildcardModel));
+        }
+
+        $modWidget = new \LiveUX\CaptchaBundle\Twig\Components\CaptchaWidget(new StaticCaptchaSettingsProvider($settings), $altcha);
+        $modWidget->form = 'contact';
+        $modWidget->tokenName = 'contact[captcha]';
+        $modWidget->liveModel = 'norender|on(change)';
+        self::assertSame('on(change)|contact[captcha]', $modWidget->getResolvedLiveModel());
+        $modWidget->liveModel = 'debounce(300)';
+        self::assertSame('debounce(300)|contact[captcha]', $modWidget->getResolvedLiveModel());
+        $modWidget->locale = str_repeat('a', 157);
+        self::assertNull($modWidget->getResolvedTranslationLocale(), 'Oversized locale >= 65 bytes must return null instead of crashing ext-intl locale_parse().');
 
         // 11. Disabled CaptchaType inside form_table_layout.html.twig wraps honeypot inside <tr><td colspan="2"> (no table foster-parenting)
         $disabledHpSettings = new CaptchaSettings(provider: CaptchaProvider::DISABLED, honeypotEnabled: true);

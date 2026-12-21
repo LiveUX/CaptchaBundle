@@ -143,6 +143,22 @@ final class CaptchaDataCollectorTest extends TestCase
         self::assertSame('warning', $collector->getLiveuxProfilerSummary()['status']);
         self::assertSame('settings error', $collector->getLiveuxProfilerSummary()['badge']);
 
+        $emptyMessageProvider = new class implements CaptchaSettingsProviderInterface {
+            public function getSettings(): CaptchaSettings
+            {
+                throw new \RuntimeException('   ');
+            }
+
+            public function clearCache(): void
+            {
+            }
+        };
+        $emptyErrCollector = new CaptchaDataCollector($emptyMessageProvider, new CaptchaProfilerRecorder());
+        $emptyErrCollector->collect(new Request(), new Response());
+        self::assertSame(\RuntimeException::class, $emptyErrCollector->getSettingsError());
+        self::assertSame('warning', $emptyErrCollector->getLiveuxProfilerSummary()['status']);
+        self::assertSame('settings error', $emptyErrCollector->getLiveuxProfilerSummary()['badge']);
+
         $hub = new LiveUXHubDataCollector();
         $throwingSubCollector = new class {
             /**

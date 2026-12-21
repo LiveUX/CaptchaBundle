@@ -1265,6 +1265,111 @@ final class CaptchaBundleCompilationTest extends TestCase
         self::assertInstanceOf($resettableInner::class, $compiledMultiHop->inner->inner);
         self::assertSame(1, $compiledMultiHop->inner->inner->clears);
         self::assertSame(1, $compiledMultiHop->inner->inner->resets, 'Multi-hop renamed inner decorator chain must keep ResetInterface::reset() on the innermost base service.');
+
+        // 5g. Chained container.tag_decorator preserves ResetInterface::reset() on outer tag decorator, and unsupported __call proxy outer stack frame does not double-reset inner provider
+        if (class_exists('Symfony\\Component\\DependencyInjection\\Compiler\\TagDecoratorPass')) {
+            $chainedTagContainer = $this->createBaseContainer();
+            $chainedTagContainer->register('cache.app', ArrayAdapter::class);
+            $chainedTagContainer->register('request_stack', RequestStack::class);
+            $chainedTagContainer->setAlias(RequestStack::class, 'request_stack');
+            $chainedTagContainer->register('services_resetter', $resetterClass)->setPublic(true);
+            $chainedTagContainer->addCompilerPass(new $resetPassClass(), \Symfony\Component\DependencyInjection\Compiler\PassConfig::TYPE_BEFORE_OPTIMIZATION, -32);
+            $chainedTagContainer->register('app.chained_tag_base', $resettableInner::class)
+                ->addTag('app.tag_layer_a')
+                ->addTag('kernel.reset', ['method' => 'reset']);
+            $chainedTagContainer->register('app.chained_tag_mid', $resettableOuter::class)
+                ->setArguments([new \Symfony\Component\DependencyInjection\Reference('.inner')])
+                ->addTag('app.tag_layer_b')
+                ->addTag('kernel.reset', ['method' => 'reset'])
+                ->addTag('container.tag_decorator', ['decorates_tag' => 'app.tag_layer_a'])
+                ->addTag('container.excluded', ['source' => 'by tag "container.tag_decorator"']);
+            $chainedTagContainer->register('app.chained_tag_outer', $resettableOuter::class)
+                ->setArguments([new \Symfony\Component\DependencyInjection\Reference('.inner')])
+                ->addTag('kernel.reset', ['method' => 'reset'])
+                ->addTag('container.tag_decorator', ['decorates_tag' => 'app.tag_layer_b'])
+                ->addTag('container.excluded', ['source' => 'by tag "container.tag_decorator"']);
+            $chainedTagBundle = new CaptchaBundle();
+            $chainedTagBundle->build($chainedTagContainer);
+            $chainedTagExt = $chainedTagBundle->getContainerExtension();
+            self::assertNotNull($chainedTagExt);
+            $chainedTagContainer->registerExtension($chainedTagExt);
+            $chainedTagContainer->loadFromExtension('liveux_captcha', ['settings_provider' => 'app.chained_tag_base']);
+            $chainedTagContainer->addCompilerPass(new class implements CompilerPassInterface {
+                public function process(ContainerBuilder $container): void
+                {
+                    if ($container->hasAlias(CaptchaSettingsProviderInterface::class)) {
+                        $container->getAlias(CaptchaSettingsProviderInterface::class)->setPublic(true);
+                    }
+                }
+            });
+            $chainedTagContainer->compile(true);
+            $compiledChainedTag = $chainedTagContainer->get(CaptchaSettingsProviderInterface::class);
+            self::assertInstanceOf($resettableOuter::class, $compiledChainedTag);
+            $chainedTagResetter = $chainedTagContainer->get('services_resetter');
+            self::assertTrue(method_exists($chainedTagResetter, 'reset'));
+            $chainedTagResetter->reset();
+            self::assertSame(1, $compiledChainedTag->clears);
+            self::assertSame(1, $compiledChainedTag->resets, 'Outer chained container.tag_decorator must preserve non-clearCache kernel.reset methods.');
+            self::assertInstanceOf($resettableOuter::class, $compiledChainedTag->inner);
+            self::assertSame(1, $compiledChainedTag->inner->clears);
+            self::assertSame(1, $compiledChainedTag->inner->resets);
+            self::assertInstanceOf($resettableInner::class, $compiledChainedTag->inner->inner);
+            self::assertSame(1, $compiledChainedTag->inner->inner->clears);
+            self::assertSame(1, $compiledChainedTag->inner->inner->resets);
+        }
+
+        $magicProxy = new class($countingInner) {
+            public function __construct(public readonly object $inner)
+            {
+            }
+
+            /**
+             * @param array<mixed> $args
+             */
+            public function __call(string $name, array $args): mixed
+            {
+                /* @phpstan-ignore method.dynamicName */
+                return $this->inner->{$name}(...$args);
+            }
+        };
+        $proxyStackContainer = $this->createBaseContainer();
+        $proxyStackContainer->register('cache.app', ArrayAdapter::class);
+        $proxyStackContainer->register('request_stack', RequestStack::class);
+        $proxyStackContainer->setAlias(RequestStack::class, 'request_stack');
+        $proxyStackContainer->register('services_resetter', $resetterClass)->setPublic(true);
+        $proxyStackContainer->addCompilerPass(new $resetPassClass(), \Symfony\Component\DependencyInjection\Compiler\PassConfig::TYPE_BEFORE_OPTIMIZATION, -32);
+        $proxyStackContainer->register('app.proxy_stack_inner', $countingInner::class)->setAutoconfigured(false);
+        $proxyInlineOuter = (new \Symfony\Component\DependencyInjection\Definition($magicProxy::class))
+            ->setArguments([new \Symfony\Component\DependencyInjection\Reference('.inner')]);
+        $proxyStackContainer->setDefinition(
+            'app.proxy_stack',
+            (new \Symfony\Component\DependencyInjection\ChildDefinition(''))
+                ->setArguments([$proxyInlineOuter, new \Symfony\Component\DependencyInjection\Reference('app.proxy_stack_inner')])
+                ->addTag('container.stack')
+                ->addTag('kernel.reset', ['method' => 'clearCache']),
+        );
+        $proxyStackBundle = new CaptchaBundle();
+        $proxyStackBundle->build($proxyStackContainer);
+        $proxyStackExt = $proxyStackBundle->getContainerExtension();
+        self::assertNotNull($proxyStackExt);
+        $proxyStackContainer->registerExtension($proxyStackExt);
+        $proxyStackContainer->loadFromExtension('liveux_captcha', ['settings_provider' => 'app.proxy_stack']);
+        $proxyStackContainer->addCompilerPass(new class implements CompilerPassInterface {
+            public function process(ContainerBuilder $container): void
+            {
+                if ($container->hasAlias(CaptchaSettingsProviderInterface::class)) {
+                    $container->getAlias(CaptchaSettingsProviderInterface::class)->setPublic(true);
+                }
+            }
+        });
+        $proxyStackContainer->compile(true);
+        $compiledProxyStack = $proxyStackContainer->get(CaptchaSettingsProviderInterface::class);
+        self::assertInstanceOf($magicProxy::class, $compiledProxyStack);
+        $proxyStackResetter = $proxyStackContainer->get('services_resetter');
+        self::assertTrue(method_exists($proxyStackResetter, 'reset'));
+        $proxyStackResetter->reset();
+        self::assertInstanceOf($countingInner::class, $compiledProxyStack->inner);
+        self::assertSame(1, $compiledProxyStack->inner->clears, 'Unsupported __call proxy outer stack frame must have collapsed clearCache spec stripped so inner resets once.');
     }
 
     private function createBaseContainer(): ContainerBuilder

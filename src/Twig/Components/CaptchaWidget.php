@@ -190,7 +190,14 @@ final class CaptchaWidget
 
         $rawParts = array_map('trim', explode('|', $trimmed));
         $lastPart = array_pop($rawParts);
-        $target = ($lastPart === '' || $lastPart === 'norender' || $lastPart === '*') ? trim($fallbackField) : $lastPart;
+        if (self::isLiveModelModifier($lastPart)) {
+            if ($lastPart !== 'norender') {
+                $rawParts[] = $lastPart;
+            }
+            $target = trim($fallbackField);
+        } else {
+            $target = ($lastPart === '' || $lastPart === '*') ? trim($fallbackField) : $lastPart;
+        }
         if ($target === '') {
             return null;
         }
@@ -201,6 +208,13 @@ final class CaptchaWidget
         ));
 
         return $modifiers === [] ? $target : implode('|', $modifiers) . '|' . $target;
+    }
+
+    private static function isLiveModelModifier(string $segment): bool
+    {
+        return $segment === 'norender'
+            || $segment === 'debounce'
+            || preg_match('/^(?:on|debounce|min_length|max_length|min_value|max_value)\([^)]*\)\z/', $segment) === 1;
     }
 
     public function getTokenField(): string
@@ -292,8 +306,8 @@ final class CaptchaWidget
             return null;
         }
 
-        // Matches Symfony LocaleFallbackProvider::validateLocale() so invalid locale strings never throw HTTP 500.
-        return preg_match('/^[a-z0-9@_\.\-]+\z/i', $clean) === 1 ? $clean : null;
+        // Bound locale length to 64 bytes so ext-intl locale_parse() (ULOC_FULLNAME_CAPACITY=157) and filesystem cache paths never throw HTTP 500.
+        return preg_match('/^[a-z0-9@_\.\-]{1,64}\z/i', $clean) === 1 ? $clean : null;
     }
 
     public function isInlineChallengeEnabled(): bool

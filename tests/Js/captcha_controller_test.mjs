@@ -8339,6 +8339,436 @@ test('External form_attr rebinds after DOMContentLoaded, theme observer tracks h
                     sandbox.getComputedStyle = prevGcs;
                 }
             }
+
+            // (i) LiveComponent render:finished remounts Turnstile after #syncLiveModelOnRebind(false) destroys widget to attach data-model
+            {
+                const prevTurnstile = sandbox.window.turnstile;
+                try {
+                    const renderCalls = [];
+                    sandbox.window.turnstile = {
+                        render: (box, opts) => {
+                            box.childNodes = [{ nodeType: 1 }];
+                            renderCalls.push(opts);
+                            return `ts-live-w${renderCalls.length}`;
+                        },
+                        reset: () => {},
+                        remove: (_id) => {},
+                    };
+                    let liveFormRef = null;
+                    const liveCompRoot = createEl();
+                    liveCompRoot.setAttribute('data-controller', 'live');
+                    const liveHooks = new Map();
+                    liveCompRoot.__component = {
+                        on: (ev, cb) => liveHooks.set(ev, cb),
+                        off: (ev) => liveHooks.delete(ev),
+                    };
+                    const tsLiveEl = createEl(['liveux-captcha']);
+                    tsLiveEl.closest = (sel) => {
+                        if (sel === '[data-controller~="live"]') {
+                            return liveCompRoot;
+                        }
+                        if (sel === 'form') {
+                            return liveFormRef;
+                        }
+                        return null;
+                    };
+                    const tsLiveBox = createEl();
+                    const tsLiveTok = createEl();
+                    tsLiveTok.name = '_captcha_token';
+                    const tsLiveCtrl = new sandbox.CaptchaController(tsLiveEl);
+                    tsLiveCtrl.providerValue = 'turnstile';
+                    tsLiveCtrl.hasSiteKeyValue = true;
+                    tsLiveCtrl.siteKeyValue = '1x00000000000000000000AA';
+                    tsLiveCtrl.hasTurnstileBoxTarget = true;
+                    tsLiveCtrl.turnstileBoxTarget = tsLiveBox;
+                    tsLiveCtrl.hasTokenInputTarget = true;
+                    tsLiveCtrl.tokenInputTarget = tsLiveTok;
+                    tsLiveCtrl.connect();
+                    await new Promise((r) => setTimeout(r, 0));
+                    assert.equal(renderCalls.length, 1);
+                    assert.equal(renderCalls[0]['response-field'], undefined);
+
+                    // LiveComponent re-render wraps widget in <form data-model="*"> and triggers render:finished
+                    liveFormRef = createEl();
+                    liveFormRef.tagName = 'FORM';
+                    liveFormRef.isConnected = true;
+                    liveFormRef.setAttribute('data-model', '*');
+                    liveFormRef.dataset.model = '*';
+                    liveHooks.get('render:finished')();
+                    await new Promise((r) => setTimeout(r, 0));
+                    assert.equal(renderCalls.length, 2, 'Turnstile must remount after acquiring inherited data-model during render:finished');
+                    assert.equal(renderCalls[1]['response-field'], false);
+                    assert.equal(tsLiveCtrl._widgetId, 'ts-live-w2');
+                    tsLiveCtrl.disconnect();
+                } finally {
+                    sandbox.window.turnstile = prevTurnstile;
+                }
+            }
+
+            // (j) Pre-consumed inline challenge updates _boundInlineChallenge so subsequent formValueChanged invalidates old-scope challenge
+            {
+                const prevFetchBound = sandbox.fetch;
+                const boundFetches = [];
+                try {
+                    sandbox.fetch = async (u) => {
+                        boundFetches.push(String(u));
+                        return { ok: false };
+                    };
+                    const nowSec = Math.floor(Date.now() / 1000);
+                    const mkInline = (seed, num) => {
+                        const s = `${seed}?expires=${nowSec + 300}&s=1&`;
+                        const c = crypto.createHash('sha256').update(`${s}${num}`, 'utf8').digest('hex');
+                        return JSON.stringify({ algorithm: 'SHA-256', challenge: c, maxnumber: 50, salt: s, signature: 'c'.repeat(64) });
+                    };
+                    const c1 = mkInline('login11111111111', 2);
+                    const c2 = mkInline('login22222222222', 4);
+                    const bEl = createEl(['liveux-captcha', 'liveux-captcha--mode-auto']);
+                    const bTok = createEl();
+                    const bCtrl = new sandbox.CaptchaController(bEl);
+                    bCtrl.providerValue = 'altcha';
+                    bCtrl.modeValue = 'auto';
+                    bCtrl.formValue = 'login';
+                    bCtrl.hasChallengeValue = true;
+                    bCtrl.challengeValue = c1;
+                    bCtrl.hasChallengeUrlValue = true;
+                    bCtrl.challengeUrlValue = '/_captcha/altcha-challenge?form=login';
+                    bCtrl.hasTokenInputTarget = true;
+                    bCtrl.tokenInputTarget = bTok;
+                    bCtrl.connect();
+                    await bCtrl._solvePromise;
+
+                    // Morph updates challengeValue in DOM before resetNonceValueChanged fires first
+                    bCtrl.challengeValue = c2;
+                    bCtrl.resetNonceValueChanged('nonce-1');
+                    if (bCtrl._solvePromise) {
+                        await bCtrl._solvePromise;
+                    }
+                    bCtrl.challengeValueChanged();
+                    assert.equal(bCtrl._boundInlineChallenge, c2, '_boundInlineChallenge must update when resetNonceValueChanged pre-consumes c2');
+
+                    // Switching formValue from login -> register without replacing c2 must NOT reuse login-scoped c2
+                    bCtrl.formValue = 'register';
+                    bCtrl.formValueChanged('register', 'login');
+                    if (bCtrl._solvePromise) {
+                        await bCtrl._solvePromise;
+                    }
+                    assert.deepEqual(boundFetches, ['/_captcha/altcha-challenge?form=register']);
+                    bCtrl.disconnect();
+                } finally {
+                    sandbox.fetch = prevFetchBound;
+                }
+            }
+
+            // (k) formValueChanged clears Turnstile client error banners/_turnstileFailed, and expired ALTCHA clearing resets verified UI before #setToken events
+            {
+                const tsFormErrEl = createEl(['liveux-captcha', 'liveux-captcha--error']);
+                const tsFormErrMsg = createEl();
+                tsFormErrMsg.textContent = 'Old Turnstile error';
+                tsFormErrMsg.hidden = false;
+                const tsFormErrCtrl = new sandbox.CaptchaController(tsFormErrEl);
+                tsFormErrCtrl.providerValue = 'turnstile';
+                tsFormErrCtrl.formValue = 'login';
+                tsFormErrCtrl.hasMessageTarget = true;
+                tsFormErrCtrl.messageTarget = tsFormErrMsg;
+                tsFormErrCtrl.hasTokenInputTarget = true;
+                tsFormErrCtrl.tokenInputTarget = createEl();
+                tsFormErrCtrl.connect();
+                tsFormErrCtrl._turnstileFailed = true;
+                tsFormErrCtrl._turnstileMissingError = true;
+                tsFormErrEl.classList.add('liveux-captcha--error');
+                tsFormErrMsg.textContent = 'Old Turnstile error';
+                tsFormErrMsg.hidden = false;
+
+                tsFormErrCtrl.formValue = 'register';
+                tsFormErrCtrl.formValueChanged('register', 'login');
+                assert.equal(tsFormErrCtrl._turnstileFailed, false);
+                assert.equal(tsFormErrEl.classList.contains('liveux-captcha--error'), false, 'formValueChanged must clear client Turnstile error class');
+                assert.equal(tsFormErrMsg.textContent, '');
+                tsFormErrCtrl.disconnect();
+
+                const expUiEl = createEl(['liveux-captcha']);
+                const expUiBtn = createEl();
+                const expUiTok = createEl();
+                const expUiCtrl = new sandbox.CaptchaController(expUiEl);
+                expUiCtrl.providerValue = 'altcha';
+                expUiCtrl.modeValue = 'checkbox';
+                expUiCtrl.labelIdleValue = 'Verify';
+                expUiCtrl.statusIdleValue = 'Idle';
+                expUiCtrl.labelVerifiedValue = 'Verified';
+                expUiCtrl.statusVerifiedValue = 'OK';
+                expUiCtrl.hasChallengeUrlValue = true;
+                expUiCtrl.challengeUrlValue = '/_captcha/altcha-challenge';
+                expUiCtrl.hasAltchaButtonTarget = true;
+                expUiCtrl.altchaButtonTarget = expUiBtn;
+                expUiCtrl.hasTokenInputTarget = true;
+                expUiCtrl.tokenInputTarget = expUiTok;
+                expUiCtrl.connect();
+                expUiEl.classList.add('liveux-captcha--verified');
+                expUiBtn.setAttribute('aria-pressed', 'true');
+                expUiTok.value = 'expired-tok';
+                expUiCtrl._tokenExpiresAt = Math.floor(Date.now() / 1000) - 30;
+
+                let verifiedDuringChange = null;
+                let pressedDuringChange = null;
+                expUiTok.dispatchEvent = (ev) => {
+                    expUiTok.listeners.get(ev.type)?.(ev);
+                    return true;
+                };
+                expUiTok.addEventListener('change', () => {
+                    verifiedDuringChange = expUiEl.classList.contains('liveux-captcha--verified');
+                    pressedDuringChange = expUiBtn.getAttribute('aria-pressed');
+                    expUiTok.disabled = true;
+                });
+                assert.equal(await expUiCtrl.solveAltcha(), false);
+                assert.equal(verifiedDuringChange, false, 'Expired ALTCHA token clear must reset verified class before dispatching change');
+                assert.equal(pressedDuringChange, 'false', 'Expired ALTCHA token clear must reset aria-pressed before dispatching change');
+                assert.equal(expUiEl.classList.contains('liveux-captcha--verified'), false);
+                expUiCtrl.disconnect();
+            }
+
+            // (l) Modifier-only/pipe-padded/valueless data-model valueStore resolution, inline-only expired submit passthrough when no fresh challenge exists, and providerValueChanged turnstileBox cleanup
+            {
+                const modLiveRoot = createEl();
+                modLiveRoot.setAttribute('data-controller', 'live');
+                const modHooks = new Map();
+                const validPayload = Buffer.from(JSON.stringify({
+                    algorithm: 'SHA-256',
+                    challenge: 'a'.repeat(64),
+                    number: 1,
+                    salt: `abcd1234abcd1234?expires=${Math.floor(Date.now() / 1000) + 120}&`,
+                    signature: 'b'.repeat(64),
+                })).toString('base64');
+                const modStore = new Map([['contact.captcha', validPayload]]);
+                modLiveRoot.__component = {
+                    on: (ev, cb) => modHooks.set(ev, cb),
+                    off: (ev) => modHooks.delete(ev),
+                    valueStore: {
+                        has: (k) => modStore.has(k),
+                        get: (k) => modStore.get(k),
+                    },
+                };
+                const modEl = createEl(['liveux-captcha']);
+                modEl.closest = (sel) => (sel === '[data-controller~="live"]' ? modLiveRoot : null);
+                const modTok = createEl();
+                modTok.name = 'contact[captcha]';
+                modTok.setAttribute('data-model', 'debounce(300) | norender');
+                modTok.dataset.model = 'debounce(300) | norender';
+                const modCtrl = new sandbox.CaptchaController(modEl);
+                modCtrl.providerValue = 'altcha';
+                modCtrl.modeValue = 'checkbox';
+                modCtrl.hasTokenInputTarget = true;
+                modCtrl.tokenInputTarget = modTok;
+                modCtrl.connect();
+                modTok.value = '';
+                modHooks.get('render:finished')();
+                await new Promise((r) => queueMicrotask(r));
+                assert.equal(modTok.value, validPayload, '#readLiveModelValue must resolve modifier-only pipe-padded data-model to tokenInputTarget.name');
+                modCtrl.disconnect();
+
+                // Inline-only ALTCHA with cleared challengeValue must not deadlock form submit when _tokenExpiresAt passes
+                const noDeadlockForm = createEl();
+                noDeadlockForm.tagName = 'FORM';
+                noDeadlockForm.isConnected = true;
+                const noDeadlockEl = createEl(['liveux-captcha', 'liveux-captcha--mode-auto', 'liveux-captcha--verified']);
+                const noDeadlockTok = createEl();
+                noDeadlockTok.form = noDeadlockForm;
+                const noDeadlockCtrl = new sandbox.CaptchaController(noDeadlockEl);
+                noDeadlockCtrl.providerValue = 'altcha';
+                noDeadlockCtrl.modeValue = 'auto';
+                noDeadlockCtrl.hasChallengeUrlValue = false;
+                noDeadlockCtrl.challengeUrlValue = '';
+                noDeadlockCtrl.hasChallengeValue = false;
+                noDeadlockCtrl.challengeValue = '';
+                noDeadlockCtrl.hasTokenInputTarget = true;
+                noDeadlockCtrl.tokenInputTarget = noDeadlockTok;
+                noDeadlockCtrl.connect();
+                noDeadlockTok.value = validPayload;
+                noDeadlockCtrl._inlineChallengeUsed = false;
+                noDeadlockCtrl._tokenExpiresAt = Math.floor(Date.now() / 1000) - 10;
+                let blockedInlineSubmit = false;
+                noDeadlockForm.listeners.get('submit')({
+                    defaultPrevented: false,
+                    preventDefault() { blockedInlineSubmit = true; this.defaultPrevented = true; },
+                    stopImmediatePropagation() {},
+                });
+                assert.equal(blockedInlineSubmit, false, 'Inline-only ALTCHA without a fresh unused challenge must allow server-side expiry check instead of deadlocking client submit');
+                assert.equal(noDeadlockTok.value, validPayload);
+                noDeadlockCtrl.disconnect();
+
+                // providerValueChanged away from failed Turnstile clears turnstileBoxTarget children
+                let tsFailNodes = [];
+                const tsFailBox = createEl();
+                tsFailBox.replaceChildren = (...nodes) => { tsFailNodes = nodes; };
+                const tsFailEl = createEl(['liveux-captcha']);
+                const prevDocCreateFail = sandbox.document.createElement;
+                sandbox.document.createElement = () => createEl();
+                try {
+                    const tsFailCtrl = new sandbox.CaptchaController(tsFailEl);
+                    tsFailCtrl.providerValue = 'turnstile';
+                    tsFailCtrl.hasSiteKeyValue = false;
+                    tsFailCtrl.siteKeyValue = '';
+                    tsFailCtrl.turnstileErrorValue = 'Failed to load Turnstile';
+                    tsFailCtrl.hasTurnstileBoxTarget = true;
+                    tsFailCtrl.turnstileBoxTarget = tsFailBox;
+                    tsFailCtrl.connect();
+                    assert.equal(tsFailNodes.length, 1);
+                    tsFailCtrl.providerValue = 'disabled';
+                    tsFailCtrl.providerValueChanged();
+                    assert.equal(tsFailNodes.length, 0, 'providerValueChanged must clear turnstileBoxTarget when switching away from turnstile');
+                    tsFailCtrl.disconnect();
+                } finally {
+                    sandbox.document.createElement = prevDocCreateFail;
+                }
+
+                // solveAltcha() refuses to run under non-altcha providers without erasing Turnstile tokens, and providerValueChanged() resets ALTCHA ARIA/targets + strips spent challenges on cache
+                const guardEl = createEl(['liveux-captcha']);
+                const guardTok = createEl();
+                guardTok.value = '0.active-turnstile-token';
+                const guardBtn = createEl();
+                const guardLbl = createEl();
+                const guardCtrl = new sandbox.CaptchaController(guardEl);
+                guardCtrl.providerValue = 'turnstile';
+                guardCtrl.labelIdleValue = 'Verify';
+                guardCtrl.statusIdleValue = 'Idle';
+                guardCtrl.labelVerifiedValue = 'Verified';
+                guardCtrl.statusVerifiedValue = 'OK';
+                guardCtrl.hasTokenInputTarget = true;
+                guardCtrl.tokenInputTarget = guardTok;
+                guardCtrl.hasAltchaButtonTarget = true;
+                guardCtrl.altchaButtonTarget = guardBtn;
+                guardCtrl.hasAltchaLabelTarget = true;
+                guardCtrl.altchaLabelTarget = guardLbl;
+                guardCtrl.connect();
+                guardTok.value = '0.active-turnstile-token';
+                assert.equal(await guardCtrl.solveAltcha(), false, 'solveAltcha() must return false when provider !== altcha');
+                assert.equal(guardTok.value, '0.active-turnstile-token', 'solveAltcha() under turnstile must not erase active Turnstile token');
+
+                guardCtrl.providerValue = 'altcha';
+                guardCtrl.hasChallengeValue = true;
+                guardCtrl.challengeValue = '{"salt":"x","challenge":"y"}';
+                guardEl.setAttribute('data-liveux--captcha-challenge-value', '{"salt":"x","challenge":"y"}');
+                guardBtn.setAttribute('aria-pressed', 'true');
+                guardLbl.textContent = 'Verified';
+                guardCtrl._inlineChallengeSubmitted = true;
+                guardCtrl.providerValue = 'disabled';
+                guardCtrl.providerValueChanged();
+                assert.equal(guardBtn.getAttribute('aria-pressed'), 'false', 'Switching away from altcha must reset altchaButtonTarget aria-pressed');
+                assert.equal(guardLbl.textContent, 'Verify');
+                docListeners.get('turbo:before-cache')();
+                assert.equal(guardCtrl.challengeValue, '', 'Spent inline challenge must be stripped on turbo:before-cache even after provider changed');
+                assert.equal(guardEl.getAttribute('data-liveux--captcha-challenge-value'), null);
+                guardCtrl.disconnect();
+
+                // Unverified hydrated LiveProp on live:connect is cleared instead of deadlocking solveAltcha, and cross-form rebind cancels in-flight _pendingAutoSubmit
+                const hydRoot = createEl();
+                hydRoot.setAttribute('data-controller', 'live');
+                const hydStore = new Map([['captchaToken', 'forged-url-param']]);
+                const hydComp = {
+                    on: () => {},
+                    off: () => {},
+                    valueStore: { has: (k) => hydStore.has(k), get: (k) => hydStore.get(k) },
+                };
+                const hydEl = createEl(['liveux-captcha']);
+                hydEl.closest = (sel) => (sel === '[data-controller~="live"]' ? hydRoot : null);
+                const hydTok = createEl();
+                hydTok.name = 'captchaToken';
+                hydTok.dataset.model = 'norender|captchaToken';
+                hydTok.setAttribute('data-model', 'norender|captchaToken');
+                hydTok.dispatchEvent = (ev) => {
+                    if (ev.type === 'input') {
+                        hydStore.set('captchaToken', hydTok.value);
+                    }
+                    return true;
+                };
+                const hydCtrl = new sandbox.CaptchaController(hydEl);
+                hydCtrl.providerValue = 'altcha';
+                hydCtrl.modeValue = 'checkbox';
+                hydCtrl.hasTokenInputTarget = true;
+                hydCtrl.tokenInputTarget = hydTok;
+                hydCtrl.connect();
+                // SetValueOntoModelFieldsPlugin writes URL-hydrated value before firing live:connect
+                hydTok.value = 'forged-url-param';
+                hydRoot.__component = hydComp;
+                hydRoot.listeners.get('live:connect')({ target: hydRoot, detail: { component: hydComp } });
+                assert.equal(hydTok.value, '', 'live:connect must flush unverified hydrated tokenInput value when _lastSolvedToken is empty');
+                assert.equal(hydStore.get('captchaToken'), '', 'live:connect must flush unverified hydrated valueStore entry');
+                hydCtrl.disconnect();
+
+                // Rebinding formAttr from form-a to form-b during in-flight solveAltcha must never auto-submit form-b
+                const formA = createEl();
+                formA.tagName = 'FORM';
+                formA.isConnected = true;
+                formA.setAttribute('id', 'form-a');
+                const formB = createEl();
+                formB.tagName = 'FORM';
+                formB.isConnected = true;
+                formB.setAttribute('id', 'form-b');
+                let formBSubmits = 0;
+                formB.requestSubmit = () => { formBSubmits += 1; };
+                formsById.set('form-a', formA);
+                formsById.set('form-b', formB);
+                try {
+                    let finishInFlightSolve = null;
+                    const rbEl = createEl(['liveux-captcha', 'liveux-captcha--mode-invisible']);
+                    const rbTok = createEl();
+                    rbTok.setAttribute('form', 'form-a');
+                    const rbCtrl = new sandbox.CaptchaController(rbEl);
+                    rbCtrl.providerValue = 'altcha';
+                    rbCtrl.modeValue = 'invisible';
+                    rbCtrl.hasTokenInputTarget = true;
+                    rbCtrl.tokenInputTarget = rbTok;
+                    rbCtrl.solveAltcha = () => new Promise((res) => { finishInFlightSolve = res; });
+                    rbCtrl.connect();
+                    assert.equal(rbCtrl._form, formA);
+
+                    formA.listeners.get('submit')({
+                        defaultPrevented: false,
+                        preventDefault() { this.defaultPrevented = true; },
+                        stopImmediatePropagation() {},
+                    });
+                    assert.equal(rbCtrl._pendingAutoSubmit, true);
+
+                    // Rebind to form-b while solveAltcha is still in flight
+                    rbTok.setAttribute('form', 'form-b');
+                    docListeners.get('turbo:morph')();
+                    assert.equal(rbCtrl._form, formB);
+                    assert.equal(rbCtrl._pendingAutoSubmit, false, 'Rebinding to a different form must cancel _pendingAutoSubmit');
+                    finishInFlightSolve(true);
+                    await new Promise((r) => setTimeout(r, 0));
+                    assert.equal(formBSubmits, 0, 'form-b must never be auto-submitted after form-a initiated solveAltcha');
+                    rbCtrl.disconnect();
+                } finally {
+                    formsById.delete('form-a');
+                    formsById.delete('form-b');
+                }
+
+                // _onTurboMorphElement restores idle ALTCHA label/status when hadAltchaError was active on surviving permanent body
+                const permAltEl = createEl(['liveux-captcha', 'liveux-captcha--error']);
+                const permAltLbl = createEl();
+                const permAltSt = createEl();
+                const permAltCtrl = new sandbox.CaptchaController(permAltEl);
+                permAltCtrl.providerValue = 'altcha';
+                permAltCtrl.modeValue = 'checkbox';
+                permAltCtrl.labelIdleValue = 'Verify';
+                permAltCtrl.statusIdleValue = 'Ready';
+                permAltCtrl.labelErrorValue = 'Failed - Retry';
+                permAltCtrl.statusErrorValue = 'Network error';
+                permAltCtrl.hasAltchaLabelTarget = true;
+                permAltCtrl.altchaLabelTarget = permAltLbl;
+                permAltCtrl.hasAltchaStatusTarget = true;
+                permAltCtrl.altchaStatusTarget = permAltSt;
+                permAltCtrl.hasTokenInputTarget = true;
+                permAltCtrl.tokenInputTarget = createEl();
+                permAltCtrl.connect();
+                permAltCtrl._altchaError = true;
+                permAltLbl.textContent = 'Failed - Retry';
+                permAltSt.textContent = 'Network error';
+                permAltEl.listeners.get('turbo:morph-element')({ target: permAltEl });
+                await new Promise((r) => queueMicrotask(r));
+                assert.equal(permAltLbl.textContent, 'Verify', 'Clean turbo:morph-element must reset surviving ALTCHA error label to idle');
+                assert.equal(permAltSt.textContent, 'Ready', 'Clean turbo:morph-element must reset surviving ALTCHA error status to idle');
+                permAltCtrl.disconnect();
+            }
         }
     }
 });

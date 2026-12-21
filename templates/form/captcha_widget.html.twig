@@ -52,7 +52,9 @@
         {%- set root_form = form -%}
         {%- set has_field_data_model = attr['data-model'] is defined and attr['data-model'] is not same as(false) -%}
         {%- set raw_field_model = (has_field_data_model and attr['data-model'] is not same as(true) and attr['data-model'] is not same as(null)) ? ((attr['data-model'] ~ '')|trim) : '' -%}
-        {%- set is_wildcard_field_model = raw_field_model == '' or raw_field_model == '*' or raw_field_model == 'norender' or (raw_field_model ends with '|*') or (raw_field_model ends with '|') or (raw_field_model ends with '|norender') -%}
+        {%- set field_model_target = (raw_field_model|split('|')|last)|trim -%}
+        {%- set field_model_fn = (field_model_target|split('(')|first)|trim -%}
+        {%- set is_wildcard_field_model = field_model_target == '' or field_model_target == '*' or field_model_target == 'norender' or field_model_target == 'debounce' or ('(' in field_model_target and field_model_target ends with ')' and field_model_fn in ['on', 'debounce', 'min_length', 'max_length', 'min_value', 'max_value']) -%}
         {%- set is_live_form = (captcha_in_live_form|default(false)) or (captcha_live_form is defined and captcha_live_form.active) or has_field_data_model -%}
         {%- for _ in 0..16 -%}
             {%- if root_form.parent is not null -%}

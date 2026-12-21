@@ -235,20 +235,15 @@ final class CaptchaVerifierTest extends TestCase
 
         $overrideToken = $this->solveChallenge($altcha->createChallenge(5000, 'api_contact'));
         self::assertNotNull($overrideToken);
-        $prevMethodOverride = \Symfony\Component\HttpFoundation\Request::getHttpMethodParameterOverride();
-        \Symfony\Component\HttpFoundation\Request::enableHttpMethodParameterOverride();
-        try {
-            $overriddenPostReq = \Symfony\Component\HttpFoundation\Request::create(
-                '/api/contact?_captcha_token=' . rawurlencode($overrideToken),
-                'POST',
-                server: ['CONTENT_TYPE' => 'text/plain', 'HTTP_X_HTTP_METHOD_OVERRIDE' => 'GET'],
-                content: '{"email":"attacker@test.local"}',
-            );
-            self::assertNotNull($apiVerifier->verifyRequest($overriddenPostReq, 'api_contact'), 'Real POST overridden to GET with a JSON body must not accept _captcha_token from query parameters.');
-        } finally {
-            $overrideProp = new \ReflectionProperty(\Symfony\Component\HttpFoundation\Request::class, 'httpMethodParameterOverride');
-            $overrideProp->setValue(null, $prevMethodOverride);
-        }
+        $overriddenPostReq = new class(['_captcha_token' => $overrideToken], [], [], [], [], ['REQUEST_METHOD' => 'POST', 'CONTENT_TYPE' => 'text/plain'], '{"email":"attacker@test.local"}') extends \Symfony\Component\HttpFoundation\Request {
+            public function getMethod(): string
+            {
+                return 'GET';
+            }
+        };
+        self::assertSame('POST', $overriddenPostReq->getRealMethod());
+        self::assertSame('GET', $overriddenPostReq->getMethod());
+        self::assertNotNull($apiVerifier->verifyRequest($overriddenPostReq, 'api_contact'), 'Real POST overridden to GET with a JSON body must not accept _captcha_token from query parameters.');
     }
 
     /**
