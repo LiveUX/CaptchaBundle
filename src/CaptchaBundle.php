@@ -9,6 +9,7 @@ use LiveUX\CaptchaBundle\Contract\CaptchaSettingsProviderInterface;
 use LiveUX\CaptchaBundle\Controller\AltchaChallengeController;
 use LiveUX\CaptchaBundle\DataCollector\CaptchaDataCollector;
 use LiveUX\CaptchaBundle\DependencyInjection\Compiler\LiveUXProfilerHubPass;
+use LiveUX\CaptchaBundle\DependencyInjection\Compiler\SettingsProviderResetPass;
 use LiveUX\CaptchaBundle\DependencyInjection\Configuration;
 use LiveUX\CaptchaBundle\Enum\CaptchaProvider;
 use LiveUX\CaptchaBundle\EventSubscriber\LiveComponentRenderSubscriber;
@@ -25,6 +26,7 @@ use LiveUX\CaptchaBundle\Twig\Components\CaptchaWidget;
 use Symfony\Component\AssetMapper\AssetMapperInterface;
 use Symfony\Component\Config\Definition\Builder\ArrayNodeDefinition;
 use Symfony\Component\Config\Definition\Configurator\DefinitionConfigurator;
+use Symfony\Component\Config\Definition\Exception\InvalidConfigurationException;
 use Symfony\Component\Console\Command\Command;
 use Symfony\Component\DependencyInjection\Compiler\PassConfig;
 use Symfony\Component\DependencyInjection\ContainerBuilder;
@@ -53,13 +55,15 @@ final class CaptchaBundle extends AbstractBundle
     {
         parent::build($container);
         $container->addCompilerPass(new LiveUXProfilerHubPass(), PassConfig::TYPE_BEFORE_OPTIMIZATION, 10);
+        $container->addCompilerPass(new SettingsProviderResetPass(true), PassConfig::TYPE_BEFORE_OPTIMIZATION, -31);
+        $container->addCompilerPass(new SettingsProviderResetPass(false), PassConfig::TYPE_BEFORE_REMOVING);
     }
 
     public function configure(DefinitionConfigurator $definition): void
     {
         /** @var ArrayNodeDefinition $targetRoot */
         $targetRoot = $definition->rootNode();
-        (new Configuration())->configureRootNode($targetRoot);
+        (new Configuration(self::extractContainerFromConfigurator($definition)))->configureRootNode($targetRoot);
     }
 
     public function prependExtension(ContainerConfigurator $container, ContainerBuilder $builder): void
@@ -78,19 +82,17 @@ final class CaptchaBundle extends AbstractBundle
         $altchaCfg = is_array($config['altcha'] ?? null) ? $config['altcha'] : [];
         $turnstileCfg = is_array($config['turnstile'] ?? null) ? $config['turnstile'] : [];
 
-        $providerValue = is_string($config['provider'] ?? null) && trim($config['provider']) !== ''
-            ? trim($config['provider'])
-            : CaptchaProvider::DISABLED->value;
+        $providerValue = self::stringOrStandaloneEnv($config['provider'] ?? null, CaptchaProvider::DISABLED->value, 'provider', $builder);
         // Preserve %env(...)% placeholders as strings so Symfony resolves the provider at runtime instead of baking DISABLED into cache.
-        $provider = Configuration::isEnvPlaceholder($providerValue)
+        $provider = Configuration::isEnvPlaceholder($providerValue, $builder)
             ? $providerValue
             : (CaptchaProvider::tryFrom($providerValue) ?? CaptchaProvider::DISABLED);
-        $altchaDifficulty = self::intOrEnvPlaceholder($altchaCfg['difficulty'] ?? null, 20000);
-        $altchaTtl = self::intOrEnvPlaceholder($altchaCfg['ttl'] ?? null, 600);
+        $altchaDifficulty = self::intOrEnvPlaceholder($altchaCfg['difficulty'] ?? null, 20000, 'altcha.difficulty', $builder);
+        $altchaTtl = self::intOrEnvPlaceholder($altchaCfg['ttl'] ?? null, 600, 'altcha.ttl', $builder);
         $altchaHmacNamespace = is_string($altchaCfg['hmac_namespace'] ?? null) && trim($altchaCfg['hmac_namespace']) !== ''
             ? trim($altchaCfg['hmac_namespace'])
             : 'liveux_captcha_altcha_hmac_v1';
-        $altchaInlineChallenge = self::boolOrEnvPlaceholder($altchaCfg['inline_challenge'] ?? null, true);
+        $altchaInlineChallenge = self::boolOrEnvPlaceholder($altchaCfg['inline_challenge'] ?? null, true, 'altcha.inline_challenge', $builder);
 
         $turnstileSiteKey = is_string($turnstileCfg['site_key'] ?? null) && trim($turnstileCfg['site_key']) !== ''
             ? trim($turnstileCfg['site_key'])
@@ -98,40 +100,38 @@ final class CaptchaBundle extends AbstractBundle
         $turnstileSecretKey = is_string($turnstileCfg['secret_key'] ?? null) && trim($turnstileCfg['secret_key']) !== ''
             ? trim($turnstileCfg['secret_key'])
             : null;
-        $turnstileTimeout = self::floatOrEnvPlaceholder($turnstileCfg['timeout'] ?? null, 5.0);
+        $turnstileTimeout = self::floatOrEnvPlaceholder($turnstileCfg['timeout'] ?? null, 5.0, 'turnstile.timeout', $builder);
         $turnstileAllowedHostnames = [];
         if (is_array($turnstileCfg['allowed_hostnames'] ?? null)) {
             foreach ($turnstileCfg['allowed_hostnames'] as $host) {
                 if (is_string($host) && trim($host) !== '') {
+                    self::assertStandaloneEnvIfPresent($host, 'turnstile.allowed_hostnames', $builder);
                     $turnstileAllowedHostnames[] = trim($host);
                 }
             }
             $turnstileAllowedHostnames = array_values(array_unique($turnstileAllowedHostnames));
         }
-        $turnstileEnforceAction = self::boolOrEnvPlaceholder($turnstileCfg['enforce_action'] ?? null, false);
+        $turnstileEnforceAction = self::boolOrEnvPlaceholder($turnstileCfg['enforce_action'] ?? null, false, 'turnstile.enforce_action', $builder);
 
-        $cachePool = self::serviceIdFromConfig($config['cache_pool'] ?? null, 'cache.app', 'cache_pool');
-        $lockFactoryId = self::nullableServiceIdFromConfig($config['lock_factory'] ?? null, 'lock_factory');
-        $rateLimiterId = self::nullableServiceIdFromConfig($config['rate_limiter'] ?? null, 'rate_limiter');
+        $cachePool = self::serviceIdFromConfig($config['cache_pool'] ?? null, 'cache.app', 'cache_pool', $builder);
+        $lockFactoryId = self::nullableServiceIdFromConfig($config['lock_factory'] ?? null, 'lock_factory', $builder);
+        $rateLimiterId = self::nullableServiceIdFromConfig($config['rate_limiter'] ?? null, 'rate_limiter', $builder);
 
-        $tokenField = is_string($config['token_field'] ?? null) && trim($config['token_field']) !== ''
-            ? trim($config['token_field'])
-            : '_captcha_token';
-        $honeypotField = is_string($config['honeypot_field'] ?? null) && trim($config['honeypot_field']) !== ''
-            ? trim($config['honeypot_field'])
-            : '_hp_website';
+        $tokenField = self::stringOrStandaloneEnv($config['token_field'] ?? null, '_captcha_token', 'token_field', $builder);
+        $honeypotField = self::stringOrStandaloneEnv($config['honeypot_field'] ?? null, '_hp_website', 'honeypot_field', $builder);
 
         $enabledForms = [];
         if (is_array($config['enabled_forms'] ?? null)) {
             foreach ($config['enabled_forms'] as $formCode) {
                 if (is_string($formCode) && trim($formCode) !== '') {
+                    self::assertStandaloneEnvIfPresent($formCode, 'enabled_forms', $builder);
                     $enabledForms[] = trim($formCode);
                 }
             }
             $enabledForms = array_values(array_unique($enabledForms));
         }
 
-        $honeypotEnabled = self::boolOrEnvPlaceholder($config['honeypot_enabled'] ?? null, true);
+        $honeypotEnabled = self::boolOrEnvPlaceholder($config['honeypot_enabled'] ?? null, true, 'honeypot_enabled', $builder);
 
         $services = $container->services();
 
@@ -152,6 +152,7 @@ final class CaptchaBundle extends AbstractBundle
             $config['settings_provider'] ?? null,
             StaticCaptchaSettingsProvider::class,
             'settings_provider',
+            $builder,
         );
 
         $services->alias(CaptchaSettingsProviderInterface::class, $customSettingsProvider);
@@ -199,10 +200,10 @@ final class CaptchaBundle extends AbstractBundle
             ->arg('$rateLimiter', $rateLimiterRef);
 
         $widgetCfg = is_array($config['widget'] ?? null) ? $config['widget'] : [];
-        $defaultMode = is_string($widgetCfg['mode'] ?? null) ? $widgetCfg['mode'] : 'checkbox';
-        $defaultSkin = is_string($widgetCfg['skin'] ?? null) ? $widgetCfg['skin'] : 'default';
-        $defaultTheme = is_string($widgetCfg['theme'] ?? null) ? $widgetCfg['theme'] : 'auto';
-        $defaultTurnstileSize = is_string($widgetCfg['turnstile_size'] ?? null) ? $widgetCfg['turnstile_size'] : 'normal';
+        $defaultMode = self::stringOrStandaloneEnv($widgetCfg['mode'] ?? null, 'checkbox', 'widget.mode', $builder);
+        $defaultSkin = self::stringOrStandaloneEnv($widgetCfg['skin'] ?? null, 'default', 'widget.skin', $builder);
+        $defaultTheme = self::stringOrStandaloneEnv($widgetCfg['theme'] ?? null, 'auto', 'widget.theme', $builder);
+        $defaultTurnstileSize = self::stringOrStandaloneEnv($widgetCfg['turnstile_size'] ?? null, 'normal', 'widget.turnstile_size', $builder);
 
         $services->get(CaptchaWidget::class)
             ->arg('$tokenField', $tokenField)
@@ -218,9 +219,10 @@ final class CaptchaBundle extends AbstractBundle
             $normalizedSeen = [];
             foreach ($config['login_routes'] as $route => $formCode) {
                 if (is_string($route) && trim($route) !== '' && is_string($formCode) && trim($formCode) !== '') {
+                    self::assertStandaloneEnvIfPresent($formCode, 'login_routes', $builder);
                     $cleanRoute = trim($route);
                     $cleanFormCode = trim($formCode);
-                    if (!Configuration::isEnvPlaceholder($cleanFormCode)) {
+                    if (!Configuration::isEnvPlaceholder($cleanFormCode, $builder)) {
                         $normalizedKey = str_starts_with($cleanRoute, '/')
                             ? LoginCaptchaSubscriber::normalizePath($cleanRoute)
                             : $cleanRoute;
@@ -527,15 +529,22 @@ final class CaptchaBundle extends AbstractBundle
 
     private static function resolveContainerValue(ContainerBuilder $builder, mixed $value): mixed
     {
-        if (!is_string($value) || !str_contains($value, '%')) {
-            return $value;
+        $current = $value;
+        $seen = [];
+        while (is_string($current) && preg_match('/^%([^%\s]+)%\z/', $current, $matches) === 1) {
+            $paramName = $matches[1];
+            if (str_starts_with($paramName, 'env(') || isset($seen[$paramName]) || !$builder->hasParameter($paramName)) {
+                return $current;
+            }
+            $seen[$paramName] = true;
+            try {
+                $current = $builder->getParameter($paramName);
+            } catch (\Throwable) {
+                return $current;
+            }
         }
 
-        try {
-            return $builder->getParameterBag()->resolveValue($value);
-        } catch (\Throwable) {
-            return $value;
-        }
+        return $current;
     }
 
     /**
@@ -611,48 +620,87 @@ final class CaptchaBundle extends AbstractBundle
         $builder->prependExtensionConfig('twig', $twigConfig);
     }
 
-    private static function boolOrEnvPlaceholder(mixed $value, bool $default): bool|string
+    private static function extractContainerFromConfigurator(DefinitionConfigurator $definition): ?ContainerBuilder
     {
-        if (is_bool($value) || (is_string($value) && Configuration::isEnvPlaceholder($value))) {
+        try {
+            $loaderProp = new \ReflectionProperty(DefinitionConfigurator::class, 'loader');
+            $loader = $loaderProp->getValue($definition);
+            if (!is_object($loader)) {
+                return null;
+            }
+            for ($rc = new \ReflectionObject($loader); $rc !== false; $rc = $rc->getParentClass()) {
+                if ($rc->hasProperty('container')) {
+                    $container = $rc->getProperty('container')->getValue($loader);
+
+                    return $container instanceof ContainerBuilder ? $container : null;
+                }
+            }
+
+            return null;
+        } catch (\Throwable) {
+            return null;
+        }
+    }
+
+    private static function assertStandaloneEnvIfPresent(mixed $value, string $optionPath, ?ContainerBuilder $builder = null): void
+    {
+        if (is_string($value) && Configuration::containsEnvPlaceholder($value, $builder) && !Configuration::isEnvPlaceholder($value, $builder)) {
+            throw new InvalidConfigurationException(sprintf('Option "liveux_captcha.%s" expects a standalone %%env(...)%% placeholder without surrounding text or concatenation.', $optionPath));
+        }
+    }
+
+    private static function stringOrStandaloneEnv(mixed $value, string $default, string $optionPath, ?ContainerBuilder $builder = null): string
+    {
+        self::assertStandaloneEnvIfPresent($value, $optionPath, $builder);
+
+        return is_string($value) && trim($value) !== '' ? trim($value) : $default;
+    }
+
+    private static function boolOrEnvPlaceholder(mixed $value, bool $default, string $optionPath, ?ContainerBuilder $builder = null): bool|string
+    {
+        self::assertStandaloneEnvIfPresent($value, $optionPath, $builder);
+        if (is_bool($value) || (is_string($value) && Configuration::isEnvPlaceholder($value, $builder))) {
             return $value;
         }
 
         return $value !== null ? (bool) $value : $default;
     }
 
-    private static function intOrEnvPlaceholder(mixed $value, int $default): int|string
+    private static function intOrEnvPlaceholder(mixed $value, int $default, string $optionPath, ?ContainerBuilder $builder = null): int|string
     {
-        if (is_int($value) || (is_string($value) && Configuration::isEnvPlaceholder($value))) {
+        self::assertStandaloneEnvIfPresent($value, $optionPath, $builder);
+        if (is_int($value) || (is_string($value) && Configuration::isEnvPlaceholder($value, $builder))) {
             return $value;
         }
 
         return is_numeric($value) ? (int) $value : $default;
     }
 
-    private static function floatOrEnvPlaceholder(mixed $value, float $default): float|string
+    private static function floatOrEnvPlaceholder(mixed $value, float $default, string $optionPath, ?ContainerBuilder $builder = null): float|string
     {
-        if (is_float($value) || (is_string($value) && Configuration::isEnvPlaceholder($value))) {
+        self::assertStandaloneEnvIfPresent($value, $optionPath, $builder);
+        if (is_float($value) || (is_string($value) && Configuration::isEnvPlaceholder($value, $builder))) {
             return $value;
         }
 
         return is_numeric($value) ? (float) $value : $default;
     }
 
-    private static function serviceIdFromConfig(mixed $value, string $default, string $optionName): string
+    private static function serviceIdFromConfig(mixed $value, string $default, string $optionName, ?ContainerBuilder $builder = null): string
     {
-        $resolved = self::nullableServiceIdFromConfig($value, $optionName);
+        $resolved = self::nullableServiceIdFromConfig($value, $optionName, $builder);
 
         return $resolved ?? $default;
     }
 
-    private static function nullableServiceIdFromConfig(mixed $value, string $optionName): ?string
+    private static function nullableServiceIdFromConfig(mixed $value, string $optionName, ?ContainerBuilder $builder = null): ?string
     {
         if (!is_string($value) || trim($value) === '') {
             return null;
         }
 
         $clean = trim($value);
-        if (Configuration::containsEnvPlaceholder($clean)) {
+        if (Configuration::containsEnvPlaceholder($clean, $builder)) {
             throw new \InvalidArgumentException(sprintf('Option "liveux_captcha.%s" expects a compile-time service ID, not a runtime %%env(...)%% placeholder.', $optionName));
         }
 

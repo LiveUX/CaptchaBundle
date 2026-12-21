@@ -35,7 +35,7 @@ final readonly class LoginCaptchaSubscriber implements EventSubscriberInterface
     private ?string $honeypotField;
 
     /**
-     * @param array<string, mixed> $routeFormMap maps Symfony route names or check_path URLs to CAPTCHA form codes
+     * @param array<int|string, mixed> $routeFormMap maps Symfony route names or check_path URLs to CAPTCHA form codes
      */
     public function __construct(
         private CaptchaVerifier $captchaVerifier,
@@ -52,9 +52,15 @@ final readonly class LoginCaptchaSubscriber implements EventSubscriberInterface
 
         $normalized = [];
         foreach ($routeFormMap as $routeOrPath => $formCode) {
+            if (!is_string($routeOrPath)) {
+                throw new \InvalidArgumentException('login_routes must map non-empty route names or URL paths to form codes, not numeric keys.');
+            }
             $key = trim($routeOrPath);
             if ($key === '') {
                 continue;
+            }
+            if (ctype_digit($key)) {
+                throw new \InvalidArgumentException('login_routes must map non-empty route names or URL paths to form codes, not numeric keys.');
             }
             if (str_starts_with($key, '/')) {
                 $key = self::normalizePath($key);
@@ -135,31 +141,39 @@ final readonly class LoginCaptchaSubscriber implements EventSubscriberInterface
                 return $this->routeFormMap[$route];
             }
 
-            // Support Symfony localized routes (e.g. "app_login.tr" even when request locale is region-qualified like "tr_TR").
-            $routeLocale = $request->attributes->get('_locale');
-            $rawLocales = array_filter([
-                $request->getLocale(),
-                is_string($routeLocale) ? $routeLocale : '',
-            ]);
-            $candidates = [];
-            foreach ($rawLocales as $loc) {
-                $segments = preg_split('/[_-]/', $loc, -1, \PREG_SPLIT_NO_EMPTY) ?: [];
-                for ($len = count($segments); $len >= 1; --$len) {
-                    $slice = array_slice($segments, 0, $len);
-                    $underscore = implode('_', $slice);
-                    $hyphen = implode('-', $slice);
-                    $candidates[] = $underscore;
-                    if ($hyphen !== $underscore) {
-                        $candidates[] = $hyphen;
+            if (str_contains($route, '.')) {
+                // Support Symfony localized routes (e.g. "app_login.tr" even when request locale is region-qualified like "tr_TR").
+                $routeLocale = $request->attributes->get('_locale');
+                $rawLocales = array_filter(
+                    [
+                        $request->getLocale(),
+                        is_string($routeLocale) ? $routeLocale : '',
+                    ],
+                    static fn (string $value): bool => $value !== '',
+                );
+                $candidates = [];
+                foreach ($rawLocales as $loc) {
+                    if (strlen($loc) > 64) {
+                        continue;
+                    }
+                    $segments = array_slice(preg_split('/[_-]/', $loc, 9, \PREG_SPLIT_NO_EMPTY) ?: [], 0, 8);
+                    for ($len = count($segments); $len >= 1; --$len) {
+                        $slice = array_slice($segments, 0, $len);
+                        $underscore = implode('_', $slice);
+                        $hyphen = implode('-', $slice);
+                        $candidates[] = $underscore;
+                        if ($hyphen !== $underscore) {
+                            $candidates[] = $hyphen;
+                        }
                     }
                 }
-            }
-            foreach (array_unique($candidates) as $locale) {
-                $localeSuffix = '.' . $locale;
-                if (str_ends_with($route, $localeSuffix)) {
-                    $baseRoute = substr($route, 0, -strlen($localeSuffix));
-                    if ($baseRoute !== '' && isset($this->routeFormMap[$baseRoute])) {
-                        return $this->routeFormMap[$baseRoute];
+                foreach (array_unique($candidates) as $locale) {
+                    $localeSuffix = '.' . $locale;
+                    if (str_ends_with($route, $localeSuffix)) {
+                        $baseRoute = substr($route, 0, -strlen($localeSuffix));
+                        if ($baseRoute !== '' && isset($this->routeFormMap[$baseRoute])) {
+                            return $this->routeFormMap[$baseRoute];
+                        }
                     }
                 }
             }

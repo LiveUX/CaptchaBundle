@@ -335,6 +335,8 @@ Place `<twig:LiveUX:CaptchaWidget />` inside any `<form>` tag:
 | `honeypotLiveModel` | `string\|null` | `null` | Symfony UX LiveComponent property name for the honeypot value. |
 | `resetToken` | `bool` | `false` | Emits a fresh `resetNonce` so the Stimulus controller resets a spent token. |
 | `serverError` | `string\|null` | `null` | Server-side error message kept visible inside the widget across LiveComponent re-renders. |
+| `ariaLabelledby` | `string\|null` | `null` | Space-separated element IDs labeling the widget group (`role="group"`). Set automatically when `CaptchaType` renders a label. |
+| `ariaDescribedby` | `string\|null` | `null` | Space-separated element IDs describing the widget group (`role="group"`), such as Symfony Form `help` and validation error elements. |
 
 ---
 

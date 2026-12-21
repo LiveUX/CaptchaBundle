@@ -342,19 +342,14 @@ final readonly class CaptchaVerifier
         $realIsQuery = \in_array($request->getRealMethod(), ['GET', 'HEAD', 'OPTIONS', 'TRACE'], true);
         $isQueryMethod = $realIsQuery
             || ($request->request->count() === 0 && \in_array($request->getMethod(), ['GET', 'HEAD'], true));
-        if ($essence === 'multipart/form-data' && ($request->request->count() > 0 || $request->files->count() > 0) && $isJsonFormat) {
-            $sourceBag = $realIsQuery ? $request->query : $request->request;
+        if ($essence === 'multipart/form-data' && ($request->request->count() > 0 || $request->files->count() > 0)) {
+            $defaultBag = $isQueryMethod ? $request->query : $request->request;
+            $jsonBag = $realIsQuery ? $request->query : $request->request;
 
-            return $this->inspectMultipartJsonOverride($request, $sourceBag->all(), $sourceBag, $multipartBoundary);
+            return $this->inspectMultipartJsonOverride($request, $defaultBag->all(), $defaultBag, $jsonBag->all(), $multipartBoundary, $isJsonFormat);
         }
         if (!$this->isJsonRequest($request, $essence, $isJsonFormat)) {
-            $sourceBag = $isQueryMethod ? $request->query : $request->request;
-
-            return [
-                'payload' => $sourceBag->all(),
-                'unreadableJson' => false,
-                'scannedBag' => $sourceBag,
-            ];
+            return $this->inspectPotentialJsonBody($request, $isQueryMethod, $realIsQuery, $essence);
         }
 
         // Never pull tokens from query parameters on real POST JSON requests even if X-HTTP-Method-Override rewrites getMethod().
@@ -397,8 +392,11 @@ final readonly class CaptchaVerifier
             ];
         }
         if (!is_string($content) || strlen($content) > self::MAX_JSON_BYTES) {
-            $trimmedPrefix = is_string($content) ? ltrim($content) : '';
-            $looksJson = $trimmedPrefix === '' || str_starts_with($trimmedPrefix, '{') || $this->looksLikeJsonObjectFallback($form);
+            $trimmedPrefix = is_string($content) ? ltrim($content, " \t\r\n") : '';
+            $looksJson = $trimmedPrefix === ''
+                || str_starts_with($trimmedPrefix, '{')
+                || str_starts_with($trimmedPrefix, '[')
+                || $this->looksLikeJsonObjectFallback($form);
 
             return [
                 'payload' => $fallback,
@@ -412,8 +410,13 @@ final readonly class CaptchaVerifier
 
         try {
             $data = json_decode($content, true, 512, \JSON_THROW_ON_ERROR);
-        } catch (\JsonException) {
-            $looksJson = str_starts_with(ltrim($content), '{');
+        } catch (\JsonException $e) {
+            $trimmedContent = ltrim($content, " \t\r\n");
+            $looksJson = str_starts_with($trimmedContent, '{')
+                || (
+                    str_starts_with($trimmedContent, '[')
+                    && !($e->getCode() !== \JSON_ERROR_DEPTH && $isFormUrlEncoded && !$realIsQuery && $request->request->count() > 0)
+                );
 
             return [
                 'payload' => $fallback,
@@ -434,8 +437,85 @@ final readonly class CaptchaVerifier
     }
 
     /**
+     * Inspects a bounded body prefix on non-JSON-typed routes so raw JSON object or array bodies are decoded
+     * consistently with Symfony Request::getPayload() and Request::toArray() regardless of HTTP method or Content-Type.
+     *
+     * @return array{payload: array<mixed>, unreadableJson: bool, scannedBag: ?object}
+     */
+    private function inspectPotentialJsonBody(Request $request, bool $isQueryMethod, bool $realIsQuery, string $essence): array
+    {
+        $defaultBag = $isQueryMethod ? $request->query : $request->request;
+        $defaultForm = $defaultBag->all();
+        $jsonFormBag = $realIsQuery ? $request->query : $request->request;
+        $jsonForm = $jsonFormBag->all();
+
+        $lengthCheck = $this->validateContentLength($request, true);
+        if (!$lengthCheck['valid']) {
+            return ['payload' => [], 'unreadableJson' => true, 'scannedBag' => null];
+        }
+
+        try {
+            $stream = $request->getContent(true);
+            if (!is_resource($stream)) {
+                return ['payload' => $jsonForm, 'unreadableJson' => true, 'scannedBag' => $jsonFormBag];
+            }
+            $content = stream_get_contents($stream, self::MAX_JSON_BYTES + 1);
+        } catch (\Throwable) {
+            return ['payload' => $jsonForm, 'unreadableJson' => true, 'scannedBag' => $jsonFormBag];
+        }
+
+        if (!is_string($content)) {
+            return ['payload' => $jsonForm, 'unreadableJson' => true, 'scannedBag' => $jsonFormBag];
+        }
+        if ($content === '') {
+            return ['payload' => $defaultForm, 'unreadableJson' => false, 'scannedBag' => $defaultBag];
+        }
+
+        $trimmed = ltrim($content, " \t\r\n");
+        if ($trimmed === '') {
+            if ($lengthCheck['oversized'] || strlen($content) > self::MAX_JSON_BYTES) {
+                return ['payload' => $jsonForm, 'unreadableJson' => true, 'scannedBag' => $jsonFormBag];
+            }
+
+            return ['payload' => $defaultForm, 'unreadableJson' => false, 'scannedBag' => $defaultBag];
+        }
+        if ($trimmed[0] !== '{' && $trimmed[0] !== '[') {
+            return ['payload' => $defaultForm, 'unreadableJson' => false, 'scannedBag' => $defaultBag];
+        }
+        if ($lengthCheck['oversized'] || strlen($content) > self::MAX_JSON_BYTES) {
+            return ['payload' => $jsonForm, 'unreadableJson' => true, 'scannedBag' => $jsonFormBag];
+        }
+
+        try {
+            $data = json_decode($content, true, 512, \JSON_THROW_ON_ERROR);
+        } catch (\JsonException $e) {
+            if (
+                $trimmed[0] === '['
+                && $e->getCode() !== \JSON_ERROR_DEPTH
+                && $essence === 'application/x-www-form-urlencoded'
+                && !$realIsQuery
+                && $request->request->count() > 0
+            ) {
+                return ['payload' => $defaultForm, 'unreadableJson' => false, 'scannedBag' => $defaultBag];
+            }
+
+            return ['payload' => $jsonForm, 'unreadableJson' => true, 'scannedBag' => $jsonFormBag];
+        }
+
+        if (!is_array($data)) {
+            return ['payload' => $defaultForm, 'unreadableJson' => false, 'scannedBag' => $defaultBag];
+        }
+
+        return [
+            'payload' => $this->mergeFormAndJsonPayload($jsonForm, $data),
+            'unreadableJson' => false,
+            'scannedBag' => null,
+        ];
+    }
+
+    /**
      * Checks whether an oversized (> 64 KB) application/x-www-form-urlencoded body on a _format=json route carries
-     * a JSON object, including when PHP max_input_nesting_level drops the leading '{' key from $_POST.
+     * a JSON object or array, including when PHP max_input_nesting_level drops the leading key from $_POST.
      *
      * @param array<mixed> $form
      */
@@ -462,9 +542,9 @@ final readonly class CaptchaVerifier
             return false;
         }
 
-        $trimmedPrefix = ltrim($prefix);
+        $trimmedPrefix = ltrim($prefix, " \t\r\n");
 
-        return $trimmedPrefix === '' || str_starts_with($trimmedPrefix, '{');
+        return $trimmedPrefix === '' || str_starts_with($trimmedPrefix, '{') || str_starts_with($trimmedPrefix, '[');
     }
 
     /**
@@ -557,16 +637,23 @@ final readonly class CaptchaVerifier
     }
 
     /**
-     * Inspects a bounded stream prefix when a _format=json route receives multipart/form-data with populated
-     * request/files bags, so raw JSON bodies in PSR-7 bridges or synthetic requests cannot bypass checks while
-     * real PHP-FPM uploads (empty php://input) and genuine multipart streams pass through untouched.
+     * Inspects a bounded stream prefix when a route receives multipart/form-data with populated request/files bags,
+     * so raw JSON bodies in PSR-7 bridges or synthetic requests cannot bypass checks while real PHP-FPM uploads
+     * (empty php://input) and genuine multipart streams pass through untouched.
      *
-     * @param array<mixed> $form
+     * @param array<mixed> $defaultForm
+     * @param array<mixed> $jsonForm
      *
      * @return array{payload: array<mixed>, unreadableJson: bool, scannedBag: ?object}
      */
-    private function inspectMultipartJsonOverride(Request $request, array $form, object $sourceBag, string $boundary): array
-    {
+    private function inspectMultipartJsonOverride(
+        Request $request,
+        array $defaultForm,
+        object $defaultBag,
+        array $jsonForm,
+        string $boundary,
+        bool $isJsonFormat,
+    ): array {
         if (!$this->validateContentLength($request, false)['valid']) {
             return ['payload' => [], 'unreadableJson' => true, 'scannedBag' => null];
         }
@@ -585,25 +672,30 @@ final readonly class CaptchaVerifier
             return ['payload' => [], 'unreadableJson' => true, 'scannedBag' => null];
         }
         if ($content === '') {
-            return ['payload' => $form, 'unreadableJson' => false, 'scannedBag' => $sourceBag];
+            return ['payload' => $defaultForm, 'unreadableJson' => false, 'scannedBag' => $defaultBag];
         }
 
         $trimmed = ltrim($content, " \t\r\n");
+        $isJsonStart = $trimmed !== '' && ($trimmed[0] === '{' || $trimmed[0] === '[');
         $lineEnd = strlen($content) > self::MAX_JSON_BYTES ? '\r?\n' : '(?:\r?\n|\z)';
         if (
             $trimmed !== ''
-            && $trimmed[0] !== '{'
+            && !$isJsonStart
             && $boundary !== ''
             && preg_match('/(?:^|\r?\n)--' . preg_quote($boundary, '/') . '(?:--)?[ \t]*' . $lineEnd . '/', $content) === 1
         ) {
-            return ['payload' => $form, 'unreadableJson' => false, 'scannedBag' => $sourceBag];
+            return ['payload' => $defaultForm, 'unreadableJson' => false, 'scannedBag' => $defaultBag];
+        }
+
+        if (!$isJsonFormat && $trimmed !== '' && !$isJsonStart) {
+            return ['payload' => $defaultForm, 'unreadableJson' => false, 'scannedBag' => $defaultBag];
         }
 
         if (strlen($content) > self::MAX_JSON_BYTES) {
             return ['payload' => [], 'unreadableJson' => true, 'scannedBag' => null];
         }
         if ($trimmed === '') {
-            return ['payload' => $form, 'unreadableJson' => false, 'scannedBag' => $sourceBag];
+            return ['payload' => $defaultForm, 'unreadableJson' => false, 'scannedBag' => $defaultBag];
         }
 
         try {
@@ -617,7 +709,7 @@ final readonly class CaptchaVerifier
         }
 
         return [
-            'payload' => $this->mergeFormAndJsonPayload($form, $data),
+            'payload' => $this->mergeFormAndJsonPayload($jsonForm, $data),
             'unreadableJson' => false,
             'scannedBag' => null,
         ];
@@ -657,8 +749,12 @@ final readonly class CaptchaVerifier
         }
 
         $firstKey = array_key_first($form);
+        if (!is_string($firstKey)) {
+            return false;
+        }
+        $trimmedKey = ltrim($firstKey, " \t\r\n");
 
-        return is_string($firstKey) && str_starts_with(ltrim($firstKey), '{');
+        return str_starts_with($trimmedKey, '{') || str_starts_with($trimmedKey, '[');
     }
 
     private function hasExplicitJsonContentType(Request $request, string $essence): bool
@@ -679,10 +775,6 @@ final readonly class CaptchaVerifier
 
     private function isJsonRequest(Request $request, string $essence, bool $isJsonFormat): bool
     {
-        if ($essence === 'multipart/form-data' && ($request->request->count() > 0 || $request->files->count() > 0)) {
-            return false;
-        }
-
         return $this->hasExplicitJsonContentType($request, $essence) || $isJsonFormat;
     }
 

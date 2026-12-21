@@ -1,9 +1,9 @@
 {% extends '@WebProfiler/Profiler/layout.html.twig' %}
 
 {% block toolbar %}
-    {% set liveux_hub_active = (profile is defined and profile and profile.hasCollector('liveux')) or (templates is defined and templates.liveux is defined) %}
+    {% set liveux_hub_active = templates is defined ? (templates.liveux is defined) : (profile is defined and profile and profile.hasCollector('liveux')) %}
     {% if not liveux_hub_active and collector is defined and collector %}
-        {% set status_color = collector.failedCount > 0 ? 'red' : ((collector.lockoutFallback or collector.settingsError) ? 'yellow' : (collector.passedCount > 0 ? 'green' : '')) %}
+        {% set status_color = collector.failedCount > 0 ? 'red' : ((collector.lockoutFallback or collector.settingsError is not null) ? 'yellow' : (collector.passedCount > 0 ? 'green' : '')) %}
 
         {% set icon %}
             <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/><path d="m9 12 2 2 4-4"/></svg>
@@ -31,9 +31,9 @@
 {% endblock %}
 
 {% block menu %}
-    {% set liveux_hub_active = (profile is defined and profile and profile.hasCollector('liveux')) or (templates is defined and templates.liveux is defined) %}
+    {% set liveux_hub_active = templates is defined ? (templates.liveux is defined) : (profile is defined and profile and profile.hasCollector('liveux')) %}
     {% if not liveux_hub_active and collector is defined and collector %}
-        <span class="label {{ collector.failedCount > 0 ? 'label-status-error' : ((collector.lockoutFallback or collector.settingsError) ? 'label-status-warning' : '') }}">
+        <span class="label {{ collector.failedCount > 0 ? 'label-status-error' : ((collector.lockoutFallback or collector.settingsError is not null) ? 'label-status-warning' : '') }}">
             <span class="icon">
                 <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/><path d="m9 12 2 2 4-4"/></svg>
             </span>
@@ -46,9 +46,10 @@
 {% endblock %}
 
 {% block panel %}
+    {% if collector is defined and collector %}
     <h2>LiveUX CaptchaBundle</h2>
 
-    {% if collector.settingsError %}
+    {% if collector.settingsError is not null %}
         <div class="card-block" style="border-left: 4px solid #ef4444; padding: 10px 14px; margin-bottom: 16px; background: rgba(239, 68, 68, 0.08);">
             <strong>Settings Provider Error:</strong> {{ collector.settingsError }}
         </div>
@@ -153,5 +154,6 @@
                 {% endfor %}
             </tbody>
         </table>
+    {% endif %}
     {% endif %}
 {% endblock %}

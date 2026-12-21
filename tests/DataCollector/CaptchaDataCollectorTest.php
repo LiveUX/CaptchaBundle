@@ -228,4 +228,145 @@ final class CaptchaDataCollectorTest extends TestCase
         self::assertSame('true', $normalized['metrics'][0]['value']);
         self::assertSame('false', $normalized['metrics'][1]['value']);
     }
+
+    public function testProfilerTemplatesHandleNullCollectorsSuffixlessPanelTemplatesZeroVersionsAndInactiveHub(): void
+    {
+        $loader = new \Twig\Loader\FilesystemLoader();
+        $loader->addPath(\dirname(__DIR__, 2) . '/templates', 'LiveUXCaptcha');
+        $loader->addPath(\dirname(__DIR__, 2) . '/templates');
+        $memLoader = new \Twig\Loader\ArrayLoader([
+            '@WebProfiler/Profiler/layout.html.twig' => '{% block toolbar %}{% endblock %}{% block menu %}{% endblock %}{% block panel %}{% endblock %}',
+            '@WebProfiler/Profiler/toolbar_item.html.twig' => '<div class="tb-item" data-status="{{ status }}">{{ icon|raw }}{{ text|raw }}</div>',
+        ]);
+        $twig = new \Twig\Environment(new \Twig\Loader\ChainLoader([$memLoader, $loader]));
+        $twig->addFunction(new \Twig\TwigFunction('url', static fn (string $route): string => '/' . $route));
+
+        $hubTpl = $twig->load('@LiveUXCaptcha/profiler/liveux_hub.html.twig');
+        $captchaTpl = $twig->load('@LiveUXCaptcha/profiler/captcha.html.twig');
+
+        $profile = new \Symfony\Component\HttpKernel\Profiler\Profile('tok123');
+        $captchaCollector = new CaptchaDataCollector(
+            new StaticCaptchaSettingsProvider(new CaptchaSettings(provider: CaptchaProvider::ALTCHA, enabledForms: ['login'])),
+            new CaptchaProfilerRecorder(),
+        );
+        $captchaCollector->collect(new Request(), new Response());
+        $profile->addCollector($captchaCollector);
+
+        // 1. Null collector (with truthy profile or null profile) must emit empty toolbar/menu and safe empty panel without RuntimeError
+        self::assertSame('', trim($hubTpl->renderBlock('toolbar', ['profile' => $profile, 'collector' => null])));
+        self::assertSame('', trim($hubTpl->renderBlock('toolbar', ['profile' => null, 'collector' => null])));
+        self::assertSame('', trim($hubTpl->renderBlock('menu', ['profile' => $profile, 'collector' => null])));
+        self::assertSame('', trim($hubTpl->renderBlock('menu', ['profile' => null, 'collector' => null])));
+        self::assertStringContainsString('No LiveUX bundle collectors', $hubTpl->renderBlock('panel', ['profile' => $profile, 'collector' => null]));
+
+        // 2. Suffix-less panel template name (without .html.twig) and literal version "0" render cleanly
+        $zeroVerCollector = new class extends \Symfony\Component\HttpKernel\DataCollector\DataCollector {
+            public function collect(Request $request, Response $response, ?\Throwable $exception = null): void
+            {
+            }
+
+            public function getName(): string
+            {
+                return 'liveux_zero';
+            }
+
+            /**
+             * @return array<string, mixed>
+             */
+            public function getLiveuxProfilerSummary(): array
+            {
+                return [
+                    'label' => 'ZeroBundle',
+                    'version' => '0',
+                    'status' => 'normal',
+                ];
+            }
+        };
+        $profile->addCollector($zeroVerCollector);
+        $hub = new LiveUXHubDataCollector([
+            ['id' => 'liveux_captcha', 'label' => 'Captcha', 'template' => '@LiveUXCaptcha/profiler/captcha', 'priority' => 60],
+            ['id' => 'liveux_zero', 'label' => 'ZeroBundle', 'template' => '@LiveUXCaptcha/profiler/captcha', 'priority' => 50],
+        ]);
+        $toolbarHtml = $hubTpl->renderBlock('toolbar', ['profile' => $profile, 'collector' => $hub]);
+        self::assertStringContainsString('<small>v0</small>', $toolbarHtml);
+        $panelHtml = $hubTpl->renderBlock('panel', ['profile' => $profile, 'collector' => $hub]);
+        self::assertStringContainsString('LiveUX CaptchaBundle', $panelHtml);
+
+        // 3. Stored profile having "liveux" collector while active templates map omits "liveux" must still render liveux_captcha toolbar/menu
+        $profile->addCollector($hub);
+        $templatesWithoutHub = ['liveux_captcha' => '@LiveUXCaptcha/profiler/captcha.html.twig'];
+        self::assertStringContainsString('captcha', $captchaTpl->renderBlock('toolbar', [
+            'profile' => $profile,
+            'collector' => $captchaCollector,
+            'templates' => $templatesWithoutHub,
+        ]));
+        self::assertStringContainsString('LiveUX Captcha', $captchaTpl->renderBlock('menu', [
+            'profile' => $profile,
+            'collector' => $captchaCollector,
+            'templates' => $templatesWithoutHub,
+        ]));
+
+        // 4. Uninstalled sub-collector in stored profile (missing from templates map) is skipped cleanly instead of throwing LoaderError
+        $hubWithUninstalled = new LiveUXHubDataCollector([
+            ['id' => 'liveux_captcha', 'label' => 'Captcha', 'template' => '@LiveUXCaptcha/profiler/captcha.html.twig', 'priority' => 60],
+            ['id' => 'liveux_zero', 'label' => 'RemovedBundle', 'template' => '@RemovedLiveUXBundle/profiler/missing.html.twig', 'priority' => 90],
+        ]);
+        $activeTemplates = [
+            'liveux' => '@LiveUXCaptcha/profiler/liveux_hub.html.twig',
+            'liveux_captcha' => '@LiveUXCaptcha/profiler/captcha.html.twig',
+        ];
+        $filteredPanelHtml = $hubTpl->renderBlock('panel', [
+            'profile' => $profile,
+            'collector' => $hubWithUninstalled,
+            'templates' => $activeTemplates,
+        ]);
+        self::assertStringContainsString('1 bundle', $filteredPanelHtml);
+        self::assertStringNotContainsString('RemovedBundle', $filteredPanelHtml);
+
+        // 5. Literal "0" settingsError renders alert card and yellow toolbar/menu status, and captcha panel guards null collector
+        $zeroErrProvider = new class implements CaptchaSettingsProviderInterface {
+            public function getSettings(): CaptchaSettings
+            {
+                throw new \RuntimeException('0');
+            }
+
+            public function clearCache(): void
+            {
+            }
+        };
+        $zeroErrCollector = new CaptchaDataCollector($zeroErrProvider, new CaptchaProfilerRecorder());
+        $zeroErrCollector->collect(new Request(), new Response());
+        self::assertSame('0', $zeroErrCollector->getSettingsError());
+        self::assertStringContainsString('data-status="yellow"', $captchaTpl->renderBlock('toolbar', [
+            'collector' => $zeroErrCollector,
+            'templates' => $templatesWithoutHub,
+        ]));
+        self::assertStringContainsString('label-status-warning', $captchaTpl->renderBlock('menu', [
+            'collector' => $zeroErrCollector,
+            'templates' => $templatesWithoutHub,
+        ]));
+        self::assertStringContainsString('Settings Provider Error:', $captchaTpl->renderBlock('panel', [
+            'collector' => $zeroErrCollector,
+        ]));
+        self::assertSame('', trim($captchaTpl->renderBlock('panel', ['collector' => null])));
+
+        // 6. Sub-panel template without {% block panel %} renders cleanly in liveux_hub.html.twig without Twig Error
+        $loaderWithBlockless = new \Twig\Loader\ChainLoader([
+            new \Twig\Loader\ArrayLoader([
+                'blockless_sub_panel.html.twig' => '{# toolbar-only collector template without block panel #}',
+            ]),
+            new \Twig\Loader\FilesystemLoader(\dirname(__DIR__, 2) . '/templates'),
+        ]);
+        $twigWithBlockless = new \Twig\Environment($loaderWithBlockless, ['strict_variables' => true]);
+        $twigWithBlockless->addFunction(new \Twig\TwigFunction('url', static fn (string $route): string => '/' . $route));
+        $hubWithBlockless = new LiveUXHubDataCollector([
+            ['id' => 'liveux_zero', 'label' => 'ToolbarOnly', 'template' => 'blockless_sub_panel.html.twig', 'priority' => 50],
+        ]);
+        $blocklessHtml = $twigWithBlockless->load('profiler/liveux_hub.html.twig')->renderBlock('panel', [
+            'profile' => $profile,
+            'collector' => $hubWithBlockless,
+            'templates' => ['liveux_zero' => 'blockless_sub_panel.html.twig'],
+        ]);
+        self::assertStringContainsString('ZeroBundle', $blocklessHtml);
+    }
 }

@@ -66,7 +66,7 @@ final class CaptchaType extends AbstractType
                 return;
             }
 
-            $rootForm = $form->getRoot();
+            $rootForm = CaptchaFormTypeExtension::resolveSubmitRoot($form);
             CaptchaFormTypeExtension::markCaptchaMountedOnRoot($rootForm);
 
             $request = $this->requestStack->getCurrentRequest();
@@ -255,9 +255,13 @@ final class CaptchaType extends AbstractType
         while ($rootForm->getParent() !== null) {
             $rootForm = $rootForm->getParent();
         }
-        $inLiveForm = $this->isLiveComponentRootForm($rootForm);
+        $rootView = $view;
+        while ($rootView->parent instanceof FormView) {
+            $rootView = $rootView->parent;
+        }
+        $inLiveForm = $this->isLiveComponentRootForm($rootForm, $rootView);
         $view->vars['captcha_in_live_form'] = $inLiveForm;
-        $view->vars['captcha_live_form'] = new CaptchaLiveFormProbe($inLiveForm, $rootForm, $this);
+        $view->vars['captcha_live_form'] = new CaptchaLiveFormProbe($inLiveForm, $rootForm, $this, $rootView);
 
         $key = self::checkedKey($form, $formCode);
         $currentRequest = $this->requestStack->getCurrentRequest();
@@ -342,9 +346,9 @@ final class CaptchaType extends AbstractType
     /**
      * @internal
      */
-    public function isLiveComponentRootForm(FormInterface $rootForm): bool
+    public function isLiveComponentRootForm(?FormInterface $rootForm, ?FormView $rootView = null): bool
     {
-        if (self::$detectingLiveForm) {
+        if (self::$detectingLiveForm || ($rootForm === null && $rootView === null)) {
             return false;
         }
 
@@ -371,7 +375,7 @@ final class CaptchaType extends AbstractType
                 }
                 try {
                     $component = $mounted->getComponent();
-                    if (is_object($component) && self::matchesLiveComponentForm($component, $rootForm)) {
+                    if (is_object($component) && self::matchesLiveComponentForm($component, $rootForm, $rootView)) {
                         return true;
                     }
                 } catch (\Throwable) {
@@ -385,7 +389,7 @@ final class CaptchaType extends AbstractType
         return false;
     }
 
-    private static function matchesLiveComponentForm(object $component, FormInterface $rootForm): bool
+    private static function matchesLiveComponentForm(object $component, ?FormInterface $rootForm, ?FormView $rootView = null): bool
     {
         if (
             !method_exists($component, 'submitFormOnRender')
@@ -404,26 +408,48 @@ final class CaptchaType extends AbstractType
         [$hasFormProp, $componentForm] = self::readHierarchyProperty($reflection, $component, 'form');
         if ($hasFormProp) {
             if ($componentForm instanceof FormInterface) {
-                return $componentForm === $rootForm;
+                if ($rootForm !== null) {
+                    return $componentForm === $rootForm;
+                }
+                [, $componentFormView] = self::readHierarchyProperty($reflection, $component, 'formView');
+
+                return $rootView !== null && $componentFormView instanceof FormView && $componentFormView === $rootView;
             }
 
-            // A real ComponentWithFormTrait always sets $form before calling createView().
-            // If $form is null (for example mounted with a pre-built FormView), do not match unrelated forms by name.
+            [, $componentFormView] = self::readHierarchyProperty($reflection, $component, 'formView');
+            if ($rootView !== null && $componentFormView instanceof FormView) {
+                return $componentFormView === $rootView;
+            }
+
+            // A real ComponentWithFormTrait sets $form or $formView before rendering.
+            // Do not match unrelated forms by name when neither object matches.
+            return false;
+        }
+
+        $expectedName = $rootForm !== null
+            ? $rootForm->getName()
+            : ($rootView !== null && is_string($rootView->vars['name'] ?? null) ? $rootView->vars['name'] : null);
+        if ($expectedName === null) {
             return false;
         }
 
         [$hasNameProp, $componentFormName] = self::readHierarchyProperty($reflection, $component, 'formName');
         if ($hasNameProp && is_string($componentFormName)) {
-            return $componentFormName === $rootForm->getName();
+            return $componentFormName === $expectedName;
         }
 
         // Never call getFormName() when ComponentWithFormTrait::$formView is still null: getFormName() invokes getFormView() -> createView().
         [$hasViewProp, $componentFormView] = self::readHierarchyProperty($reflection, $component, 'formView');
-        if ($hasViewProp && $componentFormView === null) {
-            return false;
+        if ($hasViewProp) {
+            if ($componentFormView === null) {
+                return false;
+            }
+            if ($rootView !== null && $componentFormView instanceof FormView) {
+                return $componentFormView === $rootView;
+            }
         }
 
-        return $component->getFormName() === $rootForm->getName();
+        return $component->getFormName() === $expectedName;
     }
 
     /**

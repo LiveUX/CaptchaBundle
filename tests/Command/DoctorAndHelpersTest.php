@@ -336,5 +336,90 @@ final class DoctorAndHelpersTest extends TestCase
         $normalized = (string) preg_replace('/\s+/', ' ', $tester->getDisplay());
         self::assertStringContainsString('Failed to load CAPTCHA settings', $normalized);
         self::assertStringContainsString('Database connection refused', $normalized);
+
+        // Conflicting normalized login_routes entries (whitespace-padded or path-normalized, even when provider is DISABLED) must fail doctor
+        foreach ([
+            CaptchaProvider::ALTCHA,
+            CaptchaProvider::DISABLED,
+        ] as $conflictProvider) {
+            $conflictCmd = new DoctorCommand(
+                new StaticCaptchaSettingsProvider(new CaptchaSettings(provider: $conflictProvider, enabledForms: ['form_a', 'form_b'])),
+                new AltchaService('f4a9c2e81b7d0365a8e4c1902b7f6d31', new ArrayAdapter(), 600),
+                loginRoutes: [
+                    '/login' => 'form_a',
+                    ' /login ' => 'form_b',
+                    '/auth/check/' => 'form_a',
+                    '/auth/sub/../check' => 'form_b',
+                ],
+            );
+            $conflictTester = new CommandTester($conflictCmd);
+            self::assertSame(Command::FAILURE, $conflictTester->execute(['--skip-self-test' => true]));
+            $conflictDisplay = (string) preg_replace('/\s+/', ' ', $conflictTester->getDisplay());
+            self::assertStringContainsString('Conflicting normalized login_routes', $conflictDisplay);
+            self::assertStringContainsString('/login ("form_a" vs "form_b")', $conflictDisplay);
+            self::assertStringContainsString('/auth/check ("form_a" vs "form_b")', $conflictDisplay);
+        }
+
+        // Numeric login_routes keys (e.g. runtime %env(...)% resolving to digits) fail doctor and throw InvalidArgumentException in LoginCaptchaSubscriber
+        $numericKeyCmd = new DoctorCommand(
+            new StaticCaptchaSettingsProvider(new CaptchaSettings(provider: CaptchaProvider::DISABLED)),
+            new AltchaService('f4a9c2e81b7d0365a8e4c1902b7f6d31', new ArrayAdapter(), 600),
+            loginRoutes: [123 => 'login', ' 456 ' => 'login'],
+        );
+        $numericTester = new CommandTester($numericKeyCmd);
+        self::assertSame(Command::FAILURE, $numericTester->execute(['--skip-self-test' => true]));
+        $numericDisplay = (string) preg_replace('/\s+/', ' ', $numericTester->getDisplay());
+        self::assertStringContainsString('Numeric login_routes keys are invalid', $numericDisplay);
+
+        foreach ([
+            [123 => 'login'],
+            [' 456 ' => 'login'],
+        ] as $badLoginMap) {
+            try {
+                new \LiveUX\CaptchaBundle\EventSubscriber\LoginCaptchaSubscriber(
+                    new \LiveUX\CaptchaBundle\Service\CaptchaVerifier(
+                        new StaticCaptchaSettingsProvider(new CaptchaSettings()),
+                        new AltchaService('f4a9c2e81b7d0365a8e4c1902b7f6d31', new ArrayAdapter(), 600),
+                        new TurnstileService(),
+                    ),
+                    new \Symfony\Component\HttpFoundation\RequestStack(),
+                    $badLoginMap,
+                );
+                self::fail('Expected InvalidArgumentException for numeric login_routes key.');
+            } catch (\InvalidArgumentException $e) {
+                self::assertStringContainsString('numeric keys', $e->getMessage());
+            }
+        }
+
+        // Oversized locale strings (e.g. 16 KB Accept-Language header) must not cause O(N^2) memory amplification in LoginCaptchaSubscriber
+        $dosReqStack = new \Symfony\Component\HttpFoundation\RequestStack();
+        $dosReq = \Symfony\Component\HttpFoundation\Request::create('/login_check', 'POST', ['_username' => 'u', '_password' => 'p']);
+        $dosReq->setLocale('aaaa' . str_repeat('_a', 8192));
+        $dosReq->attributes->set('_route', 'app_login_check.en');
+        $dosReq->attributes->set('_locale', 'en_US');
+        $dosReqStack->push($dosReq);
+
+        $dosSubscriber = new \LiveUX\CaptchaBundle\EventSubscriber\LoginCaptchaSubscriber(
+            new \LiveUX\CaptchaBundle\Service\CaptchaVerifier(
+                new StaticCaptchaSettingsProvider(new CaptchaSettings(provider: CaptchaProvider::ALTCHA, enabledForms: ['login'])),
+                new AltchaService('f4a9c2e81b7d0365a8e4c1902b7f6d31', new ArrayAdapter(), 600),
+                new TurnstileService(),
+            ),
+            $dosReqStack,
+            ['app_login_check' => 'login'],
+        );
+        $passport = new \Symfony\Component\Security\Http\Authenticator\Passport\Passport(
+            new \Symfony\Component\Security\Http\Authenticator\Passport\Badge\UserBadge('u', static fn () => null),
+            new \Symfony\Component\Security\Http\Authenticator\Passport\Credentials\PasswordCredentials('p'),
+        );
+        $authenticator = $this->createStub(\Symfony\Component\Security\Http\Authenticator\AuthenticatorInterface::class);
+        $memBefore = memory_get_usage(false);
+        try {
+            $dosSubscriber->onCheckPassport(new \Symfony\Component\Security\Http\Event\CheckPassportEvent($authenticator, $passport));
+            self::fail('Expected CustomUserMessageAuthenticationException for missing CAPTCHA token on localized login route.');
+        } catch (\Symfony\Component\Security\Core\Exception\CustomUserMessageAuthenticationException) {
+            $memDelta = memory_get_usage(false) - $memBefore;
+            self::assertLessThan(1024 * 1024, $memDelta, 'Oversized request locale must be ignored in O(1) memory while still matching valid _locale.');
+        }
     }
 }

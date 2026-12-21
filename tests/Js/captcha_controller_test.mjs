@@ -7423,4 +7423,727 @@ test('External form_attr rebinds after DOMContentLoaded, theme observer tracks h
 
     // index.html Turnstile playground must reserve compact height via data-liveux--captcha-turnstile-size-value
     assert.match(pgHtml, /root\.setAttribute\('data-liveux--captcha-turnstile-size-value',\s*state\.tsSize\);/);
+
+    // Regression: LiveComponent render:finished preserves active serverErrorValue without auto-solving ALTCHA,
+    // _onReset guards _cachedForTurbo and external formAttr containers, pre-connect theme/mode sync cleanly on clobbered forms,
+    // and Turnstile teardown paths null _widgetId before turnstile.remove()
+    {
+        // 1. _onLiveRenderFinished preserves serverErrorValue across cleared-token resets and repeated identical server errors
+        let liveSolveCalls = 0;
+        const liveForm = createEl();
+        liveForm.tagName = 'FORM';
+        liveForm.isConnected = true;
+        const liveWidget = createEl(['liveux-captcha', 'liveux-captcha--mode-auto']);
+        const liveToken = createEl();
+        liveToken.form = liveForm;
+        liveToken.dataset.model = 'norender|captchaToken';
+        liveToken.setAttribute('data-model', 'norender|captchaToken');
+        const liveMsg = createEl();
+        liveMsg.hidden = true;
+        const liveRoot = createEl();
+        liveRoot.setAttribute('data-controller', 'live');
+        const liveCallbacks = new Map();
+        liveRoot.__component = {
+            on: (name, cb) => liveCallbacks.set(name, cb),
+            off: (name) => liveCallbacks.delete(name),
+            getData: () => '',
+        };
+        liveWidget.closest = (sel) => {
+            if (sel === 'form') {
+                return liveForm;
+            }
+            if (sel === '[data-controller~="live"]') {
+                return liveRoot;
+            }
+            return null;
+        };
+
+        const liveCtrl = new sandbox.CaptchaController(liveWidget);
+        liveCtrl.providerValue = 'altcha';
+        liveCtrl.hasModeValue = true;
+        liveCtrl.modeValue = 'auto';
+        liveCtrl.hasChallengeUrlValue = true;
+        liveCtrl.challengeUrlValue = '/altcha-challenge';
+        liveCtrl.hasTokenInputTarget = true;
+        liveCtrl.tokenInputTarget = liveToken;
+        liveCtrl.hasMessageTarget = true;
+        liveCtrl.messageTarget = liveMsg;
+        liveCtrl.hasServerErrorValue = true;
+        liveCtrl.serverErrorValue = '';
+        liveCtrl.solveAltcha = async () => {
+            liveSolveCalls += 1;
+            return true;
+        };
+        liveCtrl.connect();
+
+        // Simulate solved state followed by LiveAction clearing token and setting serverError without resetNonce
+        liveToken.value = '';
+        liveCtrl._lastSolvedToken = 'previously-solved-tok';
+        liveWidget.classList.add('liveux-captcha--verified');
+        liveCtrl.serverErrorValue = 'Security verification is invalid or expired.';
+        liveCtrl.serverErrorValueChanged(liveCtrl.serverErrorValue);
+        liveCallbacks.get('render:finished')();
+        await new Promise((r) => queueMicrotask(r));
+
+        assert.equal(liveSolveCalls, 0, '_onLiveRenderFinished reset must not auto-solve ALTCHA while serverErrorValue is active');
+        assert.equal(liveCtrl._hasActiveServerError, true);
+        assert.equal(liveWidget.classList.contains('liveux-captcha--error'), true);
+        assert.equal(liveMsg.textContent, 'Security verification is invalid or expired.');
+        assert.equal(liveMsg.hidden, false);
+        assert.equal(typeof liveForm.listeners.get('focusin'), 'function', 'focusin must remain armed for next user interaction');
+
+        // Simulate repeated identical serverError string after client-side reset cleared _hasActiveServerError without changing attribute
+        liveCtrl.reset();
+        assert.equal(liveCtrl._hasActiveServerError, false);
+        liveSolveCalls = 0;
+        liveCtrl._solvePromise = null;
+        liveCallbacks.get('render:finished')();
+        await new Promise((r) => queueMicrotask(r));
+        assert.equal(liveCtrl._hasActiveServerError, true, 'Identical morphed serverErrorValue must still restore error banner');
+        assert.equal(liveWidget.classList.contains('liveux-captcha--error'), true);
+        assert.equal(liveMsg.textContent, 'Security verification is invalid or expired.');
+        liveCtrl.disconnect();
+
+        // 2. _onReset ignores events while _cachedForTurbo is true and matches containers wrapping external formAttr targets
+        const extWrapper = createEl();
+        const extTargetForm = createEl();
+        extTargetForm.tagName = 'FORM';
+        extTargetForm.id = 'ext_checkout_form';
+        extTargetForm.setAttribute('id', 'ext_checkout_form');
+        extTargetForm.parentElement = extWrapper;
+        extWrapper.contains = (node) => node === extWrapper || node === extTargetForm;
+
+        const prevGetById = sandbox.document.getElementById;
+        sandbox.document.getElementById = (id) => (id === 'ext_checkout_form' ? extTargetForm : null);
+        try {
+            const extWidget = createEl(['liveux-captcha']);
+            const extTok = createEl();
+            extTok.setAttribute('form', 'ext_checkout_form');
+            extTok.form = extTargetForm;
+            const extCtrl = new sandbox.CaptchaController(extWidget);
+            extCtrl.providerValue = 'altcha';
+            extCtrl.formValue = 'checkout';
+            extCtrl.hasTokenInputTarget = true;
+            extCtrl.tokenInputTarget = extTok;
+            extCtrl.connect();
+
+            extTok.value = 'active-ext-tok';
+            let resetCount = 0;
+            const origReset = extCtrl.reset.bind(extCtrl);
+            extCtrl.reset = () => {
+                resetCount += 1;
+                origReset();
+            };
+
+            // Scoped reset on wrapper containing this._form (widget outside wrapper) must trigger reset
+            winListeners.get('liveux:captcha:reset')({ target: extWrapper, composedPath: () => [extWrapper] });
+            assert.equal(resetCount, 1, '_onReset must match ancestor containers wrapping external formAttr targets');
+
+            // Trimmed detail.form match
+            winListeners.get('liveux:captcha:reset')({ detail: { form: ' checkout ' } });
+            assert.equal(resetCount, 2);
+
+            // While _cachedForTurbo is active, liveux:captcha:reset must be ignored
+            docListeners.get('turbo:before-cache')();
+            assert.equal(extCtrl._cachedForTurbo, true);
+            winListeners.get('liveux:captcha:reset')({});
+            assert.equal(resetCount, 2, '_onReset must not run while _cachedForTurbo is true');
+            assert.equal(extCtrl._cachedForTurbo, true);
+            extCtrl.disconnect();
+        } finally {
+            sandbox.document.getElementById = prevGetById;
+        }
+
+        // 3. Pre-connect themeValue & modeValue sync on connect(), and DOM-clobbered <form> controller element does not throw
+        const preSyncEl = createEl(['liveux-captcha', 'liveux-captcha--mode-checkbox']);
+        const preSyncCtrl = new sandbox.CaptchaController(preSyncEl);
+        preSyncCtrl.providerValue = 'disabled';
+        preSyncCtrl.hasThemeValue = true;
+        preSyncCtrl.themeValue = 'dark';
+        preSyncCtrl.hasModeValue = true;
+        preSyncCtrl.modeValue = 'invisible';
+        // Stimulus invokes *ValueChanged before connect() while _disconnected is undefined
+        preSyncCtrl.themeValueChanged('dark');
+        preSyncCtrl.modeValueChanged('invisible');
+        preSyncCtrl.connect();
+        assert.equal(preSyncEl.getAttribute('data-liveux-theme'), 'dark');
+        assert.equal(preSyncEl.dataset.liveuxTheme, 'dark');
+        assert.equal(preSyncEl.classList.contains('liveux-captcha--mode-invisible'), true);
+        assert.equal(preSyncEl.classList.contains('liveux-captcha--mode-checkbox'), false);
+        preSyncCtrl.disconnect();
+
+        const clobberedHost = createEl();
+        clobberedHost.dataset = { nodeType: 1 };
+        clobberedHost.classList = { nodeType: 1, contains: () => { throw new TypeError('Clobbered Node.contains'); } };
+        const clobberedCtrl = new sandbox.CaptchaController(clobberedHost);
+        clobberedCtrl.providerValue = 'disabled';
+        clobberedCtrl.hasThemeValue = true;
+        clobberedCtrl.themeValue = 'light';
+        clobberedCtrl.hasModeValue = true;
+        clobberedCtrl.modeValue = 'compact';
+        clobberedCtrl.connect();
+        assert.doesNotThrow(() => {
+            clobberedCtrl.themeValueChanged('dark');
+            clobberedCtrl.modeValueChanged('auto');
+        });
+        assert.equal(clobberedHost.getAttribute('data-liveux-theme'), 'dark');
+        clobberedCtrl.disconnect();
+
+        // 4. Re-entrant turnstile.remove() in disconnect() / #resetForCache() / _onTurboResume() never double-removes the same widget ID
+        const prevTurnstile = sandbox.window.turnstile;
+        const removedIds = [];
+        try {
+            const reTsEl = createEl(['liveux-captcha']);
+            const reTsBox = createEl();
+            const reTsCtrl = new sandbox.CaptchaController(reTsEl);
+            reTsCtrl.providerValue = 'turnstile';
+            reTsCtrl.hasSiteKeyValue = true;
+            reTsCtrl.siteKeyValue = '1x00000000000000000000AA';
+            reTsCtrl.hasTurnstileBoxTarget = true;
+            reTsCtrl.turnstileBoxTarget = reTsBox;
+            sandbox.window.turnstile = {
+                render: () => 'wid-reentrant-1',
+                remove: (id) => {
+                    removedIds.push(id);
+                    if (removedIds.length === 1) {
+                        reTsCtrl.disconnect();
+                    }
+                },
+            };
+            reTsCtrl.connect();
+            await new Promise((r) => setTimeout(r, 0));
+            assert.equal(reTsCtrl._widgetId, 'wid-reentrant-1');
+            docListeners.get('turbo:before-cache')();
+            assert.deepEqual(removedIds, ['wid-reentrant-1'], 'Re-entrant disconnect() inside turnstile.remove() must not double-remove wid-reentrant-1');
+            assert.equal(reTsCtrl._widgetId, null);
+        } finally {
+            sandbox.window.turnstile = prevTurnstile;
+        }
+
+        // 5. formValueChanged() clears solved tokens and remounts Turnstile with the updated action
+        const prevTsForForm = sandbox.window.turnstile;
+        const renderedActions = [];
+        try {
+            const formSwitchEl = createEl(['liveux-captcha']);
+            const formSwitchBox = createEl();
+            const formSwitchTok = createEl();
+            const formSwitchCtrl = new sandbox.CaptchaController(formSwitchEl);
+            formSwitchCtrl.providerValue = 'turnstile';
+            formSwitchCtrl.formValue = 'login';
+            formSwitchCtrl.hasSiteKeyValue = true;
+            formSwitchCtrl.siteKeyValue = '1x00000000000000000000AA';
+            formSwitchCtrl.hasTurnstileBoxTarget = true;
+            formSwitchCtrl.turnstileBoxTarget = formSwitchBox;
+            formSwitchCtrl.hasTokenInputTarget = true;
+            formSwitchCtrl.tokenInputTarget = formSwitchTok;
+            sandbox.window.turnstile = {
+                render: (_el, opts) => {
+                    renderedActions.push(opts.action);
+                    opts.callback('tok-' + opts.action);
+                    return 'wid-' + opts.action;
+                },
+                remove: () => {},
+            };
+            formSwitchCtrl.connect();
+            await new Promise((r) => setTimeout(r, 0));
+            assert.equal(formSwitchTok.value, 'tok-login');
+            formSwitchCtrl.formValue = 'register';
+            formSwitchCtrl.formValueChanged('register', 'login');
+            await new Promise((r) => setTimeout(r, 0));
+            assert.deepEqual(renderedActions, ['login', 'register']);
+            assert.equal(formSwitchTok.value, 'tok-register');
+            formSwitchCtrl.disconnect();
+        } finally {
+            sandbox.window.turnstile = prevTsForForm;
+        }
+
+        // 6. _onLiveRenderFinished restores data-liveux-theme-override, resolves data-model="norender|*" via tokenInput.name, validates ALTCHA expiry, and syncs verified ARIA
+        const starLiveCallbacks = new Map();
+        const starStore = new Map();
+        const starLiveRoot = createEl();
+        starLiveRoot.setAttribute('data-controller', 'live');
+        starLiveRoot.__component = {
+            on: (name, cb) => starLiveCallbacks.set(name, cb),
+            off: (name) => starLiveCallbacks.delete(name),
+            valueStore: {
+                has: (k) => starStore.has(k),
+                get: (k) => starStore.get(k),
+            },
+        };
+        const starWidget = createEl(['liveux-captcha', 'liveux-captcha--skin-shadcn']);
+        starWidget.closest = (sel) => (sel === '[data-controller~="live"]' ? starLiveRoot : null);
+        const starTok = createEl();
+        starTok.name = 'captchaToken';
+        starTok.dataset.model = 'norender|*';
+        starTok.setAttribute('data-model', 'norender|*');
+        const starBtn = createEl();
+        starBtn.setAttribute('aria-pressed', 'false');
+        const starLabel = createEl();
+        const starStatus = createEl();
+
+        const starCtrl = new sandbox.CaptchaController(starWidget);
+        starCtrl.providerValue = 'altcha';
+        starCtrl.hasThemeValue = true;
+        starCtrl.themeValue = 'dark';
+        starCtrl.hasChallengeUrlValue = true;
+        starCtrl.challengeUrlValue = '/altcha-challenge';
+        starCtrl.hasTokenInputTarget = true;
+        starCtrl.tokenInputTarget = starTok;
+        starCtrl.hasAltchaButtonTarget = true;
+        starCtrl.altchaButtonTarget = starBtn;
+        starCtrl.hasAltchaLabelTarget = true;
+        starCtrl.altchaLabelTarget = starLabel;
+        starCtrl.hasAltchaStatusTarget = true;
+        starCtrl.altchaStatusTarget = starStatus;
+        starCtrl.labelIdleValue = 'Idle';
+        starCtrl.statusIdleValue = 'Click';
+        starCtrl.labelVerifiedValue = 'Verified';
+        starCtrl.statusVerifiedValue = 'Done';
+        starCtrl.connect();
+
+        // Fresh ALTCHA token in valueStore under 'captchaToken' via data-model="norender|*" must restore verified UI & expiry timer
+        const freshExp = Math.floor(Date.now() / 1000) + 120;
+        const freshAltchaPayload = btoa(JSON.stringify({
+            algorithm: 'SHA-256',
+            challenge: 'a'.repeat(64),
+            number: 1,
+            salt: `0123456789abcdef?expires=${freshExp}&s=1&`,
+            signature: 'b'.repeat(64),
+        }));
+        starStore.set('captchaToken', freshAltchaPayload);
+        starTok.value = '';
+        starWidget.removeAttribute('data-liveux-theme-override');
+        starLiveCallbacks.get('render:finished')();
+        await new Promise((r) => queueMicrotask(r));
+        assert.equal(starTok.value, freshAltchaPayload, 'data-model="norender|*" must resolve to tokenInputTarget.name');
+        assert.equal(starBtn.getAttribute('aria-pressed'), 'true', 'Restored ALTCHA token must update verified button ARIA');
+        assert.equal(starLabel.textContent, 'Verified');
+        assert.equal(starCtrl._tokenExpiresAt, freshExp, 'Restored ALTCHA token must schedule _tokenExpiresAt');
+
+        // Dynamic locale / labelVerifiedValue update refreshes <div data-live-ignore> ALTCHA text
+        starCtrl.labelVerifiedValue = 'Doğrulandı';
+        starCtrl.statusVerifiedValue = 'Tamamlandı';
+        starCtrl.localeValue = 'tr';
+        starCtrl.localeValueChanged();
+        starCtrl.labelVerifiedValueChanged();
+        starCtrl.statusVerifiedValueChanged();
+        await new Promise((r) => queueMicrotask(r));
+        assert.equal(starLabel.textContent, 'Doğrulandı');
+        assert.equal(starStatus.textContent, 'Tamamlandı');
+
+        // Expired ALTCHA token in valueStore must NOT be resurrected on remount/render:finished
+        const expiredPayload = btoa(JSON.stringify({
+            algorithm: 'SHA-256',
+            challenge: 'a'.repeat(64),
+            number: 1,
+            salt: `0123456789abcdef?expires=${Math.floor(Date.now() / 1000) - 30}&s=1&`,
+            signature: 'b'.repeat(64),
+        }));
+        starStore.set('captchaToken', expiredPayload);
+        starTok.value = '';
+        starCtrl._tokenExpiresAt = null;
+        starCtrl._lastSolvedToken = '';
+        starLiveCallbacks.get('render:finished')();
+        await new Promise((r) => queueMicrotask(r));
+        assert.equal(starTok.value, '', 'Expired valueStore ALTCHA token must not be resurrected');
+        assert.equal(starWidget.classList.contains('liveux-captcha--verified'), false);
+        starCtrl.disconnect();
+
+        // 7. Clicking a formnovalidate or data-liveux-captcha-skip submit button cancels an in-flight _pendingAutoSubmit
+        let autoSubRequests = 0;
+        let resolveSlowSolve = null;
+        const skipAutoForm = createEl();
+        skipAutoForm.tagName = 'FORM';
+        skipAutoForm.isConnected = true;
+        skipAutoForm.requestSubmit = () => {
+            autoSubRequests += 1;
+        };
+        const skipAutoTok = createEl();
+        skipAutoTok.form = skipAutoForm;
+        const skipAutoCtrl = new sandbox.CaptchaController(createEl(['liveux-captcha']));
+        skipAutoCtrl.providerValue = 'altcha';
+        skipAutoCtrl.hasModeValue = true;
+        skipAutoCtrl.modeValue = 'invisible';
+        skipAutoCtrl.hasTokenInputTarget = true;
+        skipAutoCtrl.tokenInputTarget = skipAutoTok;
+        skipAutoCtrl.solveAltcha = () => new Promise((res) => {
+            resolveSlowSolve = res;
+        });
+        skipAutoCtrl.connect();
+
+        // Trigger initial auto-submit (blocked while slow solve is in flight)
+        const forwardBtn = createEl();
+        forwardBtn.type = 'submit';
+        forwardBtn.isConnected = true;
+        forwardBtn.form = skipAutoForm;
+        skipAutoForm.listeners.get('submit')({
+            submitter: forwardBtn,
+            defaultPrevented: false,
+            preventDefault() { this.defaultPrevented = true; },
+            stopImmediatePropagation() {},
+        });
+        assert.equal(skipAutoCtrl._pendingAutoSubmit, true);
+
+        // Click a formnovalidate "Previous" button while solveAltcha is still in flight
+        const backBtn = createEl();
+        backBtn.type = 'submit';
+        backBtn.formNoValidate = true;
+        backBtn.setAttribute('formnovalidate', '');
+        skipAutoForm.listeners.get('submit')({
+            submitter: backBtn,
+            defaultPrevented: false,
+            preventDefault() { this.defaultPrevented = true; },
+            stopImmediatePropagation() {},
+        });
+        assert.equal(skipAutoCtrl._pendingAutoSubmit, false, 'formnovalidate submitter must cancel pending auto-submit');
+
+        resolveSlowSolve(true);
+        await new Promise((r) => setTimeout(r, 0));
+        assert.equal(autoSubRequests, 0, 'Cancelled forward auto-submit must not fire requestSubmit when slow solve settles');
+        skipAutoCtrl.disconnect();
+
+        // 8. formValueChanged() rewrites challengeUrl ?form= parameter, invalidates old-scope inline challenges, and handles challengeValueChanged ordering
+        const fetchedChallengeUrls = [];
+        const prevFetchForForm = sandbox.fetch;
+        try {
+            const dynSalt = `0123456789abcdef?expires=${Math.floor(Date.now() / 1000) + 120}&s=1&`;
+            const dynChallengeObj = {
+                algorithm: 'SHA-256',
+                challenge: crypto.createHash('sha256').update(dynSalt + '0').digest('hex'),
+                maxnumber: 10,
+                salt: dynSalt,
+                signature: 'c'.repeat(64),
+            };
+            sandbox.fetch = async (url) => {
+                fetchedChallengeUrls.push(String(url));
+                return {
+                    ok: true,
+                    headers: { get: (k) => (k === 'content-type' ? 'application/json' : null) },
+                    text: async () => JSON.stringify(dynChallengeObj),
+                };
+            };
+            const dynUrlEl = createEl(['liveux-captcha']);
+            const dynUrlTok = createEl();
+            const dynUrlCtrl = new sandbox.CaptchaController(dynUrlEl);
+            dynUrlCtrl.providerValue = 'altcha';
+            dynUrlCtrl.formValue = 'login';
+            dynUrlCtrl.hasChallengeUrlValue = true;
+            dynUrlCtrl.challengeUrlValue = '/_captcha/altcha-challenge?form=login';
+            dynUrlCtrl.hasChallengeValue = true;
+            dynUrlCtrl.challengeValue = JSON.stringify(dynChallengeObj);
+            dynUrlCtrl.hasTokenInputTarget = true;
+            dynUrlCtrl.tokenInputTarget = dynUrlTok;
+            dynUrlCtrl.connect();
+
+            // Switching formValue to 'register' invalidates login's inline challenge and fetches ?form=register
+            dynUrlCtrl.formValue = 'register';
+            dynUrlCtrl.formValueChanged('register', 'login');
+            assert.equal(await dynUrlCtrl.solveAltcha(), true);
+            assert.deepEqual(fetchedChallengeUrls, ['/_captcha/altcha-challenge?form=register']);
+            dynUrlCtrl.disconnect();
+
+            // Inline-only widget refuses to reuse old form's HMAC-scoped inline challenge until challengeValue updates
+            const inlineOnlyEl = createEl(['liveux-captcha']);
+            const inlineOnlyTok = createEl();
+            const inlineOnlyCtrl = new sandbox.CaptchaController(inlineOnlyEl);
+            inlineOnlyCtrl.providerValue = 'altcha';
+            inlineOnlyCtrl.formValue = 'login';
+            inlineOnlyCtrl.hasChallengeUrlValue = false;
+            inlineOnlyCtrl.hasChallengeValue = true;
+            inlineOnlyCtrl.challengeValue = JSON.stringify(dynChallengeObj);
+            inlineOnlyCtrl.hasTokenInputTarget = true;
+            inlineOnlyCtrl.tokenInputTarget = inlineOnlyTok;
+            inlineOnlyCtrl.connect();
+
+            inlineOnlyCtrl.formValue = 'register';
+            inlineOnlyCtrl.formValueChanged('register', 'login');
+            assert.equal(inlineOnlyCtrl._inlineChallengeExpired, true);
+            assert.equal(await inlineOnlyCtrl.solveAltcha(), false, 'Inline-only widget must not solve stale login challenge for register');
+            inlineOnlyCtrl.disconnect();
+        } finally {
+            sandbox.fetch = prevFetchForForm;
+        }
+
+        // 9. providerValueChanged() flushes LiveComponent valueStore via #setToken('', true) and _onLiveRenderFinished rejects cross-provider / disabled tokens
+        const crossStore = new Map([['captchaToken', 'stale-altcha-tok']]);
+        const crossHooks = new Map();
+        const crossLiveRoot = createEl();
+        crossLiveRoot.setAttribute('data-controller', 'live');
+        crossLiveRoot.__component = {
+            on: (name, cb) => crossHooks.set(name, cb),
+            off: (name) => crossHooks.delete(name),
+            valueStore: {
+                has: (k) => crossStore.has(k),
+                get: (k) => crossStore.get(k),
+            },
+        };
+        const crossWidget = createEl(['liveux-captcha']);
+        crossWidget.closest = (sel) => (sel === '[data-controller~="live"]' ? crossLiveRoot : null);
+        const crossTok = createEl();
+        crossTok.name = 'captchaToken';
+        crossTok.dataset.model = 'norender|captchaToken';
+        crossTok.setAttribute('data-model', 'norender|captchaToken');
+        crossTok.addEventListener('input', () => {
+            crossStore.set('captchaToken', crossTok.value);
+        });
+        crossTok.dispatchEvent = (ev) => {
+            crossTok.listeners.get(ev.type)?.(ev);
+            return true;
+        };
+        const crossCtrl = new sandbox.CaptchaController(crossWidget);
+        crossCtrl.providerValue = 'altcha';
+        crossCtrl.hasTokenInputTarget = true;
+        crossCtrl.tokenInputTarget = crossTok;
+        crossCtrl.connect();
+
+        // Idiomorph resets crossTok.value = '' before providerValueChanged('disabled') runs
+        crossTok.value = '';
+        crossCtrl.providerValue = 'disabled';
+        crossCtrl.providerValueChanged();
+        assert.equal(crossStore.get('captchaToken'), '', 'providerValueChanged must notify LiveComponent valueStore even when DOM input value is already empty');
+
+        // Even if valueStore holds a non-empty token while provider is disabled, render:finished must NOT resurrect it
+        crossStore.set('captchaToken', 'ghost-tok');
+        crossHooks.get('render:finished')();
+        await new Promise((r) => queueMicrotask(r));
+        assert.equal(crossTok.value, '', 'Disabled provider must never resurrect a stale token from valueStore');
+        assert.equal(crossWidget.classList.contains('liveux-captcha--verified'), false);
+        crossCtrl.disconnect();
+
+        // 10. In-place Turbo 8 morph adding data-model="*" onto an already-connected <form> syncs dataset.model and remounts Turnstile with response-field: false
+        const prevTsMorph = sandbox.window.turnstile;
+        const morphRenderOpts = [];
+        try {
+            const morphLiveRoot = createEl();
+            morphLiveRoot.setAttribute('data-controller', 'live');
+            const morphForm = createEl();
+            morphForm.tagName = 'FORM';
+            morphForm.isConnected = true;
+            morphForm.parentElement = morphLiveRoot;
+            const morphTsWidget = createEl(['liveux-captcha']);
+            morphTsWidget.parentElement = morphForm;
+            morphTsWidget.closest = (sel) => {
+                if (sel === 'form') return morphForm;
+                if (sel === '[data-controller~="live"]') return morphLiveRoot;
+                return null;
+            };
+            const morphTsBox = createEl();
+            const morphTsChild = createEl();
+            morphTsBox.children = [morphTsChild];
+            morphTsBox.replaceChildren = () => {
+                morphTsBox.children = [];
+            };
+            const morphTsTok = createEl();
+            morphTsTok.name = 'contact[captcha]';
+            morphTsTok.form = morphForm;
+            morphTsTok.parentElement = morphTsWidget;
+
+            sandbox.window.turnstile = {
+                render: (_el, opts) => {
+                    morphRenderOpts.push(opts);
+                    morphTsBox.children = [morphTsChild];
+                    return 'wid-morph-' + morphRenderOpts.length;
+                },
+                remove: () => {},
+            };
+
+            const morphTsCtrl = new sandbox.CaptchaController(morphTsWidget);
+            morphTsCtrl.providerValue = 'turnstile';
+            morphTsCtrl.hasSiteKeyValue = true;
+            morphTsCtrl.siteKeyValue = '1x00000000000000000000AA';
+            morphTsCtrl.hasTurnstileBoxTarget = true;
+            morphTsCtrl.turnstileBoxTarget = morphTsBox;
+            morphTsCtrl.hasTokenInputTarget = true;
+            morphTsCtrl.tokenInputTarget = morphTsTok;
+            morphTsCtrl.connect();
+            await new Promise((r) => setTimeout(r, 0));
+            assert.equal(morphRenderOpts.length, 1);
+            assert.equal(morphRenderOpts[0]['response-field'], undefined);
+            assert.equal(morphTsTok.dataset.model, undefined);
+
+            // In-place Turbo 8 morph adds data-model="*" onto morphForm while morphForm remains connected
+            morphForm.setAttribute('data-model', '*');
+            morphForm.dataset.model = '*';
+            docListeners.get('turbo:morph')();
+            await new Promise((r) => setTimeout(r, 0));
+            assert.equal(morphTsTok.dataset.model, 'norender|contact[captcha]', 'In-place Turbo morph adding data-model="*" to connected <form> must attach norender model binding');
+            assert.equal(morphRenderOpts.length, 2, 'Turnstile must remount to strip extra cf-turnstile-response input when connected <form> acquires data-model="*"');
+            assert.equal(morphRenderOpts[1]['response-field'], false);
+            morphTsCtrl.disconnect();
+        } finally {
+            sandbox.window.turnstile = prevTsMorph;
+        }
+
+        // 11. _onTurboMorphElement flushes valueStore on cleared token, serverErrorValueChanged('') preserves client errors, _onReset rejects blank detail.form while honoring 0, late <form> wrapper binds without formAttr, and formValueChanged('') clears ?form=
+        {
+            // (a) _onTurboMorphElement flushes LiveComponent valueStore via #setToken('') when Idiomorph resets input.value to ''
+            const morphFlushStore = new Map();
+            const morphFlushLive = createEl();
+            morphFlushLive.setAttribute('data-controller', 'live');
+            morphFlushLive.__component = {
+                on: () => {},
+                off: () => {},
+                valueStore: {
+                    has: (k) => morphFlushStore.has(k),
+                    get: (k) => morphFlushStore.get(k),
+                },
+            };
+            const morphFlushEl = createEl(['liveux-captcha']);
+            morphFlushEl.closest = (sel) => (sel === '[data-controller~="live"]' ? morphFlushLive : null);
+            const morphFlushTok = createEl();
+            morphFlushTok.name = 'captchaToken';
+            morphFlushTok.dataset.model = 'norender|captchaToken';
+            morphFlushTok.addEventListener('input', () => morphFlushStore.set('captchaToken', morphFlushTok.value));
+            morphFlushTok.dispatchEvent = (ev) => {
+                morphFlushTok.listeners.get(ev.type)?.(ev);
+                return true;
+            };
+            const morphFlushCtrl = new sandbox.CaptchaController(morphFlushEl);
+            morphFlushCtrl.providerValue = 'altcha';
+            morphFlushCtrl.hasTokenInputTarget = true;
+            morphFlushCtrl.tokenInputTarget = morphFlushTok;
+            morphFlushCtrl.connect();
+            morphFlushStore.set('captchaToken', 'spent-morph-tok');
+            morphFlushCtrl._lastSolvedToken = 'spent-morph-tok';
+            morphFlushTok.value = '';
+            morphFlushEl.listeners.get('turbo:morph-element')({ target: morphFlushEl });
+            assert.equal(morphFlushStore.get('captchaToken'), '', 'turbo:morph-element with cleared DOM input must flush LiveComponent valueStore');
+            morphFlushCtrl.disconnect();
+
+            // (b) Turnstile missing-token submit error survives serverErrorValueChanged(''), LiveComponent render:finished, and dynamic errorMissingValue updates
+            const tsErrHooks = new Map();
+            const tsErrLive = createEl();
+            tsErrLive.setAttribute('data-controller', 'live');
+            tsErrLive.__component = {
+                on: (n, cb) => tsErrHooks.set(n, cb),
+                off: (n) => tsErrHooks.delete(n),
+            };
+            const tsErrForm = createEl();
+            tsErrForm.tagName = 'FORM';
+            tsErrForm.isConnected = true;
+            const tsErrEl = createEl(['liveux-captcha']);
+            tsErrEl.closest = (sel) => {
+                if (sel === 'form') return tsErrForm;
+                if (sel === '[data-controller~="live"]') return tsErrLive;
+                return null;
+            };
+            const tsErrMsg = createEl();
+            const tsErrTok = createEl();
+            tsErrTok.form = tsErrForm;
+            const tsErrCtrl = new sandbox.CaptchaController(tsErrEl);
+            tsErrCtrl.providerValue = 'turnstile';
+            tsErrCtrl.errorMissingValue = 'Please verify.';
+            tsErrCtrl.hasMessageTarget = true;
+            tsErrCtrl.messageTarget = tsErrMsg;
+            tsErrCtrl.hasTokenInputTarget = true;
+            tsErrCtrl.tokenInputTarget = tsErrTok;
+            tsErrCtrl.connect();
+
+            tsErrForm.listeners.get('submit')({
+                defaultPrevented: false,
+                preventDefault() { this.defaultPrevented = true; },
+                stopImmediatePropagation() {},
+            });
+            assert.equal(tsErrEl.classList.contains('liveux-captcha--error'), true);
+            assert.equal(tsErrMsg.textContent, 'Please verify.');
+
+            tsErrCtrl.serverErrorValueChanged('');
+            assert.equal(tsErrEl.classList.contains('liveux-captcha--error'), true, 'serverErrorValueChanged("") must preserve Turnstile missing-token error');
+            assert.equal(tsErrMsg.textContent, 'Please verify.');
+
+            tsErrEl.classList.remove('liveux-captcha--error');
+            tsErrHooks.get('render:finished')();
+            await new Promise((r) => queueMicrotask(r));
+            assert.equal(tsErrEl.classList.contains('liveux-captcha--error'), true, 'render:finished must restore liveux-captcha--error for Turnstile missing-token error');
+
+            tsErrCtrl.errorMissingValue = 'Lütfen doğrulayın.';
+            tsErrCtrl.errorMissingValueChanged();
+            await new Promise((r) => queueMicrotask(r));
+            assert.equal(tsErrMsg.textContent, 'Lütfen doğrulayın.');
+            tsErrCtrl.disconnect();
+
+            // (c) _onReset ignores blank detail.form while selectively matching numeric detail.form = 0
+            const zeroFormEl = createEl(['liveux-captcha']);
+            const zeroFormCtrl = new sandbox.CaptchaController(zeroFormEl);
+            zeroFormCtrl.providerValue = 'altcha';
+            zeroFormCtrl.formValue = '0';
+            zeroFormCtrl.connect();
+            let zeroResets = 0;
+            zeroFormCtrl.reset = () => { zeroResets += 1; };
+
+            winListeners.get('liveux:captcha:reset')({ detail: { form: '' } });
+            winListeners.get('liveux:captcha:reset')({ detail: { form: '   ' } });
+            assert.equal(zeroResets, 0, 'Blank detail.form must not trigger a global reset');
+            winListeners.get('liveux:captcha:reset')({ detail: { form: 0 } });
+            assert.equal(zeroResets, 1, 'Numeric detail.form = 0 must reset form="0"');
+            zeroFormCtrl.disconnect();
+
+            const loginFormEl = createEl(['liveux-captcha']);
+            const loginFormCtrl = new sandbox.CaptchaController(loginFormEl);
+            loginFormCtrl.providerValue = 'altcha';
+            loginFormCtrl.formValue = 'login';
+            loginFormCtrl.connect();
+            let loginResets = 0;
+            loginFormCtrl.reset = () => { loginResets += 1; };
+
+            winListeners.get('liveux:captcha:reset')({ detail: { form: '' } });
+            winListeners.get('liveux:captcha:reset')({ detail: { form: '   ' } });
+            winListeners.get('liveux:captcha:reset')({ detail: { form: 0 } });
+            assert.equal(loginResets, 0, 'Blank or numeric 0 detail.form must not reset form="login"');
+            loginFormCtrl.disconnect();
+
+            // (d) Late <form> wrapper added around a widget without form="..." binds submit listeners on morph
+            let lateWrapForm = null;
+            const lateWrapEl = createEl(['liveux-captcha']);
+            lateWrapEl.closest = (sel) => (sel === 'form' ? lateWrapForm : null);
+            const lateWrapTok = createEl();
+            const lateWrapCtrl = new sandbox.CaptchaController(lateWrapEl);
+            lateWrapCtrl.providerValue = 'altcha';
+            lateWrapCtrl.hasTokenInputTarget = true;
+            lateWrapCtrl.tokenInputTarget = lateWrapTok;
+            lateWrapCtrl.connect();
+            assert.equal(lateWrapCtrl._form, null);
+
+            lateWrapForm = createEl();
+            lateWrapForm.tagName = 'FORM';
+            lateWrapForm.isConnected = true;
+            docListeners.get('turbo:morph')();
+            assert.equal(lateWrapCtrl._form, lateWrapForm, 'Late <form> wrapper must bind _form on morph even without form="..."');
+            assert.equal(lateWrapForm.listeners.has('submit'), true);
+            lateWrapCtrl.disconnect();
+
+            // (e) formValueChanged('') rewrites existing ?form=login to ?form= and challengeUrlValueChanged clears _inlineChallengeExpired
+            const clearedFormFetches = [];
+            const prevFetchClear = sandbox.fetch;
+            try {
+                sandbox.fetch = async (u) => {
+                    clearedFormFetches.push(String(u));
+                    return { ok: false };
+                };
+                const clearFormEl = createEl(['liveux-captcha']);
+                const clearFormCtrl = new sandbox.CaptchaController(clearFormEl);
+                clearFormCtrl.providerValue = 'altcha';
+                clearFormCtrl.formValue = 'login';
+                clearFormCtrl.hasChallengeUrlValue = false;
+                clearFormCtrl.challengeUrlValue = '   ';
+                clearFormCtrl.hasTokenInputTarget = true;
+                clearFormCtrl.tokenInputTarget = createEl();
+                clearFormCtrl.connect();
+                clearFormCtrl._inlineChallengeExpired = true;
+
+                clearFormCtrl.hasChallengeUrlValue = true;
+                clearFormCtrl.challengeUrlValue = '/_captcha/altcha-challenge?form=login';
+                clearFormCtrl.challengeUrlValueChanged();
+                assert.equal(clearFormCtrl._inlineChallengeExpired, false, 'Adding non-empty challengeUrl must clear _inlineChallengeExpired');
+
+                clearFormCtrl.formValue = '';
+                clearFormCtrl.formValueChanged('', 'login');
+                assert.equal(await clearFormCtrl.solveAltcha(), false);
+                assert.deepEqual(clearedFormFetches, ['/_captcha/altcha-challenge?form=']);
+                clearFormCtrl.disconnect();
+            } finally {
+                sandbox.fetch = prevFetchClear;
+            }
+        }
+    }
 });

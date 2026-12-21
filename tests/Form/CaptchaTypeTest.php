@@ -325,7 +325,7 @@ final class CaptchaTypeTest extends TestCase
         $root = \dirname(__DIR__, 2);
         $formTheme = (string) file_get_contents($root . '/templates/form/captcha_widget.html.twig');
         self::assertStringContainsString(':tokenName="full_name"', $formTheme);
-        self::assertStringContainsString(':liveModel="is_live_form', $formTheme);
+        self::assertStringContainsString(':liveModel="resolved_live_model"', $formTheme);
         self::assertStringContainsString(':renderHoneypot="not is_live_form"', $formTheme);
         self::assertStringContainsString(':resetToken="captcha_token_used"', $formTheme);
         self::assertStringContainsString(':serverError="is_live_form and captcha_token_used', $formTheme);
@@ -3661,6 +3661,650 @@ final class CaptchaTypeTest extends TestCase
             self::assertSame('a', $addRemoveForm->get('0')->get('0')->get('note')->getData());
             self::assertSame('b', $addRemoveForm->get('0')->get('1')->get('note')->getData());
         }
+    }
+
+    public function testSubFormSubmitDynamicCollectionsPrototypeDataSentinelsPrebuiltFormViewAndWidgetTemplates(): void
+    {
+        $settings = new CaptchaSettings(
+            provider: CaptchaProvider::ALTCHA,
+            altchaDifficulty: 5000,
+            enabledForms: ['contact', 'billing'],
+            honeypotEnabled: true,
+        );
+        $altcha = new AltchaService('subform-audit-secret-key!', new ArrayAdapter(), 600);
+        $verifier = new CaptchaVerifier(
+            new StaticCaptchaSettingsProvider($settings),
+            $altcha,
+            new TurnstileService(new MockHttpClient()),
+        );
+        $requestStack = new RequestStack();
+        $ext = new CaptchaFormTypeExtension(null, $requestStack, captchaVerifier: $verifier);
+        $captchaType = new CaptchaType($verifier, $requestStack);
+
+        $itemWithCaptchaType = new class extends \Symfony\Component\Form\AbstractType {
+            public function buildForm(\Symfony\Component\Form\FormBuilderInterface $builder, array $options): void
+            {
+                $builder
+                    ->add('title', TextType::class, ['required' => false])
+                    ->add('captcha', CaptchaType::class, ['form_code' => 'billing']);
+            }
+        };
+        $plainItemType = new class extends \Symfony\Component\Form\AbstractType {
+            public function buildForm(\Symfony\Component\Form\FormBuilderInterface $builder, array $options): void
+            {
+                $builder->add('title', TextType::class, ['required' => false]);
+            }
+        };
+        $nullDataOnlyCaptchaType = new class extends \Symfony\Component\Form\AbstractType {
+            public function buildForm(\Symfony\Component\Form\FormBuilderInterface $builder, array $options): void
+            {
+                $builder->add('title', TextType::class, ['required' => false]);
+                $builder->addEventListener(\Symfony\Component\Form\FormEvents::PRE_SET_DATA, static function (\Symfony\Component\Form\FormEvent $e): void {
+                    if ($e->getData() === null) {
+                        $e->getForm()->add('captcha', CaptchaType::class, ['form_code' => 'contact']);
+                    }
+                });
+            }
+        };
+
+        $factory = Forms::createFormFactoryBuilder()
+            ->addExtension(new PreloadedExtension(
+                [$captchaType, $itemWithCaptchaType, $plainItemType, $nullDataOnlyCaptchaType],
+                [
+                    FormType::class => [$ext],
+                    \Symfony\Component\Form\Extension\Core\Type\CollectionType::class => [$ext],
+                ],
+            ))
+            ->getFormFactory();
+
+        // 1. Direct sub-form submission ($parent->get('billing')->submit(...)) fails closed on scalar bypass, detached child, bubbling CaptchaType, and request honeypot
+        $checkoutScalar = $factory->createNamedBuilder('checkout', FormType::class)
+            ->add(
+                $factory->createNamedBuilder('billing', FormType::class)
+                    ->add('name', TextType::class, ['required' => false])
+                    ->add('captcha', CaptchaType::class, ['form_code' => 'billing']),
+            )
+            ->getForm();
+        $checkoutScalar->get('billing')->submit('scalar-bypass');
+        self::assertFalse($checkoutScalar->get('billing')->isValid(), 'Direct sub-form scalar submission must fail closed on the submitted sub-form.');
+
+        $checkoutDetached = $factory->createNamedBuilder('checkout', FormType::class)
+            ->add(
+                $factory->createNamedBuilder('billing', FormType::class, null, ['error_bubbling' => false])
+                    ->add('captcha', CaptchaType::class, ['form_code' => 'billing'])
+                    ->addEventListener(\Symfony\Component\Form\FormEvents::SUBMIT, static function (\Symfony\Component\Form\FormEvent $e): void {
+                        $e->getForm()->remove('captcha');
+                    }),
+            )
+            ->getForm();
+        $checkoutDetached->get('billing')->submit(['captcha' => '']);
+        self::assertFalse($checkoutDetached->get('billing')->isValid(), 'Detached CaptchaType on directly submitted sub-form must recover child error onto sub-form.');
+
+        $checkoutBubbling = $factory->createNamedBuilder('checkout', FormType::class)
+            ->add(
+                $factory->createNamedBuilder('billing', FormType::class)
+                    ->add('captcha', CaptchaType::class, ['form_code' => 'billing', 'error_bubbling' => true]),
+            )
+            ->getForm();
+        $checkoutBubbling->get('billing')->submit(['captcha' => '']);
+        self::assertFalse($checkoutBubbling->get('billing')->isValid(), 'CaptchaType with error_bubbling=true on a directly submitted sub-form must still invalidate that sub-form.');
+
+        $botReq = Request::create('/billing', 'POST', ['_hp_website' => 'https://bot.example']);
+        $requestStack->push($botReq);
+        try {
+            $checkoutHp = $factory->createNamedBuilder('checkout', FormType::class)
+                ->add(
+                    $factory->createNamedBuilder('billing', FormType::class)
+                        ->add('items', \Symfony\Component\Form\Extension\Core\Type\CollectionType::class, [
+                            'entry_type' => $itemWithCaptchaType::class,
+                            'allow_add' => true,
+                        ]),
+                )
+                ->getForm();
+            $checkoutHp->get('billing')->submit(['items' => []]);
+            self::assertFalse($checkoutHp->get('billing')->isValid(), 'Direct sub-form submission with 0 collection entries must enforce top-level request honeypot.');
+        } finally {
+            $requestStack->pop();
+        }
+
+        // 2. Child sub-form PRE_SUBMIT dynamically adding a CollectionType (0 items) enforces honeypot on named root and strips extraData on unnamed root
+        $requestStack->push(Request::create('/order', 'POST', ['_hp_website' => 'https://dyn-sub-bot.example']));
+        try {
+            $namedDynSub = $factory->createNamedBuilder('order', FormType::class)
+                ->add(
+                    $factory->createNamedBuilder('sub', FormType::class)
+                        ->addEventListener(\Symfony\Component\Form\FormEvents::PRE_SUBMIT, static function (\Symfony\Component\Form\FormEvent $e) use ($itemWithCaptchaType): void {
+                            $e->getForm()->add('items', \Symfony\Component\Form\Extension\Core\Type\CollectionType::class, [
+                                'entry_type' => $itemWithCaptchaType::class,
+                                'allow_add' => true,
+                            ]);
+                        }),
+                )
+                ->getForm();
+            $namedDynSub->submit(['sub' => ['items' => []]]);
+            self::assertFalse($namedDynSub->isValid(), 'Named root form whose child sub-form PRE_SUBMIT adds a 0-item CaptchaType collection must enforce request honeypot.');
+        } finally {
+            $requestStack->pop();
+        }
+
+        $unnamedDynSubClean = $factory->createNamedBuilder('', FormType::class)
+            ->add(
+                $factory->createNamedBuilder('sub', FormType::class)
+                    ->addEventListener(\Symfony\Component\Form\FormEvents::PRE_SUBMIT, static function (\Symfony\Component\Form\FormEvent $e) use ($itemWithCaptchaType): void {
+                        $e->getForm()->add('items', \Symfony\Component\Form\Extension\Core\Type\CollectionType::class, [
+                            'entry_type' => $itemWithCaptchaType::class,
+                            'allow_add' => true,
+                        ]);
+                    }),
+            )
+            ->getForm();
+        $unnamedDynSubClean->submit(['sub' => ['items' => []], '_hp_website' => '', '_captcha_token' => '']);
+        self::assertTrue($unnamedDynSubClean->isValid());
+        self::assertSame([], $unnamedDynSubClean->getExtraData(), 'Unnamed root form must strip auxiliary fields when child sub-form PRE_SUBMIT adds a 0-item CaptchaType collection.');
+
+        $unnamedDynSubBot = $factory->createNamedBuilder('', FormType::class)
+            ->add(
+                $factory->createNamedBuilder('sub', FormType::class)
+                    ->addEventListener(\Symfony\Component\Form\FormEvents::PRE_SUBMIT, static function (\Symfony\Component\Form\FormEvent $e) use ($itemWithCaptchaType): void {
+                        $e->getForm()->add('items', \Symfony\Component\Form\Extension\Core\Type\CollectionType::class, [
+                            'entry_type' => $itemWithCaptchaType::class,
+                            'allow_add' => true,
+                        ]);
+                    }),
+            )
+            ->getForm();
+        $unnamedDynSubBot->submit(['sub' => ['items' => []], '_hp_website' => 'https://unnamed-bot.example']);
+        self::assertFalse($unnamedDynSubBot->isValid());
+
+        // 3. CollectionType with prototype=true and non-null prototype_data still probes entry_type with null data
+        $protoDataBot = $factory->createNamedBuilder('', FormType::class)
+            ->add('items', \Symfony\Component\Form\Extension\Core\Type\CollectionType::class, [
+                'entry_type' => $nullDataOnlyCaptchaType::class,
+                'allow_add' => true,
+                'prototype' => true,
+                'prototype_data' => ['title' => 'Sample'],
+            ])
+            ->getForm();
+        $protoDataBot->submit(['items' => [], '_hp_website' => 'https://proto-data-bot.example']);
+        self::assertFalse($protoDataBot->isValid(), 'CollectionType with non-null prototype_data must still detect PRE_SET_DATA null-data CaptchaType fields.');
+        self::assertSame([], $protoDataBot->getExtraData());
+
+        // 4. Nested allow_delete=true CollectionType on PATCH where priority -10 PRE_SUBMIT removes child '0' never leaks stdClass sentinels into extraData
+        $innerCollectionType = new class($itemWithCaptchaType::class) extends \Symfony\Component\Form\AbstractType {
+            public function __construct(private readonly string $entryType)
+            {
+            }
+
+            public function getParent(): string
+            {
+                return \Symfony\Component\Form\Extension\Core\Type\CollectionType::class;
+            }
+
+            public function configureOptions(\Symfony\Component\OptionsResolver\OptionsResolver $resolver): void
+            {
+                $resolver->setDefaults([
+                    'entry_type' => $this->entryType,
+                    'allow_delete' => true,
+                    'allow_add' => false,
+                ]);
+            }
+        };
+        $nestedSentinelFactory = Forms::createFormFactoryBuilder()
+            ->addExtension(new PreloadedExtension(
+                [$captchaType, $itemWithCaptchaType, $innerCollectionType],
+                [
+                    FormType::class => [$ext],
+                    \Symfony\Component\Form\Extension\Core\Type\CollectionType::class => [$ext],
+                ],
+            ))
+            ->getFormFactory();
+        $outerRemoveBuilder = $nestedSentinelFactory->createBuilder(\Symfony\Component\Form\Extension\Core\Type\CollectionType::class, [
+            [['title' => 'row-0'], ['title' => 'row-1']],
+        ], [
+            'entry_type' => $innerCollectionType::class,
+            'allow_delete' => true,
+            'allow_add' => false,
+            'method' => 'PATCH',
+        ]);
+        $outerRemoveBuilder->addEventListener(\Symfony\Component\Form\FormEvents::PRE_SUBMIT, static function (\Symfony\Component\Form\FormEvent $e): void {
+            $e->getForm()->remove('0');
+        }, -10);
+        $outerRemoveForm = $outerRemoveBuilder->getForm();
+        $outerRemoveForm->get('0')->get('0')->remove('captcha');
+        $outerRemoveForm->submit(null, false);
+        $extraJson = json_encode($outerRemoveForm->getExtraData());
+        self::assertIsString($extraJson);
+        self::assertStringNotContainsString('{}', $extraJson, 'Removed nested collection child must not receive restored stdClass sentinel in extraData.');
+
+        // 5. CaptchaLiveFormProbe detects ComponentWithFormTrait mounted with pre-built FormView ($form === null) even after FormInterface is GC'd
+        $prebuiltViewHolder = new class {
+            /** @var array<string, mixed> */
+            public array $formValues = [];
+            public bool $isValidated = false;
+            public ?\Symfony\Component\Form\FormInterface $form = null;
+            public ?\Symfony\Component\Form\FormView $formView = null;
+
+            public function submitFormOnRender(): void
+            {
+            }
+
+            public function getFormName(): string
+            {
+                return 'live_contact';
+            }
+        };
+        $mountedQueue = new \ArrayObject();
+        $liveCaptchaType = new CaptchaType($verifier, $requestStack, componentStack: $mountedQueue);
+        $liveFactory = Forms::createFormFactoryBuilder()
+            ->addExtension(new PreloadedExtension([$liveCaptchaType], [FormType::class => [$ext]]))
+            ->getFormFactory();
+        $ephemeralForm = $liveFactory->createNamedBuilder('live_contact', FormType::class)
+            ->add('captcha', CaptchaType::class, ['form_code' => 'contact'])
+            ->getForm();
+        $prebuiltRootView = $ephemeralForm->createView();
+        unset($ephemeralForm);
+        gc_collect_cycles();
+
+        $prebuiltViewHolder->formView = $prebuiltRootView;
+        $mountedWrapper = new class($prebuiltViewHolder) {
+            public function __construct(private readonly object $component)
+            {
+            }
+
+            public function getComponent(): object
+            {
+                return $this->component;
+            }
+        };
+        $mountedQueue->append($mountedWrapper);
+
+        $probe = $prebuiltRootView->children['captcha']->vars['captcha_live_form'] ?? null;
+        self::assertInstanceOf(\LiveUX\CaptchaBundle\Form\CaptchaLiveFormProbe::class, $probe);
+        self::assertTrue($probe->isActive(), 'Pre-built FormView mounted into ComponentWithFormTrait must resolve as live even after FormInterface is GC-collected.');
+
+        $unrelatedForm = $liveFactory->createNamedBuilder('live_contact', FormType::class)
+            ->add('captcha', CaptchaType::class, ['form_code' => 'contact'])
+            ->getForm();
+        $unrelatedView = $unrelatedForm->createView();
+        $unrelatedProbe = $unrelatedView->children['captcha']->vars['captcha_live_form'] ?? null;
+        self::assertInstanceOf(\LiveUX\CaptchaBundle\Form\CaptchaLiveFormProbe::class, $unrelatedProbe);
+        self::assertFalse($unrelatedProbe->isActive(), 'Unrelated FormView sharing the same form name must not falsely match ComponentWithFormTrait.');
+
+        // 6. End-to-end Twig form_row / form_label / form_widget rendering: explicit & render-time data-model, valueless <form data-model="">, non-dangling label, role="group", aria-labelledby, and aria-describedby
+        $rawFormTwig = (string) file_get_contents(\dirname(__DIR__, 2) . '/templates/form/captcha_widget.html.twig');
+        $preLexed = (new \Symfony\UX\TwigComponent\Twig\TwigPreLexer())->preLexComponents($rawFormTwig);
+        $compiledFormTwig = (string) preg_replace(
+            '/\{%\s*component\s+(\'[^\']+\')\s+with\s+(\{[\s\S]*?\})\s*%\}\{%\s*endcomponent\s*%\}/',
+            '{{ component($1, $2) }}',
+            $preLexed,
+        );
+        $twigBridgeViews = \dirname((string) (new \ReflectionClass(\Symfony\Bridge\Twig\Extension\FormExtension::class))->getFileName(), 2) . '/Resources/views/Form';
+        $arrayLoader = new \Twig\Loader\ArrayLoader([
+            'test_captcha_theme.html.twig' => $compiledFormTwig,
+            'render_row.html.twig' => '{{ form_row(form.captcha, row_opts|default({})) }}',
+            'render_widget_only.html.twig' => '{{ form_widget(form.captcha, widget_opts|default({})) }}',
+            'render_label_and_widget.html.twig' => '{{ form_label(form.captcha, "Manual Label") }}{{ form_widget(form.captcha) }}',
+        ]);
+        $fsLoader = new \Twig\Loader\FilesystemLoader([\dirname(__DIR__, 2) . '/templates', $twigBridgeViews]);
+        $makeFormTwig = static function (string $baseTheme) use ($arrayLoader, $fsLoader, $settings, $altcha): \Twig\Environment {
+            $env = new \Twig\Environment(new \Twig\Loader\ChainLoader([$arrayLoader, $fsLoader]));
+            $env->addExtension(new \Symfony\Bridge\Twig\Extension\TranslationExtension(new class implements \Symfony\Contracts\Translation\TranslatorInterface {
+                /**
+                 * @param array<string, mixed> $parameters
+                 */
+                public function trans(string $id, array $parameters = [], ?string $domain = null, ?string $locale = null): string
+                {
+                    return $id;
+                }
+
+                public function getLocale(): string
+                {
+                    return 'en';
+                }
+            }));
+            $engine = new \Symfony\Bridge\Twig\Form\TwigRendererEngine([$baseTheme, 'test_captcha_theme.html.twig'], $env);
+            $env->addRuntimeLoader(new class($engine) implements \Twig\RuntimeLoader\RuntimeLoaderInterface {
+                public function __construct(private readonly \Symfony\Bridge\Twig\Form\TwigRendererEngine $engine)
+                {
+                }
+
+                public function load(string $class): ?object
+                {
+                    return $class === \Symfony\Component\Form\FormRenderer::class ? new \Symfony\Component\Form\FormRenderer($this->engine) : null;
+                }
+            });
+            $env->addExtension(new \Symfony\Bridge\Twig\Extension\FormExtension());
+            $env->addFunction(new \Twig\TwigFunction('component', static function (string $name, array $props = []) use ($settings, $altcha, $env): string {
+                self::assertSame('LiveUX:CaptchaWidget', $name);
+                $widget = new \LiveUX\CaptchaBundle\Twig\Components\CaptchaWidget(
+                    new StaticCaptchaSettingsProvider($settings),
+                    $altcha,
+                );
+                foreach ($props as $propKey => $propVal) {
+                    if (property_exists($widget, (string) $propKey)) {
+                        /* @phpstan-ignore property.dynamicName */
+                        $widget->{$propKey} = $propVal;
+                    }
+                }
+
+                return $env->render('components/captcha_widget.html.twig', ['this' => $widget]);
+            }, ['is_safe' => ['html']]));
+
+            return $env;
+        };
+        $e2eTwig = $makeFormTwig('form_div_layout.html.twig');
+
+        // 6a. Twig render-time attr['data-model'] binds norender|captchaToken and omits unbound honeypot
+        $renderTimeModelForm = $factory->createNamedBuilder('contact', FormType::class)
+            ->add('captcha', CaptchaType::class, ['form_code' => 'contact'])
+            ->getForm();
+        $renderTimeHtml = $e2eTwig->render('render_widget_only.html.twig', [
+            'form' => $renderTimeModelForm->createView(),
+            'widget_opts' => ['attr' => ['data-model' => 'captchaToken']],
+        ]);
+        self::assertStringContainsString('data-model="norender|captchaToken"', $renderTimeHtml);
+        self::assertStringNotContainsString('liveux-captcha__honeypot', $renderTimeHtml);
+
+        // 6b. Valueless <form data-model=""> on ancestor form treats field as live
+        $valuelessLiveForm = $factory->createNamedBuilder('contact', FormType::class, null, [
+            'attr' => ['data-model' => ''],
+        ])
+            ->add('captcha', CaptchaType::class, ['form_code' => 'contact'])
+            ->getForm();
+        $valuelessLiveHtml = $e2eTwig->render('render_widget_only.html.twig', [
+            'form' => $valuelessLiveForm->createView(),
+        ]);
+        self::assertStringContainsString('data-model="norender|contact[captcha]"', $valuelessLiveHtml);
+        self::assertStringNotContainsString('liveux-captcha__honeypot', $valuelessLiveHtml);
+
+        // 6c. form_row with label + help + error emits non-dangling <div id="..._label">, role="group", aria-labelledby, and aria-describedby
+        $labelledForm = $factory->createNamedBuilder('contact', FormType::class)
+            ->add('captcha', CaptchaType::class, [
+                'form_code' => 'contact',
+                'label' => 'Security Check',
+                'help' => 'Verify humanity',
+            ])
+            ->getForm();
+        $labelledHtml = $e2eTwig->render('render_row.html.twig', [
+            'form' => $labelledForm->createView(),
+        ]);
+        self::assertStringNotContainsString('for="contact_captcha"', $labelledHtml, 'CaptchaType must not emit a dangling <label for="..."> pointing to a non-existent control ID.');
+        self::assertStringContainsString('id="contact_captcha_label"', $labelledHtml);
+        self::assertStringContainsString('role="group"', $labelledHtml);
+        self::assertStringContainsString('aria-labelledby="contact_captcha_label"', $labelledHtml);
+        self::assertStringContainsString('aria-describedby="contact_captcha_help"', $labelledHtml);
+
+        // 6d. Standalone form_widget without form_row or form_label must NOT emit a dangling aria-labelledby even if PHP configured label
+        $widgetOnlyLabelledForm = $factory->createNamedBuilder('contact', FormType::class)
+            ->add('captcha', CaptchaType::class, [
+                'form_code' => 'contact',
+                'label' => 'Security Check',
+            ])
+            ->getForm();
+        $widgetOnlyHtml = $e2eTwig->render('render_widget_only.html.twig', [
+            'form' => $widgetOnlyLabelledForm->createView(),
+        ]);
+        self::assertStringNotContainsString('aria-labelledby=', $widgetOnlyHtml);
+
+        // 6e. Separate form_label + form_widget links aria-labelledby accurately, while whitespace/invalid label_attr.id falls back cleanly
+        $splitLabelForm = $factory->createNamedBuilder('contact', FormType::class)
+            ->add('captcha', CaptchaType::class, ['form_code' => 'contact'])
+            ->getForm();
+        $splitLabelHtml = $e2eTwig->render('render_label_and_widget.html.twig', [
+            'form' => $splitLabelForm->createView(),
+        ]);
+        self::assertStringContainsString('id="contact_captcha_label"', $splitLabelHtml);
+        self::assertStringContainsString('aria-labelledby="contact_captcha_label"', $splitLabelHtml);
+
+        $wsLabelForm = $factory->createNamedBuilder('contact', FormType::class)
+            ->add('captcha', CaptchaType::class, [
+                'form_code' => 'contact',
+                'label' => 'Security Check',
+                'label_attr' => ['id' => '   '],
+            ])
+            ->getForm();
+        $wsLabelHtml = $e2eTwig->render('render_row.html.twig', ['form' => $wsLabelForm->createView()]);
+        self::assertStringContainsString('id="contact_captcha_label"', $wsLabelHtml);
+        self::assertStringNotContainsString('id=""', $wsLabelHtml);
+
+        // 6f. Bootstrap 4 layout renders CaptchaType errors when label=false, and Bootstrap 5 horizontal layout preserves col-sm-2 offset
+        $b4Twig = $makeFormTwig('bootstrap_4_layout.html.twig');
+        $b4InvalidForm = $factory->createNamedBuilder('contact', FormType::class)
+            ->add('captcha', CaptchaType::class, ['form_code' => 'contact'])
+            ->getForm();
+        $b4InvalidForm->submit(['captcha' => '']);
+        self::assertFalse($b4InvalidForm->isValid());
+        $b4Html = $b4Twig->render('render_row.html.twig', ['form' => $b4InvalidForm->createView()]);
+        self::assertStringContainsString('Please complete the security verification.', $b4Html, 'Bootstrap 4 form_row must render CaptchaType validation errors when label=false.');
+
+        $b5HorizTwig = $makeFormTwig('bootstrap_5_horizontal_layout.html.twig');
+        $b5HorizForm = $factory->createNamedBuilder('contact', FormType::class)
+            ->add('captcha', CaptchaType::class, ['form_code' => 'contact'])
+            ->getForm();
+        $b5HorizHtml = $b5HorizTwig->render('render_row.html.twig', ['form' => $b5HorizForm->createView()]);
+        self::assertStringContainsString('col-sm-2', $b5HorizHtml, 'Bootstrap 5 horizontal layout must preserve col-sm-2 label column spacer.');
+
+        // 7. Defense-in-depth: detaching a failed CaptchaType child during root POST_SUBMIT priority 0 still fails closed via priority -1025 recovery
+        $postSubmitRemoveForm = $factory->createNamedBuilder('contact', FormType::class)
+            ->add('captcha', CaptchaType::class, ['form_code' => 'contact'])
+            ->addEventListener(\Symfony\Component\Form\FormEvents::POST_SUBMIT, static function (\Symfony\Component\Form\FormEvent $e): void {
+                $root = $e->getForm();
+                if ($root instanceof \Symfony\Component\Form\Form) {
+                    $childrenProp = new \ReflectionProperty(\Symfony\Component\Form\Form::class, 'children');
+                    $childrenProp->setValue($root, new \Symfony\Component\Form\Util\OrderedHashMap());
+                }
+            }, 0)
+            ->getForm();
+        $postSubmitRemoveForm->submit(['captcha' => '']);
+        self::assertFalse($postSubmitRemoveForm->isValid(), 'Detaching failed CaptchaType at POST_SUBMIT priority 0 must still re-attach the error at priority -1025.');
+
+        // 8. FormFlow clear_submission=true only skips verification for previous/reset actions, never for forward/finish buttons
+        /** @var string $flowTypeClass */
+        $flowTypeClass = 'Symfony\\Component\\Form\\Flow\\Type\\FormFlowType';
+        /** @var string $finishFlowTypeClass */
+        $finishFlowTypeClass = 'Symfony\\Component\\Form\\Flow\\Type\\FinishFlowType';
+        /** @var string $nextFlowTypeClass */
+        $nextFlowTypeClass = 'Symfony\\Component\\Form\\Flow\\Type\\NextFlowType';
+        if (class_exists($flowTypeClass) && class_exists($finishFlowTypeClass) && class_exists($nextFlowTypeClass)) {
+            /** @var class-string<\Symfony\Component\Form\FormTypeInterface> $resolvedFlowType */
+            $resolvedFlowType = $flowTypeClass;
+            /** @var class-string<\Symfony\Component\Form\FormTypeInterface> $resolvedFinishType */
+            $resolvedFinishType = $finishFlowTypeClass;
+            /** @var class-string<\Symfony\Component\Form\FormTypeInterface> $resolvedNextType */
+            $resolvedNextType = $nextFlowTypeClass;
+
+            $finishClearBuilder = $factory->createNamedBuilder('wizard_finish', $resolvedFlowType, ['currentStep' => 'step1'], [
+                'step_property_path' => '[currentStep]',
+            ]);
+            if (method_exists($finishClearBuilder, 'addStep')) {
+                $finishClearBuilder->addStep('step1', $itemWithCaptchaType::class);
+            }
+            $finishClearBuilder->add('finish_btn', $resolvedFinishType, ['clear_submission' => true]);
+            $finishClearFlow = $finishClearBuilder->getForm();
+            $finishClearFlow->submit(['step1' => ['title' => 'Skip', 'captcha' => ''], 'finish_btn' => '']);
+            self::assertFalse($finishClearFlow->isValid(), 'FinishFlowType with clear_submission=true must not bypass CaptchaType verification.');
+
+            $nextClearBuilder = $factory->createNamedBuilder('wizard_next', $resolvedFlowType, ['currentStep' => 'step1'], [
+                'step_property_path' => '[currentStep]',
+            ]);
+            if (method_exists($nextClearBuilder, 'addStep')) {
+                $nextClearBuilder->addStep('step1', $itemWithCaptchaType::class);
+                $nextClearBuilder->addStep('step2', FormType::class);
+            }
+            $nextClearBuilder->add('next_btn', $resolvedNextType, ['clear_submission' => true]);
+            $nextClearFlow = $nextClearBuilder->getForm();
+            $nextClearFlow->submit(['step1' => ['title' => 'Skip', 'captcha' => ''], 'next_btn' => '']);
+            self::assertFalse($nextClearFlow->isValid(), 'NextFlowType with clear_submission=true must not bypass CaptchaType verification.');
+        }
+
+        // 9. Direct sub-form submission with nested scalar-wiped allow_delete=true collection fails closed via explicit $submitRoot wipedCaptchaNodes lookup
+        $directWipeOuter = $nestedSentinelFactory->createNamedBuilder('checkout', FormType::class)
+            ->add(
+                $nestedSentinelFactory->createNamedBuilder('billing', FormType::class)
+                    ->add(
+                        $nestedSentinelFactory->createNamedBuilder('group', FormType::class)
+                            ->add('items', \Symfony\Component\Form\Extension\Core\Type\CollectionType::class, [
+                                'entry_type' => $itemWithCaptchaType::class,
+                                'allow_add' => false,
+                                'allow_delete' => true,
+                            ]),
+                    ),
+            )
+            ->getForm();
+        $directWipeOuter->setData([
+            'billing' => [
+                'group' => [
+                    'items' => [['title' => 'Prepopulated']],
+                ],
+            ],
+        ]);
+        $directWipeOuter->get('billing')->submit(['group' => ['items' => 'scalar_wipe']]);
+        self::assertFalse($directWipeOuter->get('billing')->isValid(), 'Direct sub-form submission with nested scalar-wiped CAPTCHA collection must fail closed.');
+
+        // 10. Wildcard and modifier-only liveModel / attr['data-model'] bindings normalize cleanly in CaptchaWidget and liveux_captcha_widget
+        $wildcardWidget = new \LiveUX\CaptchaBundle\Twig\Components\CaptchaWidget(
+            new StaticCaptchaSettingsProvider($settings),
+            $altcha,
+        );
+        $wildcardWidget->tokenName = 'contact[captcha]';
+        $wildcardWidget->liveModel = 'norender|on(change)|*';
+        $wildcardWidget->honeypotLiveModel = '*';
+        self::assertSame('on(change)|contact[captcha]', $wildcardWidget->getResolvedLiveModel());
+        self::assertSame('_hp_website', $wildcardWidget->getResolvedHoneypotLiveModel());
+
+        $wildcardWidget->liveModel = 'norender';
+        self::assertSame('contact[captcha]', $wildcardWidget->getResolvedLiveModel());
+
+        $namedWildcardForm = $factory->createNamedBuilder('contact', FormType::class)
+            ->add('captcha', CaptchaType::class, [
+                'form_code' => 'contact',
+                'attr' => ['data-model' => 'on(change)|*'],
+            ])
+            ->getForm();
+        $namedWildcardHtml = $e2eTwig->render('render_widget_only.html.twig', ['form' => $namedWildcardForm->createView()]);
+        self::assertStringContainsString('data-model="norender|on(change)|contact[captcha]"', $namedWildcardHtml);
+
+        $unnamedWildcardForm = $factory->createNamedBuilder('', CaptchaType::class, null, [
+            'form_code' => 'contact',
+            'attr' => ['data-model' => '*'],
+        ])->getForm();
+        $unnamedRootTwig = new \Twig\Environment(new \Twig\Loader\ChainLoader([
+            new \Twig\Loader\ArrayLoader([
+                'unnamed_root_widget.html.twig' => '{{ form_widget(form) }}',
+            ]),
+            $arrayLoader,
+            $fsLoader,
+        ]));
+        $unnamedRootTwig->addExtension(new \Symfony\Bridge\Twig\Extension\TranslationExtension(new class implements \Symfony\Contracts\Translation\TranslatorInterface {
+            /**
+             * @param array<string, mixed> $parameters
+             */
+            public function trans(string $id, array $parameters = [], ?string $domain = null, ?string $locale = null): string
+            {
+                return $id;
+            }
+
+            public function getLocale(): string
+            {
+                return 'en';
+            }
+        }));
+        $unnamedEngine = new \Symfony\Bridge\Twig\Form\TwigRendererEngine(['form_div_layout.html.twig', 'test_captcha_theme.html.twig'], $unnamedRootTwig);
+        $unnamedRootTwig->addRuntimeLoader(new class($unnamedEngine) implements \Twig\RuntimeLoader\RuntimeLoaderInterface {
+            public function __construct(private readonly \Symfony\Bridge\Twig\Form\TwigRendererEngine $engine)
+            {
+            }
+
+            public function load(string $class): ?object
+            {
+                return $class === \Symfony\Component\Form\FormRenderer::class ? new \Symfony\Component\Form\FormRenderer($this->engine) : null;
+            }
+        });
+        $unnamedRootTwig->addExtension(new \Symfony\Bridge\Twig\Extension\FormExtension());
+        $unnamedRootTwig->addFunction(new \Twig\TwigFunction('component', static function (string $name, array $props = []) use ($settings, $altcha, $unnamedRootTwig): string {
+            self::assertSame('LiveUX:CaptchaWidget', $name);
+            $widget = new \LiveUX\CaptchaBundle\Twig\Components\CaptchaWidget(
+                new StaticCaptchaSettingsProvider($settings),
+                $altcha,
+            );
+            foreach ($props as $propKey => $propVal) {
+                if (property_exists($widget, (string) $propKey)) {
+                    /* @phpstan-ignore property.dynamicName */
+                    $widget->{$propKey} = $propVal;
+                }
+            }
+
+            return $unnamedRootTwig->render('components/captcha_widget.html.twig', ['this' => $widget]);
+        }, ['is_safe' => ['html']]));
+        $unnamedRendered = $unnamedRootTwig->render('unnamed_root_widget.html.twig', ['form' => $unnamedWildcardForm->createView()]);
+        self::assertStringNotContainsString('data-model=', $unnamedRendered, 'Unnamed root CaptchaType with wildcard attr data-model="*" must defer binding to client-side #syncLiveModelBinding().');
+        self::assertStringNotContainsString('liveux-captcha__honeypot', $unnamedRendered);
+
+        // 11. Disabled CaptchaType inside form_table_layout.html.twig wraps honeypot inside <tr><td colspan="2"> (no table foster-parenting)
+        $disabledHpSettings = new CaptchaSettings(provider: CaptchaProvider::DISABLED, honeypotEnabled: true);
+        $disabledHpVerifier = new CaptchaVerifier(
+            new StaticCaptchaSettingsProvider($disabledHpSettings),
+            $altcha,
+            new TurnstileService(new MockHttpClient()),
+        );
+        $disabledCaptchaType = new CaptchaType($disabledHpVerifier, $requestStack);
+        $disabledFactory = Forms::createFormFactoryBuilder()
+            ->addExtension(new PreloadedExtension([$disabledCaptchaType], [FormType::class => [$ext]]))
+            ->getFormFactory();
+        $tableForm = $disabledFactory->createNamedBuilder('contact', FormType::class)
+            ->add('captcha', CaptchaType::class, ['form_code' => 'contact'])
+            ->getForm();
+        $tableTwig = new \Twig\Environment(new \Twig\Loader\ChainLoader([
+            new \Twig\Loader\ArrayLoader([
+                'render_table_form.html.twig' => '{{ form_widget(form) }}',
+            ]),
+            $arrayLoader,
+            $fsLoader,
+        ]));
+        $tableTwig->addExtension(new \Symfony\Bridge\Twig\Extension\TranslationExtension(new class implements \Symfony\Contracts\Translation\TranslatorInterface {
+            /**
+             * @param array<string, mixed> $parameters
+             */
+            public function trans(string $id, array $parameters = [], ?string $domain = null, ?string $locale = null): string
+            {
+                return $id;
+            }
+
+            public function getLocale(): string
+            {
+                return 'en';
+            }
+        }));
+        $tableEngine = new \Symfony\Bridge\Twig\Form\TwigRendererEngine(['form_table_layout.html.twig', 'test_captcha_theme.html.twig'], $tableTwig);
+        $tableTwig->addRuntimeLoader(new class($tableEngine) implements \Twig\RuntimeLoader\RuntimeLoaderInterface {
+            public function __construct(private readonly \Symfony\Bridge\Twig\Form\TwigRendererEngine $engine)
+            {
+            }
+
+            public function load(string $class): ?object
+            {
+                return $class === \Symfony\Component\Form\FormRenderer::class ? new \Symfony\Component\Form\FormRenderer($this->engine) : null;
+            }
+        });
+        $tableTwig->addExtension(new \Symfony\Bridge\Twig\Extension\FormExtension());
+        $tableTwig->addFunction(new \Twig\TwigFunction('component', static function (string $name, array $props = []) use ($disabledHpSettings, $altcha, $tableTwig): string {
+            self::assertSame('LiveUX:CaptchaWidget', $name);
+            $widget = new \LiveUX\CaptchaBundle\Twig\Components\CaptchaWidget(
+                new StaticCaptchaSettingsProvider($disabledHpSettings),
+                $altcha,
+            );
+            foreach ($props as $propKey => $propVal) {
+                if (property_exists($widget, (string) $propKey)) {
+                    /* @phpstan-ignore property.dynamicName */
+                    $widget->{$propKey} = $propVal;
+                }
+            }
+
+            return $tableTwig->render('components/captcha_widget.html.twig', ['this' => $widget]);
+        }, ['is_safe' => ['html']]));
+        $tableHtml = $tableTwig->render('render_table_form.html.twig', ['form' => $tableForm->createView()]);
+        self::assertStringContainsString('<td colspan="2">', $tableHtml, 'form_table_layout must wrap inactive CaptchaType honeypot row inside <tr><td colspan="2">.');
+        self::assertStringContainsString('liveux-captcha__honeypot', $tableHtml);
     }
 
     /**

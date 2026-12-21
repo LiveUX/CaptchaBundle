@@ -546,6 +546,723 @@ final class CaptchaBundleCompilationTest extends TestCase
         new CaptchaSettings(provider: 'recaptcha');
     }
 
+    public function testRejectsCompositeEnvPlaceholdersResolvesPanelTagParamsAndResetsSettingsDecorators(): void
+    {
+        // 1. Configuration::isEnvPlaceholder accepts single placeholders (even with 32-hex segments in env name) and rejects concatenated or padded placeholders
+        $singleHexEnv = 'env_1111222233334444_KEY_0123456789abcdef0123456789abcdef_aaaa1111bbbb2222cccc3333dddd4444';
+        $concatEnv = 'env_1111222233334444_A_aaaa1111bbbb2222cccc3333dddd4444_env_1111222233334444_B_eeee5555ffff6666aaaa7777bbbb8888';
+        $prefixedEnv = 'env_0000000000000000_env_1111222233334444_A_aaaa1111bbbb2222cccc3333dddd4444';
+        self::assertTrue(\LiveUX\CaptchaBundle\DependencyInjection\Configuration::isEnvPlaceholder($singleHexEnv));
+        self::assertFalse(\LiveUX\CaptchaBundle\DependencyInjection\Configuration::isEnvPlaceholder($concatEnv));
+        self::assertFalse(\LiveUX\CaptchaBundle\DependencyInjection\Configuration::isEnvPlaceholder($prefixedEnv));
+        self::assertTrue(\LiveUX\CaptchaBundle\DependencyInjection\Configuration::containsEnvPlaceholder($concatEnv));
+
+        foreach ([
+            ['cfg' => ['provider' => '%env(LIVEUX_A)%-'], 'expect' => 'liveux_captcha.provider'],
+            ['cfg' => ['provider' => '%env(LIVEUX_A)%_%env(LIVEUX_B)%'], 'expect' => 'liveux_captcha.provider'],
+            ['cfg' => ['provider' => '%env(LIVEUX_A)%_0123456789abcdef0123456789abcdef'], 'expect' => 'liveux_captcha.provider'],
+            ['cfg' => ['provider' => 'env_0000000000000000_%env(LIVEUX_A)%'], 'expect' => 'liveux_captcha.provider'],
+            ['cfg' => ['honeypot_enabled' => '%env(bool:LIVEUX_HP)% '], 'expect' => 'liveux_captcha.honeypot_enabled'],
+            ['cfg' => ['honeypot_enabled' => '%env(LIVEUX_HP)%_0123456789abcdef0123456789abcdef'], 'expect' => 'liveux_captcha.honeypot_enabled'],
+            ['cfg' => ['token_field' => '%env(LIVEUX_TOK)%!bad!'], 'expect' => 'liveux_captcha.token_field'],
+            ['cfg' => ['enabled_forms' => ['contact_%env(LIVEUX_FORM)%']], 'expect' => 'liveux_captcha.enabled_forms'],
+            ['cfg' => ['login_routes' => ['app_login' => '%env(LIVEUX_LOGIN)% ']], 'expect' => 'liveux_captcha.login_routes'],
+            ['cfg' => ['altcha' => ['difficulty' => '%env(int:LIVEUX_A)%_%env(int:LIVEUX_B)%']], 'expect' => 'liveux_captcha.altcha.difficulty'],
+            ['cfg' => ['altcha' => ['difficulty' => '%env(int:LIVEUX_DIFF)%_0123456789abcdef0123456789abcdef']], 'expect' => 'liveux_captcha.altcha.difficulty'],
+            ['cfg' => ['altcha' => ['ttl' => '%env(int:LIVEUX_TTL)% ']], 'expect' => 'liveux_captcha.altcha.ttl'],
+            ['cfg' => ['turnstile' => ['timeout' => '%env(float:LIVEUX_TIMEOUT)% ']], 'expect' => 'liveux_captcha.turnstile.timeout'],
+            ['cfg' => ['turnstile' => ['allowed_hostnames' => ['%env(LIVEUX_SUB)%.example.com']]], 'expect' => 'liveux_captcha.turnstile.allowed_hostnames'],
+            ['cfg' => ['turnstile' => ['enforce_action' => ' %env(bool:LIVEUX_ENF)%']], 'expect' => 'liveux_captcha.turnstile.enforce_action'],
+            ['cfg' => ['widget' => ['mode' => '%env(LIVEUX_MODE)% ']], 'expect' => 'liveux_captcha.widget.mode'],
+        ] as $invalidCase) {
+            $badEnvContainer = $this->createBaseContainer();
+            $badEnvExt = (new CaptchaBundle())->getContainerExtension();
+            self::assertNotNull($badEnvExt);
+            $badEnvContainer->registerExtension($badEnvExt);
+            $badEnvContainer->loadFromExtension('liveux_captcha', $invalidCase['cfg']);
+            try {
+                $badEnvContainer->compile(true);
+                self::fail('Expected InvalidConfigurationException for non-standalone %env(...)% option.');
+            } catch (InvalidConfigurationException $e) {
+                self::assertStringContainsString('standalone %env(...)% placeholder', $e->getMessage());
+                self::assertStringContainsString($invalidCase['expect'], $e->getMessage());
+            }
+        }
+
+        // 2. LiveUXProfilerHubPass::collectPanels() resolves static %parameter% tag attributes (int priority, ID deduplication, empty skip, label sort)
+        $hubParamContainer = $this->createBaseContainer();
+        $hubParamContainer->register('profiler', \stdClass::class);
+        $hubParamContainer->setParameter('other.panel_id', 'liveux_other');
+        $hubParamContainer->setParameter('other.panel_label', 'Alpha Bundle');
+        $hubParamContainer->setParameter('other.panel_tpl', '@App/profiler/other.html.twig');
+        $hubParamContainer->setParameter('other.panel_prio', 95);
+        $hubParamContainer->setParameter('dup.prefix', 'liveux');
+        $hubParamContainer->setParameter('empty.panel_id', '   ');
+
+        $hubParamContainer->register('app.first_collector', \stdClass::class)
+            ->addTag(LiveUXProfilerHubPass::PANEL_TAG, [
+                'id' => 'liveux_other',
+                'label' => 'Stale Label',
+                'template' => '@App/profiler/stale.html.twig',
+                'priority' => 10,
+            ]);
+        $hubParamContainer->register('app.override_collector', \stdClass::class)
+            ->addTag(LiveUXProfilerHubPass::PANEL_TAG, [
+                'id' => '%dup.prefix%_other',
+                'label' => '%other.panel_label%',
+                'template' => '%other.panel_tpl%',
+                'priority' => '%other.panel_prio%',
+            ]);
+        $hubParamContainer->register('app.beta_collector', \stdClass::class)
+            ->addTag(LiveUXProfilerHubPass::PANEL_TAG, [
+                'id' => 'liveux_beta',
+                'label' => 'Beta Bundle',
+                'template' => '@App/profiler/beta.html.twig',
+                'priority' => 95,
+            ]);
+        $hubParamContainer->register('app.empty_collector', \stdClass::class)
+            ->addTag(LiveUXProfilerHubPass::PANEL_TAG, [
+                'id' => '%empty.panel_id%',
+                'template' => '@App/profiler/empty.html.twig',
+                'priority' => 100,
+            ]);
+
+        (new LiveUXProfilerHubPass())->process($hubParamContainer);
+        $hubDef = $hubParamContainer->getDefinition(LiveUXProfilerHubPass::HUB_SERVICE_ID);
+        /** @var list<array{id: string, label: string, template: string, priority: int}> $collectedPanels */
+        $collectedPanels = $hubDef->getArgument(0);
+        self::assertCount(2, $collectedPanels, 'Parameterized duplicate ID must deduplicate and empty resolved ID must be skipped.');
+        self::assertSame('liveux_other', $collectedPanels[0]['id']);
+        self::assertSame('Alpha Bundle', $collectedPanels[0]['label']);
+        self::assertSame('@App/profiler/other.html.twig', $collectedPanels[0]['template']);
+        self::assertSame(95, $collectedPanels[0]['priority']);
+        self::assertSame('liveux_beta', $collectedPanels[1]['id']);
+
+        // 3. Non-autoconfigured decorators (and chained decorators) of CaptchaSettingsProviderInterface receive kernel.reset clearCache
+        $decContainer = $this->createBaseContainer();
+        $decContainer->register('cache.app', ArrayAdapter::class);
+        $decContainer->register('request_stack', RequestStack::class);
+        $decContainer->setAlias(RequestStack::class, 'request_stack');
+        $decoratorImpl = new class implements CaptchaSettingsProviderInterface {
+            public function getSettings(): CaptchaSettings
+            {
+                return new CaptchaSettings();
+            }
+
+            public function clearCache(): void
+            {
+            }
+        };
+        $decBundle = new CaptchaBundle();
+        $decBundle->build($decContainer);
+        $decExt = $decBundle->getContainerExtension();
+        self::assertNotNull($decExt);
+        $decExt->load([[]], $decContainer);
+
+        $decContainer->register('app.settings_decorator_inner', $decoratorImpl::class)
+            ->setDecoratedService(CaptchaSettingsProviderInterface::class)
+            ->setAutoconfigured(false);
+        $decContainer->register('app.settings_decorator_outer', $decoratorImpl::class)
+            ->setDecoratedService('app.settings_decorator_inner')
+            ->setAutoconfigured(false);
+
+        (new LiveUXProfilerHubPass())->process($decContainer);
+        self::assertSame([['method' => 'clearCache']], $decContainer->getDefinition('app.settings_decorator_inner')->getTag('kernel.reset'));
+        self::assertSame([['method' => 'clearCache']], $decContainer->getDefinition('app.settings_decorator_outer')->getTag('kernel.reset'));
+
+        // 4. Factory / container.stack settings providers receive on_invalid=ignore, ?clearCache is not duplicated, and prependExtension() never pollutes EnvPlaceholderParameterBag
+        $stackContainer = $this->createBaseContainer();
+        $stackContainer->register('app.stack_member', $decoratorImpl::class)->setAutoconfigured(false);
+        $stackContainer->register('app.factory_provider')
+            ->setFactory([new \Symfony\Component\DependencyInjection\Reference('app.stack_member'), 'getSettings']);
+        $stackDef = (new \Symfony\Component\DependencyInjection\ChildDefinition(''))
+            ->setArguments([new \Symfony\Component\DependencyInjection\Reference('app.stack_member'), new \Symfony\Component\DependencyInjection\Reference('app.factory_provider')])
+            ->addTag('container.stack');
+        $stackContainer->setDefinition('app.provider_stack', $stackDef);
+        $stackContainer->setAlias(CaptchaSettingsProviderInterface::class, 'app.provider_stack');
+        $stackContainer->register('app.optional_reset_dec', $decoratorImpl::class)
+            ->setDecoratedService('app.provider_stack')
+            ->addTag('kernel.reset', ['method' => '?clearCache']);
+
+        (new LiveUXProfilerHubPass())->process($stackContainer);
+        self::assertSame([['method' => 'clearCache', 'on_invalid' => 'ignore']], $stackContainer->getDefinition('app.provider_stack')->getTag('kernel.reset'));
+        self::assertSame([['method' => 'clearCache']], $stackContainer->getDefinition('app.stack_member')->getTag('kernel.reset'));
+        self::assertSame([['method' => 'clearCache', 'on_invalid' => 'ignore']], $stackContainer->getDefinition('app.factory_provider')->getTag('kernel.reset'));
+        self::assertSame([['method' => '?clearCache']], $stackContainer->getDefinition('app.optional_reset_dec')->getTag('kernel.reset'));
+
+        $envAmContainer = $this->createBaseContainer();
+        $envAmContainer->setParameter('am.env_flag', '%env(bool:LIVEUX_AM_ENABLED)%');
+        $envAmContainer->registerExtension($this->dummyExtension('asset_mapper'));
+        $envAmContainer->loadFromExtension('asset_mapper', ['enabled' => '%am.env_flag%']);
+        $envAmExt = (new CaptchaBundle())->getContainerExtension();
+        self::assertInstanceOf(PrependExtensionInterface::class, $envAmExt);
+        $envAmExt->prepend($envAmContainer);
+        $envBag = $envAmContainer->getParameterBag();
+        if ($envBag instanceof \Symfony\Component\DependencyInjection\ParameterBag\EnvPlaceholderParameterBag) {
+            self::assertSame([], $envBag->getEnvPlaceholders(), 'prependExtension() must not register runtime env placeholders on the root EnvPlaceholderParameterBag.');
+        }
+
+        // 5. Compiled runtime services_resetter resets both outer and inner CaptchaSettingsProviderInterface instances exactly once across plain decorators and container.stack
+        $countingInner = new class implements CaptchaSettingsProviderInterface {
+            public int $clears = 0;
+
+            public function getSettings(): CaptchaSettings
+            {
+                return new CaptchaSettings();
+            }
+
+            public function clearCache(): void
+            {
+                ++$this->clears;
+            }
+        };
+        $countingOuter = new class($countingInner) implements CaptchaSettingsProviderInterface {
+            public int $clears = 0;
+
+            public function __construct(public readonly CaptchaSettingsProviderInterface $inner)
+            {
+            }
+
+            public function getSettings(): CaptchaSettings
+            {
+                return $this->inner->getSettings();
+            }
+
+            public function clearCache(): void
+            {
+                ++$this->clears;
+            }
+        };
+
+        /** @var class-string $resetterClass */
+        $resetterClass = class_exists('Symfony\\Component\\DependencyInjection\\ServicesResetter')
+            ? 'Symfony\\Component\\DependencyInjection\\ServicesResetter'
+            : 'Symfony\\Component\\HttpKernel\\DependencyInjection\\ServicesResetter';
+        /** @var class-string<CompilerPassInterface> $resetPassClass */
+        $resetPassClass = class_exists('Symfony\\Component\\DependencyInjection\\Compiler\\ResettableServicePass')
+            ? 'Symfony\\Component\\DependencyInjection\\Compiler\\ResettableServicePass'
+            : 'Symfony\\Component\\HttpKernel\\DependencyInjection\\ResettableServicePass';
+
+        // 5a. Plain decorator chain
+        $rtDecContainer = $this->createBaseContainer();
+        $rtDecContainer->register('cache.app', ArrayAdapter::class);
+        $rtDecContainer->register('request_stack', RequestStack::class);
+        $rtDecContainer->setAlias(RequestStack::class, 'request_stack');
+        $rtDecContainer->register('services_resetter', $resetterClass)->setPublic(true);
+        $rtDecContainer->addCompilerPass(new $resetPassClass(), \Symfony\Component\DependencyInjection\Compiler\PassConfig::TYPE_BEFORE_OPTIMIZATION, -32);
+        $rtDecContainer->register('app.inner_provider', $countingInner::class)->setAutoconfigured(true);
+        $rtDecContainer->register('app.outer_provider', $countingOuter::class)
+            ->setDecoratedService('app.inner_provider')
+            ->setArguments([new \Symfony\Component\DependencyInjection\Reference('.inner')])
+            ->setAutoconfigured(true);
+        $rtDecBundle = new CaptchaBundle();
+        $rtDecBundle->build($rtDecContainer);
+        $rtDecExt = $rtDecBundle->getContainerExtension();
+        self::assertNotNull($rtDecExt);
+        $rtDecContainer->registerExtension($rtDecExt);
+        $rtDecContainer->loadFromExtension('liveux_captcha', ['settings_provider' => 'app.inner_provider']);
+        $rtDecContainer->addCompilerPass(new class implements CompilerPassInterface {
+            public function process(ContainerBuilder $container): void
+            {
+                if ($container->hasAlias(CaptchaSettingsProviderInterface::class)) {
+                    $container->getAlias(CaptchaSettingsProviderInterface::class)->setPublic(true);
+                }
+            }
+        });
+        $rtDecContainer->compile(true);
+        $resolvedDecProvider = $rtDecContainer->get(CaptchaSettingsProviderInterface::class);
+        self::assertInstanceOf($countingOuter::class, $resolvedDecProvider);
+        $decResetter = $rtDecContainer->get('services_resetter');
+        self::assertTrue(method_exists($decResetter, 'reset'));
+        $decResetter->reset();
+        self::assertSame(1, $resolvedDecProvider->clears, 'Outer decorator clearCache() must run exactly once on kernel.reset.');
+        self::assertInstanceOf($countingInner::class, $resolvedDecProvider->inner);
+        self::assertSame(1, $resolvedDecProvider->inner->clears, 'Inner decorated provider clearCache() must run exactly once on kernel.reset.');
+
+        // 5b. container.stack chain (including inline Definition frame and Alias frame)
+        $rtStackContainer = $this->createBaseContainer();
+        $rtStackContainer->register('cache.app', ArrayAdapter::class);
+        $rtStackContainer->register('request_stack', RequestStack::class);
+        $rtStackContainer->setAlias(RequestStack::class, 'request_stack');
+        $rtStackContainer->register('services_resetter', $resetterClass)->setPublic(true);
+        $rtStackContainer->addCompilerPass(new $resetPassClass(), \Symfony\Component\DependencyInjection\Compiler\PassConfig::TYPE_BEFORE_OPTIMIZATION, -32);
+        $rtStackContainer->register('app.stack_inner_real', $countingInner::class)->setAutoconfigured(true);
+        $rtStackContainer->setAlias('app.stack_inner_alias', 'app.stack_inner_real');
+        $inlineOuterFrame = (new \Symfony\Component\DependencyInjection\Definition($countingOuter::class))
+            ->setArguments([new \Symfony\Component\DependencyInjection\Reference('.inner')]);
+        $rtStackContainer->setDefinition(
+            'app.runtime_stack',
+            (new \Symfony\Component\DependencyInjection\ChildDefinition(''))
+                ->setArguments([$inlineOuterFrame, new \Symfony\Component\DependencyInjection\Alias('app.stack_inner_alias')])
+                ->addTag('container.stack'),
+        );
+        $rtStackBundle = new CaptchaBundle();
+        $rtStackBundle->build($rtStackContainer);
+        $rtStackExt = $rtStackBundle->getContainerExtension();
+        self::assertNotNull($rtStackExt);
+        $rtStackContainer->registerExtension($rtStackExt);
+        $rtStackContainer->loadFromExtension('liveux_captcha', ['settings_provider' => 'app.runtime_stack']);
+        $rtStackContainer->addCompilerPass(new class implements CompilerPassInterface {
+            public function process(ContainerBuilder $container): void
+            {
+                if ($container->hasAlias(CaptchaSettingsProviderInterface::class)) {
+                    $container->getAlias(CaptchaSettingsProviderInterface::class)->setPublic(true);
+                }
+            }
+        });
+        $rtStackContainer->compile(true);
+        $resolvedStackProvider = $rtStackContainer->get(CaptchaSettingsProviderInterface::class);
+        self::assertInstanceOf($countingOuter::class, $resolvedStackProvider);
+        $stackResetter = $rtStackContainer->get('services_resetter');
+        self::assertTrue(method_exists($stackResetter, 'reset'));
+        $stackResetter->reset();
+        self::assertSame(1, $resolvedStackProvider->clears, 'Outer container.stack frame clearCache() must run exactly once on kernel.reset.');
+        self::assertInstanceOf($countingInner::class, $resolvedStackProvider->inner);
+        self::assertSame(1, $resolvedStackProvider->inner->clears, 'Inner container.stack frame clearCache() must run exactly once on kernel.reset.');
+
+        // 5c. Inner provider implementing ResetInterface (reset() + clearCache()) decorated by outer provider (clearCache() only), across shared and non-shared combinations
+        $resettableInner = new class implements CaptchaSettingsProviderInterface, \Symfony\Contracts\Service\ResetInterface {
+            public int $clears = 0;
+            public int $resets = 0;
+
+            public function getSettings(): CaptchaSettings
+            {
+                return new CaptchaSettings();
+            }
+
+            public function clearCache(): void
+            {
+                ++$this->clears;
+            }
+
+            public function reset(): void
+            {
+                ++$this->resets;
+            }
+        };
+
+        foreach ([
+            ['innerShared' => true, 'outerShared' => true],
+            ['innerShared' => false, 'outerShared' => true],
+            ['innerShared' => false, 'outerShared' => false],
+        ] as $shareCase) {
+            $mixContainer = $this->createBaseContainer();
+            $mixContainer->register('cache.app', ArrayAdapter::class);
+            $mixContainer->register('request_stack', RequestStack::class);
+            $mixContainer->setAlias(RequestStack::class, 'request_stack');
+            $mixContainer->register('services_resetter', $resetterClass)->setPublic(true);
+            $mixContainer->addCompilerPass(new $resetPassClass(), \Symfony\Component\DependencyInjection\Compiler\PassConfig::TYPE_BEFORE_OPTIMIZATION, -32);
+            $mixContainer->registerForAutoconfiguration(\Symfony\Contracts\Service\ResetInterface::class)
+                ->addTag('kernel.reset', ['method' => 'reset']);
+            $mixContainer->register('app.reset_inner', $resettableInner::class)
+                ->setShared($shareCase['innerShared'])
+                ->setAutoconfigured(true);
+            $mixContainer->register('app.reset_outer', $countingOuter::class)
+                ->setDecoratedService('app.reset_inner')
+                ->setArguments([new \Symfony\Component\DependencyInjection\Reference('.inner')])
+                ->setShared($shareCase['outerShared'])
+                ->setAutoconfigured(true);
+
+            $mixBundle = new CaptchaBundle();
+            $mixBundle->build($mixContainer);
+            $mixExt = $mixBundle->getContainerExtension();
+            self::assertNotNull($mixExt);
+            $mixContainer->registerExtension($mixExt);
+            $mixContainer->loadFromExtension('liveux_captcha', ['settings_provider' => 'app.reset_inner']);
+            $mixContainer->addCompilerPass(new class implements CompilerPassInterface {
+                public function process(ContainerBuilder $container): void
+                {
+                    if ($container->hasAlias(CaptchaSettingsProviderInterface::class)) {
+                        $container->getAlias(CaptchaSettingsProviderInterface::class)->setPublic(true);
+                    }
+                }
+            });
+            $mixContainer->compile(true);
+            $mixProvider = $mixContainer->get(CaptchaSettingsProviderInterface::class);
+            self::assertInstanceOf($countingOuter::class, $mixProvider);
+            $mixResetter = $mixContainer->get('services_resetter');
+            self::assertTrue(method_exists($mixResetter, 'reset'));
+            $mixResetter->reset();
+
+            /** @var string $resetMapMethod */
+            $resetMapMethod = 'getResetMap';
+            $supportsResetMap = method_exists(\Symfony\Component\DependencyInjection\Container::class, $resetMapMethod);
+            if ($shareCase['outerShared'] || $supportsResetMap) {
+                self::assertSame(1, $mixProvider->clears, 'Outer decorator clearCache() must run exactly once.');
+            }
+            self::assertInstanceOf($resettableInner::class, $mixProvider->inner);
+            if ($shareCase['innerShared'] || $supportsResetMap) {
+                self::assertSame(1, $mixProvider->inner->clears, 'Inner provider clearCache() must run exactly once.');
+                self::assertSame(1, $mixProvider->inner->resets, 'Inner provider ResetInterface::reset() must run on inner without leaking onto outer.');
+            }
+        }
+
+        // 5d. container.stack (Reference frames + inline ChildDefinition frame) and container.tag_decorator preserve ResetInterface::reset() + on_shutdown compatibility across Symfony 6.4/7.4/8.2
+        $resettableOuter = new class($resettableInner) implements CaptchaSettingsProviderInterface, \Symfony\Contracts\Service\ResetInterface {
+            public int $clears = 0;
+            public int $resets = 0;
+
+            public function __construct(public readonly CaptchaSettingsProviderInterface $inner)
+            {
+            }
+
+            public function getSettings(): CaptchaSettings
+            {
+                return $this->inner->getSettings();
+            }
+
+            public function clearCache(): void
+            {
+                ++$this->clears;
+            }
+
+            public function reset(): void
+            {
+                ++$this->resets;
+            }
+        };
+
+        $stackResetContainer = $this->createBaseContainer();
+        $stackResetContainer->register('cache.app', ArrayAdapter::class);
+        $stackResetContainer->register('request_stack', RequestStack::class);
+        $stackResetContainer->setAlias(RequestStack::class, 'request_stack');
+        $stackResetContainer->register('services_resetter', $resetterClass)->setPublic(true);
+        $stackResetContainer->addCompilerPass(new $resetPassClass(), \Symfony\Component\DependencyInjection\Compiler\PassConfig::TYPE_BEFORE_OPTIMIZATION, -32);
+        $stackResetContainer->registerForAutoconfiguration(\Symfony\Contracts\Service\ResetInterface::class)
+            ->addTag('kernel.reset', ['method' => 'reset']);
+        $stackResetContainer->register('app.stack_reset_base', $resettableInner::class)
+            ->addTag('kernel.reset', ['method' => 'reset', 'on_shutdown' => 'flag'])
+            ->setAutoconfigured(false);
+        $stackResetContainer->register('app.stack_reset_outer_parent', $resettableOuter::class)
+            ->setAbstract(true);
+        $inlineChildOuter = (new \Symfony\Component\DependencyInjection\ChildDefinition('app.stack_reset_outer_parent'))
+            ->setArguments([new \Symfony\Component\DependencyInjection\Reference('.inner')])
+            ->addTag('kernel.reset', ['method' => 'reset']);
+        $stackResetContainer->setDefinition(
+            'app.reset_stack',
+            (new \Symfony\Component\DependencyInjection\ChildDefinition(''))
+                ->setArguments([$inlineChildOuter, new \Symfony\Component\DependencyInjection\Reference('app.stack_reset_base')])
+                ->addTag('container.stack'),
+        );
+        $stackResetBundle = new CaptchaBundle();
+        $stackResetBundle->build($stackResetContainer);
+        $stackResetExt = $stackResetBundle->getContainerExtension();
+        self::assertNotNull($stackResetExt);
+        $stackResetContainer->registerExtension($stackResetExt);
+        $stackResetContainer->loadFromExtension('liveux_captcha', ['settings_provider' => 'app.reset_stack']);
+        $stackResetContainer->addCompilerPass(new class implements CompilerPassInterface {
+            public function process(ContainerBuilder $container): void
+            {
+                if ($container->hasAlias(CaptchaSettingsProviderInterface::class)) {
+                    $container->getAlias(CaptchaSettingsProviderInterface::class)->setPublic(true);
+                }
+            }
+        });
+        $stackResetContainer->compile(true);
+        $compiledStackProvider = $stackResetContainer->get(CaptchaSettingsProviderInterface::class);
+        self::assertInstanceOf($resettableOuter::class, $compiledStackProvider);
+        $compiledStackResetter = $stackResetContainer->get('services_resetter');
+        self::assertTrue(method_exists($compiledStackResetter, 'reset'));
+        $compiledStackResetter->reset();
+        self::assertSame(1, $compiledStackProvider->clears);
+        self::assertSame(1, $compiledStackProvider->resets, 'Inline ChildDefinition stack frame must preserve inherited kernel.reset methods.');
+        self::assertInstanceOf($resettableInner::class, $compiledStackProvider->inner);
+        self::assertSame(1, $compiledStackProvider->inner->clears);
+        self::assertSame(1, $compiledStackProvider->inner->resets, 'Referenced stack base service must preserve non-clearCache kernel.reset methods.');
+
+        if (class_exists('Symfony\\Component\\DependencyInjection\\Compiler\\TagDecoratorPass')) {
+            $tagDecContainer = $this->createBaseContainer();
+            $tagDecContainer->register('cache.app', ArrayAdapter::class);
+            $tagDecContainer->register('request_stack', RequestStack::class);
+            $tagDecContainer->setAlias(RequestStack::class, 'request_stack');
+            $tagDecContainer->register('services_resetter', $resetterClass)->setPublic(true);
+            $tagDecContainer->addCompilerPass(new $resetPassClass(), \Symfony\Component\DependencyInjection\Compiler\PassConfig::TYPE_BEFORE_OPTIMIZATION, -32);
+            $tagDecContainer->register('app.tagged_base', $resettableInner::class)
+                ->addTag('app.captcha_settings_tag')
+                ->addTag('kernel.reset', ['method' => 'reset']);
+            $tagDecDef = $tagDecContainer->register('app.tag_decorator_outer', $resettableOuter::class)
+                ->setArguments([new \Symfony\Component\DependencyInjection\Reference('.inner')])
+                ->addTag('kernel.reset', ['method' => 'reset']);
+            $tagDecDef->addResourceTag('container.tag_decorator', ['decorates_tag' => 'app.captcha_settings_tag']);
+            $tagDecBundle = new CaptchaBundle();
+            $tagDecBundle->build($tagDecContainer);
+            $tagDecExt = $tagDecBundle->getContainerExtension();
+            self::assertNotNull($tagDecExt);
+            $tagDecContainer->registerExtension($tagDecExt);
+            $tagDecContainer->loadFromExtension('liveux_captcha', ['settings_provider' => 'app.tagged_base']);
+            $tagDecContainer->addCompilerPass(new class implements CompilerPassInterface {
+                public function process(ContainerBuilder $container): void
+                {
+                    if ($container->hasAlias(CaptchaSettingsProviderInterface::class)) {
+                        $container->getAlias(CaptchaSettingsProviderInterface::class)->setPublic(true);
+                    }
+                }
+            });
+            $tagDecContainer->compile(true);
+            $compiledTagDecProvider = $tagDecContainer->get(CaptchaSettingsProviderInterface::class);
+            self::assertInstanceOf($resettableOuter::class, $compiledTagDecProvider);
+            $compiledTagDecResetter = $tagDecContainer->get('services_resetter');
+            self::assertTrue(method_exists($compiledTagDecResetter, 'reset'));
+            $compiledTagDecResetter->reset();
+            self::assertSame(1, $compiledTagDecProvider->clears);
+            self::assertSame(1, $compiledTagDecProvider->resets, 'Tag decorator outer provider must preserve non-clearCache kernel.reset methods.');
+            self::assertInstanceOf($resettableInner::class, $compiledTagDecProvider->inner);
+            self::assertSame(1, $compiledTagDecProvider->inner->clears);
+            self::assertSame(1, $compiledTagDecProvider->inner->resets);
+        }
+
+        // 5e. ChildDefinition does not inherit parent kernel.reset tags, unmatched IGNORE_ON_INVALID_REFERENCE stack tag_decorator stays resolvable, on_shutdown is preserved on clearCache, and ProtectedDefinitionFileLoader extracts ContainerBuilder
+        $childNoInheritContainer = $this->createBaseContainer();
+        $childNoInheritContainer->register('cache.app', ArrayAdapter::class);
+        $childNoInheritContainer->register('request_stack', RequestStack::class);
+        $childNoInheritContainer->setAlias(RequestStack::class, 'request_stack');
+        $childNoInheritContainer->register('services_resetter', $resetterClass)->setPublic(true);
+        $childNoInheritContainer->addCompilerPass(new $resetPassClass(), \Symfony\Component\DependencyInjection\Compiler\PassConfig::TYPE_BEFORE_OPTIMIZATION, -32);
+        $childNoInheritContainer->register('app.parent_with_reset', $resettableInner::class)
+            ->addTag('kernel.reset', ['method' => 'reset'])
+            ->setAutoconfigured(false);
+        $childNoInheritContainer->setDefinition(
+            'app.child_without_reset',
+            (new \Symfony\Component\DependencyInjection\ChildDefinition('app.parent_with_reset'))
+                ->setClass($countingInner::class)
+                ->setAutoconfigured(false),
+        );
+        $childNoInheritContainer->register('app.child_outer_dec', $countingOuter::class)
+            ->setDecoratedService('app.child_without_reset')
+            ->setArguments([new \Symfony\Component\DependencyInjection\Reference('.inner')])
+            ->setAutoconfigured(false);
+        $childNoInheritBundle = new CaptchaBundle();
+        $childNoInheritBundle->build($childNoInheritContainer);
+        $childNoInheritExt = $childNoInheritBundle->getContainerExtension();
+        self::assertNotNull($childNoInheritExt);
+        $childNoInheritContainer->registerExtension($childNoInheritExt);
+        $childNoInheritContainer->loadFromExtension('liveux_captcha', ['settings_provider' => 'app.child_without_reset']);
+        $childNoInheritContainer->addCompilerPass(new class implements CompilerPassInterface {
+            public function process(ContainerBuilder $container): void
+            {
+                if ($container->hasAlias(CaptchaSettingsProviderInterface::class)) {
+                    $container->getAlias(CaptchaSettingsProviderInterface::class)->setPublic(true);
+                }
+            }
+        });
+        $childNoInheritContainer->compile(true);
+        $compiledChildProvider = $childNoInheritContainer->get(CaptchaSettingsProviderInterface::class);
+        self::assertInstanceOf($countingOuter::class, $compiledChildProvider);
+        $childResetter = $childNoInheritContainer->get('services_resetter');
+        self::assertTrue(method_exists($childResetter, 'reset'));
+        $childResetter->reset();
+        self::assertSame(1, $compiledChildProvider->clears);
+        self::assertInstanceOf($countingInner::class, $compiledChildProvider->inner);
+        self::assertSame(1, $compiledChildProvider->inner->clears);
+
+        if (class_exists('Symfony\\Component\\DependencyInjection\\Compiler\\TagDecoratorPass')) {
+            $nestedStackContainer = $this->createBaseContainer();
+            $nestedStackContainer->register('cache.app', ArrayAdapter::class);
+            $nestedStackContainer->register('request_stack', RequestStack::class);
+            $nestedStackContainer->setAlias(RequestStack::class, 'request_stack');
+            $nestedStackContainer->register('services_resetter', $resetterClass)->setPublic(true);
+            $nestedStackContainer->addCompilerPass(new $resetPassClass(), \Symfony\Component\DependencyInjection\Compiler\PassConfig::TYPE_BEFORE_OPTIMIZATION, -32);
+            $nestedStackContainer->register('app.nested_stack_base', $countingInner::class)
+                ->addTag('kernel.reset', ['method' => 'clearCache', 'on_shutdown' => 'only'])
+                ->setAutoconfigured(false);
+            $innerFrameWithReset = (new \Symfony\Component\DependencyInjection\Definition($resettableOuter::class))
+                ->setArguments([new \Symfony\Component\DependencyInjection\Reference('.inner')])
+                ->addTag('kernel.reset', ['method' => 'reset']);
+            $subStackDef = (new \Symfony\Component\DependencyInjection\ChildDefinition(''))
+                ->setArguments([$innerFrameWithReset, new \Symfony\Component\DependencyInjection\Reference('app.nested_stack_base')])
+                ->addTag('container.stack');
+            $subStackDef->addResourceTag('container.tag_decorator', [
+                'decorates_tag' => 'app.nonexistent_optional_tag',
+                'on_invalid' => \Symfony\Component\DependencyInjection\ContainerInterface::IGNORE_ON_INVALID_REFERENCE,
+            ]);
+            $nestedStackContainer->setDefinition('app.optional_sub_stack', $subStackDef);
+            $outerInlineFrame = (new \Symfony\Component\DependencyInjection\Definition($countingOuter::class))
+                ->setArguments([new \Symfony\Component\DependencyInjection\Reference('.inner')])
+                ->addTag('kernel.reset', ['method' => 'clearCache', 'on_shutdown' => 'only']);
+            $nestedStackContainer->setDefinition(
+                'app.top_nested_stack',
+                (new \Symfony\Component\DependencyInjection\ChildDefinition(''))
+                    ->setArguments([$outerInlineFrame, new \Symfony\Component\DependencyInjection\Reference('app.optional_sub_stack')])
+                    ->addTag('container.stack'),
+            );
+            $nestedStackBundle = new CaptchaBundle();
+            $nestedStackBundle->build($nestedStackContainer);
+            $nestedStackExt = $nestedStackBundle->getContainerExtension();
+            self::assertNotNull($nestedStackExt);
+            $nestedStackContainer->registerExtension($nestedStackExt);
+            $nestedStackContainer->loadFromExtension('liveux_captcha', ['settings_provider' => 'app.top_nested_stack']);
+            $nestedStackContainer->addCompilerPass(new class implements CompilerPassInterface {
+                public function process(ContainerBuilder $container): void
+                {
+                    if ($container->hasAlias(CaptchaSettingsProviderInterface::class)) {
+                        $container->getAlias(CaptchaSettingsProviderInterface::class)->setPublic(true);
+                    }
+                }
+            });
+            $nestedStackContainer->compile(true);
+            $compiledNestedProvider = $nestedStackContainer->get(CaptchaSettingsProviderInterface::class);
+            self::assertInstanceOf($countingOuter::class, $compiledNestedProvider);
+            $nestedResetter = $nestedStackContainer->get('services_resetter');
+            self::assertTrue(method_exists($nestedResetter, 'reset'));
+            $supportsShutdownFlag = (new \ReflectionMethod($nestedResetter, 'reset'))->getNumberOfParameters() > 0;
+            $nestedResetter->reset();
+            self::assertInstanceOf($resettableOuter::class, $compiledNestedProvider->inner);
+            self::assertSame(1, $compiledNestedProvider->inner->resets, 'Unmatched IGNORE_ON_INVALID_REFERENCE tag_decorator sub-stack must still preserve inline frame kernel.reset tags.');
+            self::assertSame(1, $compiledNestedProvider->inner->clears);
+            self::assertInstanceOf($countingInner::class, $compiledNestedProvider->inner->inner);
+            if ($supportsShutdownFlag) {
+                self::assertSame(0, $compiledNestedProvider->clears, 'on_shutdown=only on inline stack frame clearCache must not run during non-shutdown reset(false).');
+                self::assertSame(0, $compiledNestedProvider->inner->inner->clears, 'on_shutdown=only on referenced provider clearCache must not run during non-shutdown reset(false).');
+                $nestedResetter->reset(true);
+                self::assertSame(1, $compiledNestedProvider->clears);
+                self::assertSame(1, $compiledNestedProvider->inner->inner->clears);
+            } else {
+                self::assertSame(1, $compiledNestedProvider->clears);
+                self::assertSame(1, $compiledNestedProvider->inner->inner->clears);
+            }
+        }
+
+        // Direct CaptchaBundle::configure() via DefinitionFileLoader subclass (ProtectedDefinitionFileLoader) extracts ContainerBuilder for standalone %env(...)% checks
+        $subLoaderContainer = $this->createBaseContainer();
+        $placeholderToken = $subLoaderContainer->resolveEnvPlaceholders('%env(LIVEUX_SUBLOADER_PROV)%');
+        self::assertIsString($placeholderToken);
+        $subLoaderTree = new TreeBuilder('liveux_captcha');
+        $subLoader = new class($subLoaderTree, new \Symfony\Component\Config\FileLocator(__DIR__), $subLoaderContainer) extends \Symfony\Component\Config\Definition\Loader\DefinitionFileLoader {
+        };
+        $defConfigurator = new \Symfony\Component\Config\Definition\Configurator\DefinitionConfigurator($subLoaderTree, $subLoader, __FILE__, __FILE__);
+        (new CaptchaBundle())->configure($defConfigurator);
+        try {
+            (new \Symfony\Component\Config\Definition\Processor())->process($subLoaderTree->buildTree(), [[
+                'provider' => $placeholderToken . '_0123456789abcdef0123456789abcdef',
+            ]]);
+            self::fail('Expected InvalidConfigurationException when DefinitionFileLoader subclass backs CaptchaBundle::configure().');
+        } catch (InvalidConfigurationException $e) {
+            self::assertStringContainsString('liveux_captcha.provider', $e->getMessage());
+        }
+
+        // 5f. ChildDefinition inheriting parent factory (both non-clearCache adapter and "::create" factory class without clearCache) and multi-hop renamed inner decorator chain
+        $providerFactoryObj = new class($countingInner) {
+            public function __construct(private readonly CaptchaSettingsProviderInterface $template)
+            {
+            }
+
+            public function createWithoutClearCache(): object
+            {
+                return new \stdClass();
+            }
+
+            public function createProvider(): CaptchaSettingsProviderInterface
+            {
+                return clone $this->template;
+            }
+        };
+
+        $factoryChildAdapterContainer = $this->createBaseContainer();
+        $factoryChildAdapterContainer->register('cache.app', ArrayAdapter::class);
+        $factoryChildAdapterContainer->register('request_stack', RequestStack::class);
+        $factoryChildAdapterContainer->setAlias(RequestStack::class, 'request_stack');
+        $factoryChildAdapterContainer->register('services_resetter', $resetterClass)->setPublic(true);
+        $factoryChildAdapterContainer->addCompilerPass(new $resetPassClass(), \Symfony\Component\DependencyInjection\Compiler\PassConfig::TYPE_BEFORE_OPTIMIZATION, -32);
+        $factoryChildAdapterContainer->register('app.provider_factory_svc', $providerFactoryObj::class)
+            ->setArguments([new \Symfony\Component\DependencyInjection\Definition($countingInner::class)]);
+        $factoryChildAdapterContainer->register('app.abstract_adapter_parent', $countingInner::class)
+            ->setAbstract(true)
+            ->setFactory([new \Symfony\Component\DependencyInjection\Reference('app.provider_factory_svc'), 'createWithoutClearCache']);
+        $factoryChildAdapterContainer->setDefinition(
+            'app.factory_adapter_child',
+            (new \Symfony\Component\DependencyInjection\ChildDefinition('app.abstract_adapter_parent'))->setPublic(true),
+        );
+        $factoryAdapterBundle = new CaptchaBundle();
+        $factoryAdapterBundle->build($factoryChildAdapterContainer);
+        $factoryAdapterExt = $factoryAdapterBundle->getContainerExtension();
+        self::assertNotNull($factoryAdapterExt);
+        $factoryChildAdapterContainer->registerExtension($factoryAdapterExt);
+        $factoryChildAdapterContainer->loadFromExtension('liveux_captcha', ['settings_provider' => 'app.factory_adapter_child']);
+        $factoryChildAdapterContainer->compile(true);
+        self::assertInstanceOf(\stdClass::class, $factoryChildAdapterContainer->get('app.factory_adapter_child'));
+        $factoryAdapterResetter = $factoryChildAdapterContainer->get('services_resetter');
+        self::assertTrue(method_exists($factoryAdapterResetter, 'reset'));
+        $factoryAdapterResetter->reset();
+
+        $factoryShorthandContainer = $this->createBaseContainer();
+        $factoryShorthandContainer->register('cache.app', ArrayAdapter::class);
+        $factoryShorthandContainer->register('request_stack', RequestStack::class);
+        $factoryShorthandContainer->setAlias(RequestStack::class, 'request_stack');
+        $factoryShorthandContainer->register('services_resetter', $resetterClass)->setPublic(true);
+        $factoryShorthandContainer->addCompilerPass(new $resetPassClass(), \Symfony\Component\DependencyInjection\Compiler\PassConfig::TYPE_BEFORE_OPTIMIZATION, -32);
+        $factoryShorthandContainer->register('app.provider_factory_svc', $providerFactoryObj::class)
+            ->setArguments([new \Symfony\Component\DependencyInjection\Definition($countingInner::class)]);
+        $factoryShorthandContainer->register('app.abstract_shorthand_parent', $providerFactoryObj::class)
+            ->setAbstract(true)
+            ->setFactory([new \Symfony\Component\DependencyInjection\Reference('app.provider_factory_svc'), 'createProvider']);
+        $factoryShorthandContainer->setDefinition(
+            'app.factory_shorthand_child',
+            (new \Symfony\Component\DependencyInjection\ChildDefinition('app.abstract_shorthand_parent'))
+                ->setPublic(true)
+                ->setAutoconfigured(false),
+        );
+        $factoryShorthandBundle = new CaptchaBundle();
+        $factoryShorthandBundle->build($factoryShorthandContainer);
+        $factoryShorthandExt = $factoryShorthandBundle->getContainerExtension();
+        self::assertNotNull($factoryShorthandExt);
+        $factoryShorthandContainer->registerExtension($factoryShorthandExt);
+        $factoryShorthandContainer->loadFromExtension('liveux_captcha', ['settings_provider' => 'app.factory_shorthand_child']);
+        $factoryShorthandContainer->compile(true);
+        $createdByShorthand = $factoryShorthandContainer->get('app.factory_shorthand_child');
+        self::assertInstanceOf($countingInner::class, $createdByShorthand);
+        self::assertTrue($factoryShorthandContainer->has('services_resetter'), 'ChildDefinition inheriting parent factory without clearCache() on factory class must still retain services_resetter.');
+        $shorthandResetter = $factoryShorthandContainer->get('services_resetter');
+        self::assertTrue(method_exists($shorthandResetter, 'reset'));
+        $shorthandResetter->reset();
+        self::assertSame(1, $createdByShorthand->clears);
+
+        // Multi-hop decorator chain decorating a custom renamed inner service ID (app.base -> app.base.raw -> app.dec2.inner)
+        $multiHopContainer = $this->createBaseContainer();
+        $multiHopContainer->register('cache.app', ArrayAdapter::class);
+        $multiHopContainer->register('request_stack', RequestStack::class);
+        $multiHopContainer->setAlias(RequestStack::class, 'request_stack');
+        $multiHopContainer->register('services_resetter', $resetterClass)->setPublic(true);
+        $multiHopContainer->addCompilerPass(new $resetPassClass(), \Symfony\Component\DependencyInjection\Compiler\PassConfig::TYPE_BEFORE_OPTIMIZATION, -32);
+        $multiHopContainer->registerForAutoconfiguration(\Symfony\Contracts\Service\ResetInterface::class)
+            ->addTag('kernel.reset', ['method' => 'reset']);
+        $multiHopContainer->register('app.multihop_base', $resettableInner::class)
+            ->setAutoconfigured(true);
+        $multiHopContainer->register('app.multihop_dec1', $countingOuter::class)
+            ->setDecoratedService('app.multihop_base', 'app.multihop_base.raw')
+            ->setArguments([new \Symfony\Component\DependencyInjection\Reference('app.multihop_base.raw')])
+            ->setAutoconfigured(false);
+        $multiHopContainer->register('app.multihop_dec2', $countingOuter::class)
+            ->setDecoratedService('app.multihop_base.raw')
+            ->setArguments([new \Symfony\Component\DependencyInjection\Reference('.inner')])
+            ->setAutoconfigured(false);
+        $multiHopBundle = new CaptchaBundle();
+        $multiHopBundle->build($multiHopContainer);
+        $multiHopExt = $multiHopBundle->getContainerExtension();
+        self::assertNotNull($multiHopExt);
+        $multiHopContainer->registerExtension($multiHopExt);
+        $multiHopContainer->loadFromExtension('liveux_captcha', ['settings_provider' => 'app.multihop_base']);
+        $multiHopContainer->addCompilerPass(new class implements CompilerPassInterface {
+            public function process(ContainerBuilder $container): void
+            {
+                if ($container->hasAlias(CaptchaSettingsProviderInterface::class)) {
+                    $container->getAlias(CaptchaSettingsProviderInterface::class)->setPublic(true);
+                }
+            }
+        });
+        $multiHopContainer->compile(true);
+        $compiledMultiHop = $multiHopContainer->get(CaptchaSettingsProviderInterface::class);
+        self::assertInstanceOf($countingOuter::class, $compiledMultiHop);
+        $multiHopResetter = $multiHopContainer->get('services_resetter');
+        self::assertTrue(method_exists($multiHopResetter, 'reset'));
+        $multiHopResetter->reset();
+        self::assertSame(1, $compiledMultiHop->clears);
+        self::assertInstanceOf($countingOuter::class, $compiledMultiHop->inner);
+        self::assertSame(1, $compiledMultiHop->inner->clears);
+        self::assertInstanceOf($resettableInner::class, $compiledMultiHop->inner->inner);
+        self::assertSame(1, $compiledMultiHop->inner->inner->clears);
+        self::assertSame(1, $compiledMultiHop->inner->inner->resets, 'Multi-hop renamed inner decorator chain must keep ResetInterface::reset() on the innermost base service.');
+    }
+
     private function createBaseContainer(): ContainerBuilder
     {
         $container = new ContainerBuilder();

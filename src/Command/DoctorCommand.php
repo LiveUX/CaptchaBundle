@@ -7,6 +7,7 @@ namespace LiveUX\CaptchaBundle\Command;
 use LiveUX\CaptchaBundle\CaptchaBundle;
 use LiveUX\CaptchaBundle\Contract\CaptchaSettingsProviderInterface;
 use LiveUX\CaptchaBundle\Enum\CaptchaProvider;
+use LiveUX\CaptchaBundle\EventSubscriber\LoginCaptchaSubscriber;
 use LiveUX\CaptchaBundle\Service\AltchaService;
 use LiveUX\CaptchaBundle\Service\TurnstileService;
 use Symfony\Component\Console\Attribute\AsCommand;
@@ -30,12 +31,17 @@ final class DoctorCommand extends Command
     private readonly string $defaultSkin;
 
     /**
-     * @var array<string, string>
+     * @var list<array{route: string, formCode: string}>
      */
     private readonly array $loginRoutes;
 
     /**
-     * @param array<string, mixed> $loginRoutes
+     * @var list<string>
+     */
+    private readonly array $invalidLoginRouteKeys;
+
+    /**
+     * @param array<int|string, mixed> $loginRoutes
      */
     public function __construct(
         private readonly CaptchaSettingsProviderInterface $settingsProvider,
@@ -53,14 +59,28 @@ final class DoctorCommand extends Command
         $this->defaultMode = in_array($cleanMode, ['checkbox', 'compact', 'auto', 'invisible'], true) ? $cleanMode : 'checkbox';
         $cleanSkin = strtolower(trim((string) $defaultSkin));
         $this->defaultSkin = in_array($cleanSkin, ['default', 'shadcn', 'bootstrap', 'minimal', 'unstyled'], true) ? $cleanSkin : 'default';
-        $normalizedLoginRoutes = [];
+        $loginEntries = [];
+        $invalidRouteKeys = [];
         foreach ($loginRoutes as $route => $formCode) {
-            $cleanRoute = trim($route);
-            if ($cleanRoute !== '') {
-                $normalizedLoginRoutes[$cleanRoute] = is_string($formCode) ? trim($formCode) : '';
+            if (!is_string($route)) {
+                $invalidRouteKeys[] = (string) $route;
+                continue;
             }
+            $cleanRoute = trim($route);
+            if ($cleanRoute === '') {
+                continue;
+            }
+            if (ctype_digit($cleanRoute)) {
+                $invalidRouteKeys[] = $cleanRoute;
+                continue;
+            }
+            $loginEntries[] = [
+                'route' => $cleanRoute,
+                'formCode' => is_string($formCode) ? trim($formCode) : '',
+            ];
         }
-        $this->loginRoutes = $normalizedLoginRoutes;
+        $this->loginRoutes = $loginEntries;
+        $this->invalidLoginRouteKeys = $invalidRouteKeys;
         parent::__construct();
     }
 
@@ -114,7 +134,7 @@ final class DoctorCommand extends Command
             ['Turnstile Hostnames' => $resolvedHostnames !== [] ? implode(', ', $resolvedHostnames) : 'unrestricted'],
             ['Widget Default Mode / Skin' => sprintf('%s / %s', $this->defaultMode, $this->defaultSkin)],
             ['Protected Forms' => $settings->enabledForms !== [] ? implode(', ', $settings->enabledForms) : '(none)'],
-            ['Login Routes' => $this->loginRoutes !== [] ? implode(', ', array_map(static fn (string $r, string $f): string => sprintf('%s -> %s', $r, $f), array_keys($this->loginRoutes), array_values($this->loginRoutes))) : '(none)'],
+            ['Login Routes' => $this->loginRoutes !== [] ? implode(', ', array_map(static fn (array $entry): string => sprintf('%s -> %s', $entry['route'], $entry['formCode'] !== '' ? $entry['formCode'] : '(empty)'), $this->loginRoutes)) : '(none)'],
         );
 
         $hasError = false;
@@ -140,10 +160,43 @@ final class DoctorCommand extends Command
             }
         }
 
+        if ($this->invalidLoginRouteKeys !== []) {
+            $io->error('Numeric login_routes keys are invalid and will throw an exception on login requests: ' . implode(', ', array_values(array_unique($this->invalidLoginRouteKeys))));
+            $hasError = true;
+        }
+
+        if ($this->loginRoutes !== []) {
+            $seenNormalizedRoutes = [];
+            $conflictingLoginRoutes = [];
+            foreach ($this->loginRoutes as $entry) {
+                $route = $entry['route'];
+                $formCode = $entry['formCode'];
+                $normalizedKey = str_starts_with($route, '/')
+                    ? LoginCaptchaSubscriber::normalizePath($route)
+                    : $route;
+                if (array_key_exists($normalizedKey, $seenNormalizedRoutes) && $seenNormalizedRoutes[$normalizedKey] !== $formCode) {
+                    $conflictingLoginRoutes[] = sprintf(
+                        '%s ("%s" vs "%s")',
+                        $normalizedKey,
+                        $seenNormalizedRoutes[$normalizedKey] !== '' ? $seenNormalizedRoutes[$normalizedKey] : 'empty',
+                        $formCode !== '' ? $formCode : 'empty',
+                    );
+                } else {
+                    $seenNormalizedRoutes[$normalizedKey] = $formCode;
+                }
+            }
+            if ($conflictingLoginRoutes !== []) {
+                $io->error('Conflicting normalized login_routes entries will throw an exception on login requests: ' . implode(', ', array_values(array_unique($conflictingLoginRoutes))));
+                $hasError = true;
+            }
+        }
+
         if ($effective !== CaptchaProvider::DISABLED && $this->loginRoutes !== []) {
             $invalidLoginForms = [];
             $inactiveLoginForms = [];
-            foreach ($this->loginRoutes as $route => $formCode) {
+            foreach ($this->loginRoutes as $entry) {
+                $route = $entry['route'];
+                $formCode = $entry['formCode'];
                 if ($formCode === '' || preg_match('/^[a-zA-Z0-9_.:-]{1,64}\z/', $formCode) !== 1) {
                     $invalidLoginForms[] = sprintf('%s (%s)', $route, $formCode !== '' ? $formCode : 'empty');
                 } elseif (!$settings->isFormEnabled($formCode)) {

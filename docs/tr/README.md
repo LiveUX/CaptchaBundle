@@ -335,6 +335,8 @@ Herhangi bir `<form>` etiketinin içine `<twig:LiveUX:CaptchaWidget />` eklemeni
 | `honeypotLiveModel` | `string\|null` | `null` | LiveComponent içindeki honeypot `LiveProp` adı. |
 | `resetToken` | `bool` | `false` | Harcanmış token sonrası Stimulus kontrolcüsünü sıfırlamak için taze `resetNonce` üretir. |
 | `serverError` | `string\|null` | `null` | LiveComponent yeniden render'larında bileşen içinde görünür tutulacak sunucu hata metni. |
+| `ariaLabelledby` | `string\|null` | `null` | Widget grubunu (`role="group"`) etiketleyen eleman ID listesi. `CaptchaType` etiket bastığında otomatik atanır. |
+| `ariaDescribedby` | `string\|null` | `null` | Widget grubunu (`role="group"`) açıklayan eleman ID listesi (örneğin Symfony Form `help` ve doğrulama hata elemanları). |
 
 ---
 

@@ -12,10 +12,17 @@ use Symfony\Component\Config\Definition\Builder\TreeBuilder;
 use Symfony\Component\Config\Definition\ConfigurationInterface;
 use Symfony\Component\Config\Definition\Exception\InvalidConfigurationException;
 use Symfony\Component\Config\Definition\Exception\UnsetKeyException;
+use Symfony\Component\DependencyInjection\ContainerBuilder;
+use Symfony\Component\DependencyInjection\ParameterBag\EnvPlaceholderParameterBag;
 
 final class Configuration implements ConfigurationInterface
 {
     public const string ALIAS = 'liveux_captcha';
+
+    public function __construct(
+        private readonly ?ContainerBuilder $container = null,
+    ) {
+    }
 
     public function getConfigTreeBuilder(): TreeBuilder
     {
@@ -29,12 +36,16 @@ final class Configuration implements ConfigurationInterface
 
     public function configureRootNode(ArrayNodeDefinition $rootNode): void
     {
+        $container = $this->container;
         $children = $rootNode->children();
 
         $children->scalarNode('provider')
             ->defaultValue(CaptchaProvider::DISABLED->value)
+            ->beforeNormalization()
+                ->always(self::standaloneEnvNormalizer('provider', $container))
+            ->end()
             ->validate()
-                ->always(self::enumOrEnvValidator(CaptchaProvider::values(), 'provider'))
+                ->always(self::enumOrEnvValidator(CaptchaProvider::values(), 'provider', $container))
             ->end();
 
         $children->scalarNode('settings_provider')
@@ -75,13 +86,19 @@ final class Configuration implements ConfigurationInterface
             ->end();
 
         $children->booleanNode('honeypot_enabled')
-            ->defaultTrue();
+            ->defaultTrue()
+            ->beforeNormalization()
+                ->always(self::standaloneEnvNormalizer('honeypot_enabled', $container))
+            ->end();
 
         $children->scalarNode('token_field')
             ->defaultValue('_captcha_token')
+            ->beforeNormalization()
+                ->always(self::standaloneEnvNormalizer('token_field', $container))
+            ->end()
             ->validate()
-                ->always(static function (mixed $v): string {
-                    if (is_string($v) && self::isEnvPlaceholder($v)) {
+                ->always(static function (mixed $v) use ($container): string {
+                    if (is_string($v) && self::isEnvPlaceholder($v, $container)) {
                         return $v;
                     }
                     if ($v === null || $v === '') {
@@ -97,9 +114,12 @@ final class Configuration implements ConfigurationInterface
 
         $children->scalarNode('honeypot_field')
             ->defaultValue('_hp_website')
+            ->beforeNormalization()
+                ->always(self::standaloneEnvNormalizer('honeypot_field', $container))
+            ->end()
             ->validate()
-                ->always(static function (mixed $v): string {
-                    if (is_string($v) && self::isEnvPlaceholder($v)) {
+                ->always(static function (mixed $v) use ($container): string {
+                    if (is_string($v) && self::isEnvPlaceholder($v, $container)) {
                         return $v;
                     }
                     if ($v === null || $v === '') {
@@ -120,9 +140,12 @@ final class Configuration implements ConfigurationInterface
         $enabledFormsNode
             ->defaultValue([])
             ->scalarPrototype()
+                ->beforeNormalization()
+                    ->always(self::standaloneEnvNormalizer('enabled_forms', $container))
+                ->end()
                 ->validate()
-                    ->always(static function (mixed $v): string {
-                        if (is_string($v) && self::isEnvPlaceholder($v)) {
+                    ->always(static function (mixed $v) use ($container): string {
+                        if (is_string($v) && self::isEnvPlaceholder($v, $container)) {
                             return $v;
                         }
                         // Reachable via ValidateEnvPlaceholdersPass when env placeholders resolve to null or empty string.
@@ -168,9 +191,12 @@ final class Configuration implements ConfigurationInterface
             ->defaultValue([])
             ->info('Map of form_login route names or check_path URLs to CAPTCHA form codes (e.g. app_login: login).')
             ->scalarPrototype()
+                ->beforeNormalization()
+                    ->always(self::standaloneEnvNormalizer('login_routes', $container))
+                ->end()
                 ->validate()
-                    ->always(static function (mixed $v): string {
-                        if (is_string($v) && self::isEnvPlaceholder($v)) {
+                    ->always(static function (mixed $v) use ($container): string {
+                        if (is_string($v) && self::isEnvPlaceholder($v, $container)) {
                             return $v;
                         }
                         // Reachable via ValidateEnvPlaceholdersPass when env placeholders resolve to null or empty string.
@@ -217,13 +243,13 @@ final class Configuration implements ConfigurationInterface
             ->end();
         $loginRoutesNode
             ->validate()
-                ->always(static function (mixed $routes): mixed {
+                ->always(static function (mixed $routes) use ($container): mixed {
                     if (!is_array($routes)) {
                         return $routes;
                     }
                     $seen = [];
                     foreach ($routes as $route => $formCode) {
-                        if (!is_string($route) || !is_string($formCode) || self::isEnvPlaceholder($formCode)) {
+                        if (!is_string($route) || !is_string($formCode) || self::isEnvPlaceholder($formCode, $container)) {
                             continue;
                         }
                         $key = trim($route);
@@ -247,16 +273,22 @@ final class Configuration implements ConfigurationInterface
         $altchaChildren->integerNode('difficulty')
             ->defaultValue(20000)
             ->min(5000)
-            ->max(200000);
+            ->max(200000)
+            ->beforeNormalization()
+                ->always(self::standaloneEnvNormalizer('altcha.difficulty', $container))
+            ->end();
         $altchaChildren->integerNode('ttl')
             ->defaultValue(600)
             ->min(60)
-            ->max(3600);
+            ->max(3600)
+            ->beforeNormalization()
+                ->always(self::standaloneEnvNormalizer('altcha.ttl', $container))
+            ->end();
         $altchaChildren->scalarNode('hmac_namespace')
             ->defaultValue('liveux_captcha_altcha_hmac_v1')
             ->validate()
-                ->always(static function (mixed $v): string {
-                    if (is_string($v) && self::isEnvPlaceholder($v)) {
+                ->always(static function (mixed $v) use ($container): string {
+                    if (is_string($v) && self::containsEnvPlaceholder($v, $container)) {
                         return $v;
                     }
                     if ($v === null || $v === '') {
@@ -271,7 +303,10 @@ final class Configuration implements ConfigurationInterface
             ->end();
         $altchaChildren->booleanNode('inline_challenge')
             ->defaultTrue()
-            ->info('Embeds a signed ALTCHA challenge directly into the HTML widget so solving requires zero extra HTTP requests.');
+            ->info('Embeds a signed ALTCHA challenge directly into the HTML widget so solving requires zero extra HTTP requests.')
+            ->beforeNormalization()
+                ->always(self::standaloneEnvNormalizer('altcha.inline_challenge', $container))
+            ->end();
 
         $turnstileChildren = $children->arrayNode('turnstile')
             ->addDefaultsIfNotSet()
@@ -298,15 +333,24 @@ final class Configuration implements ConfigurationInterface
                     return $v;
                 })
             ->end();
-        $turnstileChildren->floatNode('timeout')->defaultValue(5.0)->min(1.0)->max(30.0);
+        $turnstileChildren->floatNode('timeout')
+            ->defaultValue(5.0)
+            ->min(1.0)
+            ->max(30.0)
+            ->beforeNormalization()
+                ->always(self::standaloneEnvNormalizer('turnstile.timeout', $container))
+            ->end();
         $allowedHostnamesNode = $turnstileChildren->arrayNode('allowed_hostnames');
         $allowedHostnamesNode
             ->defaultValue([])
             ->info('Optional list of hostnames accepted from Cloudflare Turnstile siteverify responses.')
             ->scalarPrototype()
+                ->beforeNormalization()
+                    ->always(self::standaloneEnvNormalizer('turnstile.allowed_hostnames', $container))
+                ->end()
                 ->validate()
-                    ->always(static function (mixed $v): string {
-                        if (is_string($v) && self::isEnvPlaceholder($v)) {
+                    ->always(static function (mixed $v) use ($container): string {
+                        if (is_string($v) && self::isEnvPlaceholder($v, $container)) {
                             return $v;
                         }
                         // Reachable via ValidateEnvPlaceholdersPass when env placeholders resolve to null or empty string.
@@ -344,30 +388,45 @@ final class Configuration implements ConfigurationInterface
             ->end();
         $turnstileChildren->booleanNode('enforce_action')
             ->defaultFalse()
-            ->info('When true, rejects Turnstile responses that omit an action matching the form code (disable when using Cloudflare dummy test keys).');
+            ->info('When true, rejects Turnstile responses that omit an action matching the form code (disable when using Cloudflare dummy test keys).')
+            ->beforeNormalization()
+                ->always(self::standaloneEnvNormalizer('turnstile.enforce_action', $container))
+            ->end();
 
         $widgetChildren = $children->arrayNode('widget')
             ->addDefaultsIfNotSet()
             ->children();
         $widgetChildren->scalarNode('mode')
             ->defaultValue('checkbox')
+            ->beforeNormalization()
+                ->always(self::standaloneEnvNormalizer('widget.mode', $container))
+            ->end()
             ->validate()
-                ->always(self::enumOrEnvValidator(['checkbox', 'compact', 'auto', 'invisible'], 'widget.mode'))
+                ->always(self::enumOrEnvValidator(['checkbox', 'compact', 'auto', 'invisible'], 'widget.mode', $container))
             ->end();
         $widgetChildren->scalarNode('skin')
             ->defaultValue('default')
+            ->beforeNormalization()
+                ->always(self::standaloneEnvNormalizer('widget.skin', $container))
+            ->end()
             ->validate()
-                ->always(self::enumOrEnvValidator(['default', 'shadcn', 'bootstrap', 'minimal', 'unstyled'], 'widget.skin'))
+                ->always(self::enumOrEnvValidator(['default', 'shadcn', 'bootstrap', 'minimal', 'unstyled'], 'widget.skin', $container))
             ->end();
         $widgetChildren->scalarNode('theme')
             ->defaultValue('auto')
+            ->beforeNormalization()
+                ->always(self::standaloneEnvNormalizer('widget.theme', $container))
+            ->end()
             ->validate()
-                ->always(self::enumOrEnvValidator(['auto', 'light', 'dark'], 'widget.theme'))
+                ->always(self::enumOrEnvValidator(['auto', 'light', 'dark'], 'widget.theme', $container))
             ->end();
         $widgetChildren->scalarNode('turnstile_size')
             ->defaultValue('normal')
+            ->beforeNormalization()
+                ->always(self::standaloneEnvNormalizer('widget.turnstile_size', $container))
+            ->end()
             ->validate()
-                ->always(self::enumOrEnvValidator(['normal', 'compact', 'flexible'], 'widget.turnstile_size'))
+                ->always(self::enumOrEnvValidator(['normal', 'compact', 'flexible'], 'widget.turnstile_size', $container))
             ->end();
 
         $rootNode->validate()
@@ -400,14 +459,82 @@ final class Configuration implements ConfigurationInterface
             ->end();
     }
 
-    public static function isEnvPlaceholder(mixed $value): bool
+    public static function isEnvPlaceholder(mixed $value, ?ContainerBuilder $container = null): bool
     {
-        return is_string($value) && preg_match('/^env_[a-f0-9]{16}_\w+_[a-f0-9]{32}\z/i', $value) === 1;
+        if (!is_string($value)) {
+            return false;
+        }
+
+        $active = self::collectActiveEnvPlaceholders($container);
+        if ($active !== null) {
+            return isset($active[$value]);
+        }
+
+        return preg_match('/^env_[a-f0-9]{16}_(?!.*env_[a-f0-9]{16}_)\w+_[a-f0-9]{32}\z/i', $value) === 1;
     }
 
-    public static function containsEnvPlaceholder(mixed $value): bool
+    public static function containsEnvPlaceholder(mixed $value, ?ContainerBuilder $container = null): bool
     {
-        return is_string($value) && preg_match('/env_[a-f0-9]{16}_\w+_[a-f0-9]{32}/i', $value) === 1;
+        if (!is_string($value)) {
+            return false;
+        }
+
+        $active = self::collectActiveEnvPlaceholders($container);
+        if ($active !== null) {
+            foreach ($active as $placeholder => $_) {
+                if (str_contains($value, $placeholder)) {
+                    return true;
+                }
+            }
+        }
+
+        return preg_match('/env_[a-f0-9]{16}_\w+_[a-f0-9]{32}/i', $value) === 1;
+    }
+
+    /**
+     * @return array<string, true>|null
+     */
+    public static function collectActiveEnvPlaceholders(?ContainerBuilder $container): ?array
+    {
+        if ($container === null) {
+            return null;
+        }
+        $bag = $container->getParameterBag();
+        if (!$bag instanceof EnvPlaceholderParameterBag) {
+            return null;
+        }
+
+        $map = [];
+        foreach ($bag->getEnvPlaceholders() as $placeholders) {
+            foreach ($placeholders as $placeholder) {
+                if ($placeholder !== '') {
+                    $map[$placeholder] = true;
+                }
+            }
+        }
+        foreach ($bag->getUnusedEnvPlaceholders() as $placeholders) {
+            if (!is_array($placeholders)) {
+                continue;
+            }
+            foreach ($placeholders as $placeholder) {
+                if (is_string($placeholder) && $placeholder !== '') {
+                    $map[$placeholder] = true;
+                }
+            }
+        }
+
+        return $map;
+    }
+
+    private static function standaloneEnvNormalizer(string $optionPath, ?ContainerBuilder $container = null): \Closure
+    {
+        return static function (mixed $v) use ($optionPath, $container): mixed {
+            if (is_string($v) && self::containsEnvPlaceholder($v, $container) && !self::isEnvPlaceholder($v, $container)) {
+                throw new InvalidConfigurationException(sprintf('Option "liveux_captcha.%s" expects a standalone %%env(...)%% placeholder without surrounding text or concatenation.', $optionPath));
+            }
+
+            return $v;
+        };
     }
 
     private static function nullableServiceIdValidator(string $optionPath): \Closure
@@ -427,10 +554,10 @@ final class Configuration implements ConfigurationInterface
     /**
      * @param list<string> $allowed
      */
-    private static function enumOrEnvValidator(array $allowed, string $optionPath): \Closure
+    private static function enumOrEnvValidator(array $allowed, string $optionPath, ?ContainerBuilder $container = null): \Closure
     {
-        return static function (mixed $v) use ($allowed, $optionPath): string {
-            if (is_string($v) && self::isEnvPlaceholder($v)) {
+        return static function (mixed $v) use ($allowed, $optionPath, $container): string {
+            if (is_string($v) && self::isEnvPlaceholder($v, $container)) {
                 return $v;
             }
             if ($v === null || $v === '') {

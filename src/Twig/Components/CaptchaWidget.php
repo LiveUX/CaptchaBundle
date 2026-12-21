@@ -62,6 +62,10 @@ final class CaptchaWidget
 
     public ?string $locale = null;
 
+    public ?string $ariaLabelledby = null;
+
+    public ?string $ariaDescribedby = null;
+
     public string $class = '';
 
     private ?CaptchaSettings $resolvedSettings = null;
@@ -165,23 +169,38 @@ final class CaptchaWidget
 
     public function getResolvedLiveModel(): ?string
     {
-        return self::normalizeLiveModelBinding($this->liveModel);
+        return self::normalizeLiveModelBinding($this->liveModel, $this->getTokenInputName());
     }
 
     public function getResolvedHoneypotLiveModel(): ?string
     {
-        return self::normalizeLiveModelBinding($this->honeypotLiveModel);
+        return self::normalizeLiveModelBinding($this->honeypotLiveModel, $this->honeypotField);
     }
 
-    private static function normalizeLiveModelBinding(?string $binding): ?string
+    private static function normalizeLiveModelBinding(?string $binding, string $fallbackField): ?string
     {
         if ($binding === null) {
             return null;
         }
 
-        $clean = trim(preg_replace('/^(?:norender\|)+/', '', trim($binding)) ?? '');
+        $trimmed = trim($binding);
+        if ($trimmed === '') {
+            return null;
+        }
 
-        return $clean !== '' ? $clean : null;
+        $rawParts = array_map('trim', explode('|', $trimmed));
+        $lastPart = array_pop($rawParts);
+        $target = ($lastPart === '' || $lastPart === 'norender' || $lastPart === '*') ? trim($fallbackField) : $lastPart;
+        if ($target === '') {
+            return null;
+        }
+
+        $modifiers = array_values(array_filter(
+            $rawParts,
+            static fn (string $part): bool => $part !== '' && $part !== 'norender',
+        ));
+
+        return $modifiers === [] ? $target : implode('|', $modifiers) . '|' . $target;
     }
 
     public function getTokenField(): string
@@ -199,6 +218,20 @@ final class CaptchaWidget
     public function getResolvedFormAttr(): ?string
     {
         $clean = $this->formAttr !== null ? trim($this->formAttr) : '';
+
+        return $clean !== '' ? $clean : null;
+    }
+
+    public function getResolvedAriaLabelledby(): ?string
+    {
+        $clean = $this->ariaLabelledby !== null ? trim($this->ariaLabelledby) : '';
+
+        return $clean !== '' ? $clean : null;
+    }
+
+    public function getResolvedAriaDescribedby(): ?string
+    {
+        $clean = $this->ariaDescribedby !== null ? trim($this->ariaDescribedby) : '';
 
         return $clean !== '' ? $clean : null;
     }

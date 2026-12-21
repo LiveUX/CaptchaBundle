@@ -11,6 +11,8 @@
 {% set widgetTheme = this.resolvedTheme %}
 {% set widgetTurnstileSize = this.resolvedTurnstileSize %}
 {% set resolvedFormAttr = this.resolvedFormAttr %}
+{% set resolvedAriaLabelledby = this.resolvedAriaLabelledby %}
+{% set resolvedAriaDescribedby = this.resolvedAriaDescribedby %}
 {% set widgetLocale = this.resolvedLocale ?? (app is defined and app.request is defined and app.request ? app.request.locale : 'en') %}
 {% set transLocale = this.resolvedTranslationLocale %}
 
@@ -43,6 +45,9 @@
     %}
     <div
         data-controller="liveux--captcha"
+        {% if resolvedAriaLabelledby is not null or resolvedAriaDescribedby is not null %}role="group"{% endif %}
+        {% if resolvedAriaLabelledby is not null %}aria-labelledby="{{ resolvedAriaLabelledby }}"{% endif %}
+        {% if resolvedAriaDescribedby is not null %}aria-describedby="{{ resolvedAriaDescribedby }}"{% endif %}
         data-liveux-theme="{{ widgetTheme }}"
         data-liveux--captcha-provider-value="{{ provider.value }}"
         data-liveux--captcha-form-value="{{ this.form|trim }}"

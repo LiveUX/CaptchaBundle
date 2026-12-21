@@ -6,13 +6,18 @@ namespace LiveUX\CaptchaBundle\DependencyInjection\Compiler;
 
 use LiveUX\CaptchaBundle\Contract\CaptchaSettingsProviderInterface;
 use LiveUX\CaptchaBundle\DataCollector\LiveUXHubDataCollector;
+use Symfony\Component\DependencyInjection\Alias;
+use Symfony\Component\DependencyInjection\Argument\IteratorArgument;
 use Symfony\Component\DependencyInjection\ChildDefinition;
 use Symfony\Component\DependencyInjection\Compiler\CompilerPassInterface;
+use Symfony\Component\DependencyInjection\Container;
 use Symfony\Component\DependencyInjection\ContainerBuilder;
+use Symfony\Component\DependencyInjection\ContainerInterface;
 use Symfony\Component\DependencyInjection\Definition;
 use Symfony\Component\DependencyInjection\Exception\ExceptionInterface;
 use Symfony\Component\DependencyInjection\ParameterBag\EnvPlaceholderParameterBag;
 use Symfony\Component\DependencyInjection\ParameterBag\ParameterBag;
+use Symfony\Component\DependencyInjection\Reference;
 
 /**
  * Registers the shared "liveux" Web Profiler hub collector once across all installed LiveUX bundles.
@@ -21,6 +26,14 @@ final class LiveUXProfilerHubPass implements CompilerPassInterface
 {
     public const string HUB_SERVICE_ID = 'liveux.profiler.hub_collector';
     public const string PANEL_TAG = 'liveux.profiler_panel';
+
+    /**
+     * @var \WeakMap<ContainerBuilder, array{
+     *     byDef: \WeakMap<Definition, list<array<mixed>>>,
+     *     byId: array<string, list<array<mixed>>>,
+     * }>|null
+     */
+    private static ?\WeakMap $resetTagSnapshots = null;
 
     public function __construct(
         private readonly string $hubTemplate = '@LiveUXCaptcha/profiler/liveux_hub.html.twig',
@@ -35,7 +48,8 @@ final class LiveUXProfilerHubPass implements CompilerPassInterface
             return;
         }
 
-        $panels = $this->collectPanels($container);
+        $envPlaceholders = self::collectEnvPlaceholderStrings($container);
+        $panels = $this->collectPanels($container, $envPlaceholders);
         if ($panels === []) {
             return;
         }
@@ -45,7 +59,7 @@ final class LiveUXProfilerHubPass implements CompilerPassInterface
             if ($hubServiceId === null || !$container->hasDefinition($hubServiceId)) {
                 return;
             }
-            $this->mergeIntoExistingHub($container, $hubServiceId, $container->getDefinition($hubServiceId), $panels);
+            $this->mergeIntoExistingHub($container, $hubServiceId, $container->getDefinition($hubServiceId), $panels, $envPlaceholders);
 
             return;
         }
@@ -66,25 +80,813 @@ final class LiveUXProfilerHubPass implements CompilerPassInterface
             return;
         }
 
-        try {
-            $definition = $container->findDefinition(CaptchaSettingsProviderInterface::class);
-        } catch (\Throwable) {
-            return;
+        $targets = [CaptchaSettingsProviderInterface::class => true];
+        $resolvedRoot = $this->resolveAliasTarget($container, CaptchaSettingsProviderInterface::class);
+        if ($resolvedRoot !== null) {
+            $targets[$resolvedRoot] = true;
         }
 
+        $definitions = $container->getDefinitions();
+        do {
+            $added = false;
+            foreach ($definitions as $id => $def) {
+                $idStr = (string) $id;
+                $decorated = $def->getDecoratedService();
+                if ($decorated !== null && is_string($decorated[0] ?? null)) {
+                    $decoratedId = $decorated[0];
+                    $resolvedDecorated = $this->resolveAliasTarget($container, $decoratedId);
+                    $matchesTarget = isset($targets[$idStr])
+                        || isset($targets[$decoratedId])
+                        || ($resolvedDecorated !== null && isset($targets[$resolvedDecorated]));
+                    if ($matchesTarget) {
+                        if (!isset($targets[$idStr])) {
+                            $targets[$idStr] = true;
+                            $added = true;
+                        }
+                        if ($decoratedId !== '' && !isset($targets[$decoratedId])) {
+                            $targets[$decoratedId] = true;
+                            $added = true;
+                        }
+                        if ($resolvedDecorated !== null && !isset($targets[$resolvedDecorated])) {
+                            $targets[$resolvedDecorated] = true;
+                            $added = true;
+                        }
+                        $renamedId = is_string($decorated[1] ?? null) && $decorated[1] !== ''
+                            ? $decorated[1]
+                            : ($idStr . '.inner');
+                        if (!isset($targets[$renamedId])) {
+                            $targets[$renamedId] = true;
+                            $added = true;
+                        }
+                    }
+                }
+                if (!isset($targets[$idStr]) && $def->hasTag('container.tag_decorator')) {
+                    foreach ($def->getTag('container.tag_decorator') as $tagAttr) {
+                        $decoratesTag = \is_array($tagAttr) ? ($tagAttr['decorates_tag'] ?? null) : null;
+                        if (!is_string($decoratesTag) || $decoratesTag === '') {
+                            continue;
+                        }
+                        foreach (array_keys($targets) as $targetId) {
+                            if ($container->hasDefinition($targetId) && $container->getDefinition($targetId)->hasTag($decoratesTag)) {
+                                $targets[$idStr] = true;
+                                $added = true;
+                                break 2;
+                            }
+                        }
+                    }
+                }
+                if (isset($targets[$idStr]) && $def->hasTag('container.stack')) {
+                    foreach ($def->getArguments() as $k => $stackEntry) {
+                        if ($stackEntry instanceof Definition) {
+                            $isSubStackWrapper = $stackEntry instanceof ChildDefinition
+                                && (($resolvedParent = $this->resolveAliasTarget($container, $stackEntry->getParent())) !== null)
+                                && $container->hasDefinition($resolvedParent)
+                                && $container->getDefinition($resolvedParent)->hasTag('container.stack');
+                            if (!$isSubStackWrapper) {
+                                $this->tagDefinitionForReset($container, '.' . $idStr . '.' . $k, $stackEntry);
+                            }
+                            if (!$stackEntry instanceof ChildDefinition) {
+                                continue;
+                            }
+                        }
+                        $refId = match (true) {
+                            $stackEntry instanceof Reference, $stackEntry instanceof Alias => (string) $stackEntry,
+                            $stackEntry instanceof ChildDefinition => $stackEntry->getParent(),
+                            default => null,
+                        };
+                        if ($refId !== null && $refId !== '') {
+                            if (!isset($targets[$refId])) {
+                                $targets[$refId] = true;
+                                $added = true;
+                            }
+                            $resolvedRef = $this->resolveAliasTarget($container, $refId);
+                            if ($resolvedRef !== null && !isset($targets[$resolvedRef])) {
+                                $targets[$resolvedRef] = true;
+                                $added = true;
+                            }
+                        }
+                    }
+                }
+            }
+        } while ($added);
+
+        foreach (array_keys($targets) as $targetId) {
+            if (!$container->hasDefinition($targetId)) {
+                continue;
+            }
+            $this->tagDefinitionForReset($container, $targetId, $container->getDefinition($targetId));
+        }
+    }
+
+    private function tagDefinitionForReset(ContainerBuilder $container, string $serviceId, Definition $definition): void
+    {
+        if ($definition->isAbstract()) {
+            return;
+        }
+        $support = $this->classifyClearCacheSupport($container, $serviceId, $definition);
+        if ($support === 'unsupported') {
+            return;
+        }
         foreach ($definition->getTag('kernel.reset') as $attrs) {
-            if (\is_array($attrs) && ($attrs['method'] ?? null) === 'clearCache') {
+            if (\is_array($attrs) && in_array($attrs['method'] ?? null, ['clearCache', '?clearCache'], true)) {
                 return;
             }
         }
+        $tagAttrs = $support === 'verified'
+            ? ['method' => 'clearCache']
+            : ['method' => 'clearCache', 'on_invalid' => 'ignore'];
+        $definition->addTag('kernel.reset', $tagAttrs);
+    }
 
-        $definition->addTag('kernel.reset', ['method' => 'clearCache']);
+    public function snapshotSettingsProviderResetTags(ContainerBuilder $container): void
+    {
+        $snapshots = self::$resetTagSnapshots;
+        if ($snapshots === null) {
+            /**
+             * @var \WeakMap<ContainerBuilder, array{
+             *     byDef: \WeakMap<Definition, list<array<mixed>>>,
+             *     byId: array<string, list<array<mixed>>>,
+             * }> $snapshots
+             */
+            $snapshots = new \WeakMap();
+            self::$resetTagSnapshots = $snapshots;
+        }
+        /** @var \WeakMap<Definition, list<array<mixed>>> $byDef */
+        $byDef = new \WeakMap();
+        $byId = [];
+        $stacks = [];
+        $tagDecorators = [];
+        foreach ($container->getDefinitions() as $id => $definition) {
+            $idStr = (string) $id;
+            $tags = self::extractNormalizedResetTags($definition);
+            $byDef[$definition] = $tags;
+            $byId[$idStr] = $tags;
+            if ($definition->hasTag('container.stack')) {
+                if (!$definition instanceof ChildDefinition || $definition->getArguments() === []) {
+                    continue;
+                }
+                $hasTagDecorator = false;
+                foreach ($definition->getTag('container.tag_decorator') as $tagAttr) {
+                    $decoratesTag = \is_array($tagAttr) ? ($tagAttr['decorates_tag'] ?? null) : null;
+                    if (!is_string($decoratesTag) || $decoratesTag === '') {
+                        continue;
+                    }
+                    $taggedServices = $container->findTaggedServiceIds($decoratesTag);
+                    $invalidBehavior = $tagAttr['on_invalid'] ?? ContainerInterface::EXCEPTION_ON_INVALID_REFERENCE;
+                    if ($taggedServices === [] && $invalidBehavior === ContainerInterface::IGNORE_ON_INVALID_REFERENCE) {
+                        continue;
+                    }
+                    $hasTagDecorator = true;
+                    foreach ($taggedServices as $taggedServiceId => $_) {
+                        $stacks['.stack.' . $taggedServiceId . '.' . $idStr] = $definition->getArguments();
+                    }
+                }
+                if (!$hasTagDecorator) {
+                    $stacks[$idStr] = $definition->getArguments();
+                }
+            } elseif ($definition->hasTag('container.tag_decorator')) {
+                $tagDecorators[$idStr] = $definition;
+            }
+        }
+        foreach ($tagDecorators as $idStr => $definition) {
+            foreach ($definition->getTag('container.tag_decorator') as $tagAttr) {
+                $decoratesTag = \is_array($tagAttr) ? ($tagAttr['decorates_tag'] ?? null) : null;
+                if (!is_string($decoratesTag) || $decoratesTag === '') {
+                    continue;
+                }
+                $taggedServices = $container->findTaggedServiceIds($decoratesTag);
+                $invalidBehavior = $tagAttr['on_invalid'] ?? ContainerInterface::EXCEPTION_ON_INVALID_REFERENCE;
+                if ($taggedServices === [] && $invalidBehavior === ContainerInterface::IGNORE_ON_INVALID_REFERENCE) {
+                    continue;
+                }
+                foreach ($taggedServices as $taggedServiceId => $_) {
+                    $byId['.decorator.' . $taggedServiceId . '.' . $idStr] = $byId[$idStr] ?? [];
+                }
+            }
+        }
+        foreach (array_keys($stacks) as $stackId) {
+            foreach ($this->snapshotResolvedStackEntries($container, $stacks, [$stackId], $byId, $byDef) as $generatedId => $genTags) {
+                $byId[$generatedId] = $genTags;
+            }
+        }
+        $snapshots[$container] = [
+            'byDef' => $byDef,
+            'byId' => $byId,
+        ];
     }
 
     /**
+     * @param array<string, array<int|string, mixed>>  $stacks
+     * @param non-empty-list<string>                   $path
+     * @param array<string, list<array<mixed>>>        $byId
+     * @param \WeakMap<Definition, list<array<mixed>>> $byDef
+     *
+     * @return array<string, list<array<mixed>>>
+     */
+    private function snapshotResolvedStackEntries(
+        ContainerBuilder $container,
+        array $stacks,
+        array $path,
+        array $byId,
+        \WeakMap $byDef,
+    ): array {
+        $lastIdx = count($path) - 1;
+        $id = $path[$lastIdx];
+        if (!isset($stacks[$id])) {
+            $resolvedTarget = $container->hasDefinition($id)
+                ? $id
+                : ($this->resolveAliasTarget($container, $id) ?? $id);
+
+            return [$id => $byId[$resolvedTarget] ?? []];
+        }
+
+        if (array_search($id, $path, true) !== $lastIdx) {
+            return [];
+        }
+
+        $prefix = '.' . $id . '.';
+        $out = [];
+        foreach ($stacks[$id] as $k => $entry) {
+            $p = $prefix . $k;
+            if ($entry instanceof ChildDefinition && isset($stacks[$entry->getParent()])) {
+                $wrapperTags = self::extractNormalizedResetTags($entry);
+                $nextPath = $path;
+                $nextPath[] = $entry->getParent();
+                $first = true;
+                foreach ($this->snapshotResolvedStackEntries($container, $stacks, $nextPath, $byId, $byDef) as $subKey => $subTags) {
+                    $out[$p . $subKey] = $first ? [...$wrapperTags, ...$subTags] : $subTags;
+                    $first = false;
+                }
+                continue;
+            }
+            if ($entry instanceof Definition) {
+                $entryTags = self::extractNormalizedResetTags($entry);
+                $byDef[$entry] = $entryTags;
+                $out[$p] = $entryTags;
+                continue;
+            }
+            if ($entry instanceof Reference || $entry instanceof Alias) {
+                $nextPath = $path;
+                $nextPath[] = (string) $entry;
+                foreach ($this->snapshotResolvedStackEntries($container, $stacks, $nextPath, $byId, $byDef) as $subKey => $subTags) {
+                    $out[$p . $subKey] = $subTags;
+                }
+            }
+        }
+
+        return $out;
+    }
+
+    /**
+     * @return list<array<mixed>>
+     */
+    private static function extractNormalizedResetTags(Definition $definition): array
+    {
+        $out = [];
+        foreach ($definition->getTag('kernel.reset') as $attrs) {
+            if (\is_array($attrs)) {
+                $out[] = $attrs;
+            }
+        }
+
+        return $out;
+    }
+
+    public function reconcileSettingsProviderResetter(ContainerBuilder $container): void
+    {
+        $snapshots = self::$resetTagSnapshots;
+        $snapshot = $snapshots !== null ? ($snapshots[$container] ?? null) : null;
+        if ($snapshots !== null) {
+            unset($snapshots[$container]);
+        }
+
+        if (
+            (!$container->hasDefinition('services_resetter') && !$container->hasAlias('services_resetter'))
+            || (!$container->hasDefinition(CaptchaSettingsProviderInterface::class) && !$container->hasAlias(CaptchaSettingsProviderInterface::class))
+        ) {
+            return;
+        }
+
+        $resetterId = $this->resolveAliasTarget($container, 'services_resetter');
+        $rootProviderId = $this->resolveAliasTarget($container, CaptchaSettingsProviderInterface::class);
+        if (
+            $resetterId === null
+            || !$container->hasDefinition($resetterId)
+            || $rootProviderId === null
+            || !$container->hasDefinition($rootProviderId)
+        ) {
+            return;
+        }
+
+        $chainIds = $this->collectProviderDecoratorChain($container, $rootProviderId);
+        $movedOriginMap = $this->collectMovedDecoratorOriginMap($container, $chainIds);
+        $reverseOriginMap = [];
+        foreach ($movedOriginMap as $origId => $movedId) {
+            $reverseOriginMap[$movedId] ??= $origId;
+        }
+
+        $resetterDef = $container->getDefinition($resetterId);
+        $resetterArgs = $resetterDef->getArguments();
+        $iterArg = $resetterArgs[0] ?? null;
+        $rawMethods = $resetterArgs[1] ?? null;
+        if (!$iterArg instanceof IteratorArgument || !\is_array($rawMethods)) {
+            return;
+        }
+
+        /** @var string $resetMapMethod */
+        $resetMapMethod = 'getResetMap';
+        $supportsNonSharedReset = method_exists(Container::class, $resetMapMethod);
+        $supportsShutdownSpecs = $this->supportsShutdownResetSpecs($container, $resetterDef);
+        $services = $iterArg->getValues();
+        /** @var array<string, mixed> $methods */
+        $methods = $rawMethods;
+        $this->collapseAliasedResetterEntries($container, $chainIds, $movedOriginMap, $services, $methods);
+
+        $addedNonShared = false;
+        foreach (array_keys($chainIds) as $chainId) {
+            $chainDef = $container->getDefinition($chainId);
+            if ($chainDef->isAbstract()) {
+                continue;
+            }
+            $support = $this->classifyClearCacheSupport($container, $chainId, $chainDef);
+            $ownTags = self::lookupSnapshottedResetTags($chainId, $chainDef, $reverseOriginMap, $snapshot);
+            $ownNonClearSpecs = $ownTags !== null ? self::convertNonClearResetTagsToSpecs($ownTags, $supportsShutdownSpecs) : null;
+            $clearSpec = $support !== 'unsupported'
+                ? self::resolveOwnClearCacheSpec($ownTags, $support, $supportsShutdownSpecs)
+                : null;
+
+            if ($chainDef->isShared()) {
+                $chainDef->clearTag('container.tracked_for_reset');
+                $existingList = self::normalizeResetMethodList($methods[$chainId] ?? null);
+                if ($ownNonClearSpecs !== null) {
+                    $existingList = self::replaceNonClearSpecs($existingList, $ownNonClearSpecs);
+                }
+                if ($clearSpec !== null) {
+                    $existingList = self::reconcileClearCacheSpecs($existingList, $clearSpec, $support === 'verified', $ownTags !== null);
+                }
+                if ($existingList !== []) {
+                    $services[$chainId] ??= new Reference($chainId, ContainerInterface::IGNORE_ON_UNINITIALIZED_REFERENCE);
+                    $methods[$chainId] = $existingList;
+                } else {
+                    unset($services[$chainId], $methods[$chainId]);
+                }
+            } else {
+                unset($services[$chainId], $methods[$chainId]);
+                if ($supportsNonSharedReset && $this->reconcileNonSharedTrackedForReset($chainDef, $ownNonClearSpecs, $clearSpec)) {
+                    $addedNonShared = true;
+                }
+            }
+        }
+
+        $iterArg->setValues($services);
+        $resetterDef->setArgument(0, $iterArg);
+        $resetterDef->setArgument(1, $methods);
+        if ($supportsNonSharedReset && $addedNonShared && (!array_key_exists(2, $resetterArgs) || $resetterArgs[2] === null)) {
+            $resetterDef->setArgument(2, (new Definition(\WeakMap::class))
+                ->setFactory([new Reference('service_container'), 'getResetMap']));
+        }
+    }
+
+    /**
+     * @return array<string, true>
+     */
+    private function collectProviderDecoratorChain(ContainerBuilder $container, string $rootProviderId): array
+    {
+        $chainIds = [];
+        $cursorId = $rootProviderId;
+        while ($cursorId !== null && !isset($chainIds[$cursorId]) && $container->hasDefinition($cursorId)) {
+            $chainIds[$cursorId] = true;
+            $cursorDef = $container->getDefinition($cursorId);
+            $nextInner = $cursorDef->innerServiceId;
+            if (!is_string($nextInner) || $nextInner === '') {
+                foreach ($cursorDef->getTag('container.decorator') as $decAttr) {
+                    if (\is_array($decAttr) && is_string($decAttr['inner'] ?? null) && $decAttr['inner'] !== '') {
+                        $nextInner = $decAttr['inner'];
+                        break;
+                    }
+                }
+            }
+            if (!is_string($nextInner) || $nextInner === '') {
+                break;
+            }
+            $cursorId = $container->hasDefinition($nextInner)
+                ? $nextInner
+                : $this->resolveAliasTarget($container, $nextInner);
+        }
+
+        return $chainIds;
+    }
+
+    /**
+     * @param array<string, true> $chainIds
+     *
+     * @return array<string, string>
+     */
+    private function collectMovedDecoratorOriginMap(ContainerBuilder $container, array $chainIds): array
+    {
+        $rawMoves = [];
+        $intermediateTargets = [];
+        foreach (array_keys($chainIds) as $chainId) {
+            foreach ($container->getDefinition($chainId)->getTag('container.decorator') as $decAttr) {
+                if (!\is_array($decAttr)) {
+                    continue;
+                }
+                $origId = $decAttr['id'] ?? null;
+                $innerId = $decAttr['inner'] ?? null;
+                if (!is_string($origId) || $origId === '' || !is_string($innerId) || $innerId === '') {
+                    continue;
+                }
+                $rawMoves[$origId] = $innerId;
+                $intermediateTargets[$innerId] = true;
+            }
+        }
+
+        $map = [];
+        // Emit original pre-decoration IDs before intermediate renamed IDs so $reverseOriginMap resolves to snapshotted IDs.
+        foreach ([false, true] as $includeIntermediate) {
+            foreach ($rawMoves as $origId => $innerId) {
+                if (isset($intermediateTargets[$origId]) !== $includeIntermediate) {
+                    continue;
+                }
+                $cursor = $innerId;
+                $seen = [$origId => true];
+                while (isset($rawMoves[$cursor]) && !isset($seen[$cursor])) {
+                    $seen[$cursor] = true;
+                    $cursor = $rawMoves[$cursor];
+                }
+                if ($container->hasDefinition($cursor) && isset($chainIds[$cursor])) {
+                    $map[$origId] = $cursor;
+                }
+            }
+        }
+
+        return $map;
+    }
+
+    /**
+     * @param array<string, true>   $chainIds
+     * @param array<string, string> $movedOriginMap
+     * @param array<mixed>          $services
+     * @param array<string, mixed>  $methods
+     */
+    private function collapseAliasedResetterEntries(
+        ContainerBuilder $container,
+        array $chainIds,
+        array $movedOriginMap,
+        array &$services,
+        array &$methods,
+    ): void {
+        foreach ($services as $entryKey => $ref) {
+            if (!$ref instanceof Reference) {
+                continue;
+            }
+            $refId = (string) $ref;
+            $targetId = $container->hasDefinition($refId)
+                ? $refId
+                : ($this->resolveAliasTarget($container, $refId) ?? $refId);
+            $keyStr = (string) $entryKey;
+            if (!isset($chainIds[$targetId]) || $keyStr === $targetId) {
+                continue;
+            }
+            $destId = $movedOriginMap[$keyStr] ?? $targetId;
+            if ($container->hasDefinition($destId) && $container->getDefinition($destId)->isShared()) {
+                $sourceList = self::normalizeResetMethodList($methods[$keyStr] ?? null);
+                $targetList = self::normalizeResetMethodList($methods[$destId] ?? null);
+                foreach ($sourceList as $methodSpec) {
+                    if (self::isClearCacheResetSpec($methodSpec) && self::listHasClearCacheResetSpec($targetList)) {
+                        continue;
+                    }
+                    $targetList[] = $methodSpec;
+                }
+                $services[$destId] ??= new Reference($destId, ContainerInterface::IGNORE_ON_UNINITIALIZED_REFERENCE);
+                $methods[$destId] = $targetList;
+            }
+            unset($services[$entryKey], $methods[$keyStr]);
+        }
+    }
+
+    private function supportsShutdownResetSpecs(ContainerBuilder $container, Definition $resetterDef): bool
+    {
+        $class = $resetterDef->getClass();
+        $ok = true;
+        $resolved = is_string($class) && $class !== ''
+            ? $this->resolveStaticValue($container, $class, [], $ok)
+            : null;
+        $candidate = ($ok && is_string($resolved) && $resolved !== '' && class_exists($resolved))
+            ? $resolved
+            : (class_exists('Symfony\\Component\\DependencyInjection\\ServicesResetter')
+                ? 'Symfony\\Component\\DependencyInjection\\ServicesResetter'
+                : (class_exists('Symfony\\Component\\HttpKernel\\DependencyInjection\\ServicesResetter')
+                    ? 'Symfony\\Component\\HttpKernel\\DependencyInjection\\ServicesResetter'
+                    : null));
+        if ($candidate === null || !method_exists($candidate, 'reset')) {
+            return false;
+        }
+
+        return (new \ReflectionMethod($candidate, 'reset'))->getNumberOfParameters() > 0;
+    }
+
+    /**
+     * @param array<string, string> $reverseOriginMap
+     * @param ?array{
+     *     byDef: \WeakMap<Definition, list<array<mixed>>>,
+     *     byId: array<string, list<array<mixed>>>,
+     * } $snapshot
+     *
+     * @return list<array<mixed>>|null
+     */
+    private static function lookupSnapshottedResetTags(
+        string $chainId,
+        Definition $chainDef,
+        array $reverseOriginMap,
+        ?array $snapshot,
+    ): ?array {
+        if ($snapshot === null) {
+            return null;
+        }
+        $preDecoratedId = $reverseOriginMap[$chainId] ?? $chainId;
+        if (isset($snapshot['byId'][$preDecoratedId])) {
+            return $snapshot['byId'][$preDecoratedId];
+        }
+        if (isset($snapshot['byDef'][$chainDef])) {
+            return $snapshot['byDef'][$chainDef];
+        }
+
+        return null;
+    }
+
+    /**
+     * @param list<array<mixed>> $tags
+     *
+     * @return list<string|array{string, bool, string|null}>
+     */
+    private static function convertNonClearResetTagsToSpecs(array $tags, bool $supportsShutdownSpecs): array
+    {
+        $specs = [];
+        foreach ($tags as $attrs) {
+            $rawMethod = $attrs['method'] ?? null;
+            if (!is_string($rawMethod) || $rawMethod === '') {
+                continue;
+            }
+            $optional = ($attrs['on_invalid'] ?? null) === 'ignore';
+            $method = $rawMethod;
+            if (str_starts_with($method, '?')) {
+                $method = substr($method, 1);
+                $optional = true;
+            }
+            if ($method === '' || $method === 'clearCache') {
+                continue;
+            }
+            $onShutdown = $attrs['on_shutdown'] ?? null;
+            if ($supportsShutdownSpecs && is_string($onShutdown) && in_array($onShutdown, ['flag', 'only'], true)) {
+                $specs[] = [$method, $optional, $onShutdown];
+            } else {
+                $specs[] = $optional ? '?' . $method : $method;
+            }
+        }
+
+        return $specs;
+    }
+
+    /**
+     * @param list<mixed>                                   $existingList
+     * @param list<string|array{string, bool, string|null}> $ownNonClearSpecs
+     *
+     * @return list<mixed>
+     */
+    private static function replaceNonClearSpecs(array $existingList, array $ownNonClearSpecs): array
+    {
+        $clearSpecs = [];
+        foreach ($existingList as $spec) {
+            if (self::isClearCacheResetSpec($spec)) {
+                $clearSpecs[] = $spec;
+            }
+        }
+
+        return [...$ownNonClearSpecs, ...$clearSpecs];
+    }
+
+    /**
+     * @param list<array<mixed>>|null $ownTags
+     * @param 'verified'|'optional'   $support
+     *
+     * @return string|array{string, bool, string|null}
+     */
+    private static function resolveOwnClearCacheSpec(?array $ownTags, string $support, bool $supportsShutdownSpecs): string|array
+    {
+        $optional = $support !== 'verified';
+        $onShutdown = null;
+
+        if ($ownTags !== null) {
+            foreach ($ownTags as $attrs) {
+                $rawMethod = $attrs['method'] ?? null;
+                if (!is_string($rawMethod) || ltrim($rawMethod, '?') !== 'clearCache') {
+                    continue;
+                }
+                $candidateShutdown = $attrs['on_shutdown'] ?? null;
+                if (is_string($candidateShutdown) && in_array($candidateShutdown, ['flag', 'only'], true)) {
+                    $onShutdown = $candidateShutdown;
+                    break;
+                }
+            }
+        }
+
+        if ($supportsShutdownSpecs && $onShutdown !== null) {
+            return ['clearCache', $optional, $onShutdown];
+        }
+
+        return $optional ? '?clearCache' : 'clearCache';
+    }
+
+    /**
+     * @param list<string|array{string, bool, string|null}>|null $ownNonClearSpecs
+     * @param string|array{string, bool, string|null}|null       $clearSpec
+     */
+    private function reconcileNonSharedTrackedForReset(
+        Definition $definition,
+        ?array $ownNonClearSpecs,
+        string|array|null $clearSpec,
+    ): bool {
+        if ($ownNonClearSpecs !== null) {
+            $definition->clearTag('container.tracked_for_reset');
+            $added = false;
+            foreach ($ownNonClearSpecs as $spec) {
+                $definition->addTag('container.tracked_for_reset', ['method' => $spec]);
+                $added = true;
+            }
+            if ($clearSpec !== null) {
+                $definition->addTag('container.tracked_for_reset', ['method' => $clearSpec]);
+                $added = true;
+            }
+
+            return $added;
+        }
+
+        if ($clearSpec === null) {
+            return $definition->hasTag('container.tracked_for_reset');
+        }
+        foreach ($definition->getTag('container.tracked_for_reset') as $trackedAttr) {
+            if (\is_array($trackedAttr) && self::isClearCacheResetSpec($trackedAttr['method'] ?? null)) {
+                return true;
+            }
+        }
+        $definition->addTag('container.tracked_for_reset', ['method' => $clearSpec]);
+
+        return true;
+    }
+
+    /**
+     * @return list<mixed>
+     */
+    private static function normalizeResetMethodList(mixed $raw): array
+    {
+        if (\is_array($raw)) {
+            return array_values($raw);
+        }
+
+        return is_string($raw) ? [$raw] : [];
+    }
+
+    /**
+     * @param list<mixed>                             $existingList
+     * @param string|array{string, bool, string|null} $methodEntry
+     *
+     * @return list<mixed>
+     */
+    private static function reconcileClearCacheSpecs(
+        array $existingList,
+        string|array $methodEntry,
+        bool $verified,
+        bool $hasSnapshot,
+    ): array {
+        $result = [];
+        $seenClearCache = false;
+        foreach ($existingList as $spec) {
+            if (!self::isClearCacheResetSpec($spec)) {
+                $result[] = $spec;
+                continue;
+            }
+            if ($seenClearCache) {
+                continue;
+            }
+            $seenClearCache = true;
+            if ($hasSnapshot || \is_array($methodEntry)) {
+                $result[] = $methodEntry;
+            } elseif ($verified && $spec === '?clearCache') {
+                $result[] = 'clearCache';
+            } elseif ($verified && \is_array($spec) && ($spec[0] ?? null) === 'clearCache' && ($spec[1] ?? null) === true) {
+                $result[] = ['clearCache', false, $spec[2] ?? null];
+            } else {
+                $result[] = $spec;
+            }
+        }
+        if (!$seenClearCache) {
+            $result[] = $methodEntry;
+        }
+
+        return $result;
+    }
+
+    private static function isClearCacheResetSpec(mixed $spec): bool
+    {
+        if (is_string($spec)) {
+            return $spec === 'clearCache' || $spec === '?clearCache';
+        }
+        if (\is_array($spec)) {
+            if (isset($spec[0]) && is_string($spec[0])) {
+                return ltrim($spec[0], '?') === 'clearCache';
+            }
+            $firstKey = array_key_first($spec);
+            if (is_string($firstKey)) {
+                return ltrim($firstKey, '?') === 'clearCache';
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * @param list<mixed> $list
+     */
+    private static function listHasClearCacheResetSpec(array $list): bool
+    {
+        foreach ($list as $spec) {
+            if (self::isClearCacheResetSpec($spec)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * @return 'verified'|'optional'|'unsupported'
+     */
+    private function classifyClearCacheSupport(ContainerBuilder $container, string $serviceId, Definition $definition): string
+    {
+        $class = null;
+        $hasClass = false;
+        $hasFactoryDecision = false;
+        $visited = $serviceId !== '' ? [$serviceId => true] : [];
+        $cursor = $definition;
+
+        while (true) {
+            if ($cursor->hasTag('container.stack') || $cursor->isSynthetic()) {
+                return 'optional';
+            }
+
+            if (!$hasFactoryDecision) {
+                if ($cursor->getFactory() !== null) {
+                    return 'optional';
+                }
+                if (!$cursor instanceof ChildDefinition || isset($cursor->getChanges()['factory'])) {
+                    $hasFactoryDecision = true;
+                }
+            }
+
+            if (!$hasClass) {
+                $cursorClass = $cursor->getClass();
+                if ($cursorClass !== null && $cursorClass !== '') {
+                    $class = $cursorClass;
+                    $hasClass = true;
+                } elseif (!$cursor instanceof ChildDefinition || isset($cursor->getChanges()['class'])) {
+                    $hasClass = true;
+                }
+            }
+
+            if (($hasClass && $hasFactoryDecision) || !$cursor instanceof ChildDefinition) {
+                break;
+            }
+
+            $parentId = $this->resolveAliasTarget($container, $cursor->getParent());
+            if ($parentId === null || isset($visited[$parentId]) || !$container->hasDefinition($parentId)) {
+                return 'optional';
+            }
+            $visited[$parentId] = true;
+            $cursor = $container->getDefinition($parentId);
+        }
+
+        if ($class === null) {
+            if ($definition instanceof ChildDefinition || !class_exists($serviceId)) {
+                return 'optional';
+            }
+            $class = $serviceId;
+        }
+        $ok = true;
+        $resolvedClass = $this->resolveStaticValue($container, $class, [], $ok);
+        if (!$ok || !is_string($resolvedClass) || $resolvedClass === '' || self::hasUnresolvedInlinePlaceholder($resolvedClass) || !class_exists($resolvedClass)) {
+            return 'optional';
+        }
+
+        return method_exists($resolvedClass, 'clearCache') ? 'verified' : 'unsupported';
+    }
+
+    /**
+     * @param list<string> $envPlaceholders
+     *
      * @return list<array{id: string, label: string, template: string, priority: int}>
      */
-    private function collectPanels(ContainerBuilder $container): array
+    private function collectPanels(ContainerBuilder $container, array $envPlaceholders = []): array
     {
         $byId = [];
         foreach ($container->findTaggedServiceIds(self::PANEL_TAG, true) as $serviceId => $tags) {
@@ -93,16 +895,19 @@ final class LiveUXProfilerHubPass implements CompilerPassInterface
                     continue;
                 }
 
-                $id = is_string($attrs['id'] ?? null) ? trim($attrs['id']) : '';
-                $template = is_string($attrs['template'] ?? null) ? trim($attrs['template']) : '';
+                $id = $this->resolveTagString($container, $attrs['id'] ?? null, $envPlaceholders);
+                $template = $this->resolveTagString($container, $attrs['template'] ?? null, $envPlaceholders);
                 if ($id === '' || $template === '') {
                     continue;
                 }
 
-                $label = is_string($attrs['label'] ?? null) && trim($attrs['label']) !== ''
-                    ? trim($attrs['label'])
-                    : $id;
-                $priority = is_int($attrs['priority'] ?? null) ? $attrs['priority'] : 0;
+                $resolvedLabel = $this->resolveTagString($container, $attrs['label'] ?? null, $envPlaceholders);
+                $label = $resolvedLabel !== '' ? $resolvedLabel : $id;
+                $prioOk = true;
+                $resolvedPriority = array_key_exists('priority', $attrs)
+                    ? $this->resolveStaticValue($container, $attrs['priority'], [], $prioOk, envPlaceholders: $envPlaceholders)
+                    : 0;
+                $priority = ($prioOk && is_int($resolvedPriority)) ? $resolvedPriority : 0;
 
                 $byId[$id] = [
                     'id' => $id,
@@ -117,6 +922,57 @@ final class LiveUXProfilerHubPass implements CompilerPassInterface
         self::sortPanels($panels);
 
         return $panels;
+    }
+
+    /**
+     * @param list<string> $envPlaceholders
+     */
+    private function resolveTagString(ContainerBuilder $container, mixed $raw, array $envPlaceholders): string
+    {
+        if (!is_string($raw)) {
+            return '';
+        }
+
+        $ok = true;
+        $resolved = $this->resolveStaticValue($container, $raw, [], $ok, envPlaceholders: $envPlaceholders);
+        if (!$ok) {
+            return trim($raw);
+        }
+        if (!is_string($resolved)) {
+            return '';
+        }
+        if (self::hasUnresolvedInlinePlaceholder($resolved)) {
+            $expanded = $this->tryExpandInlineParameters($container, $resolved, $envPlaceholders);
+            if ($expanded !== null) {
+                return trim($expanded);
+            }
+        }
+
+        return trim($resolved);
+    }
+
+    /**
+     * @param list<string> $envPlaceholders
+     */
+    private function tryExpandInlineParameters(ContainerBuilder $container, string $value, array $envPlaceholders): ?string
+    {
+        $failed = false;
+        $expanded = preg_replace_callback('/%%(*SKIP)(*F)|%([^%\s]+)%/', function (array $m) use ($container, $envPlaceholders, &$failed): string {
+            if ($failed) {
+                return $m[0];
+            }
+            $ok = true;
+            $val = $this->resolveStaticValue($container, $m[0], [], $ok, envPlaceholders: $envPlaceholders);
+            if (!$ok || (!is_string($val) && !is_int($val) && !is_float($val)) || (is_string($val) && self::hasUnresolvedInlinePlaceholder($val))) {
+                $failed = true;
+
+                return $m[0];
+            }
+
+            return (string) $val;
+        }, $value);
+
+        return (!$failed && is_string($expanded)) ? $expanded : null;
     }
 
     private function resolveAliasTarget(ContainerBuilder $container, string $serviceId): ?string
@@ -136,8 +992,9 @@ final class LiveUXProfilerHubPass implements CompilerPassInterface
 
     /**
      * @param list<array{id: string, label: string, template: string, priority: int}> $panels
+     * @param list<string>                                                            $envPlaceholders
      */
-    private function mergeIntoExistingHub(ContainerBuilder $container, string $serviceId, Definition $existingDefinition, array $panels): void
+    private function mergeIntoExistingHub(ContainerBuilder $container, string $serviceId, Definition $existingDefinition, array $panels, array $envPlaceholders = []): void
     {
         $resolved = $this->resolveEffectiveArguments($container, $serviceId, $existingDefinition);
         if ($resolved === null) {
@@ -155,7 +1012,6 @@ final class LiveUXProfilerHubPass implements CompilerPassInterface
             $panelArgKey = $existingDefinition instanceof ChildDefinition ? '$panels' : 0;
         }
 
-        $envPlaceholders = self::collectEnvPlaceholderStrings($container);
         $panelsSeen = [];
         if (!array_key_exists($panelArgKey, $resolvedArgs)) {
             if (array_key_exists('$panels', $effectiveBindings) || array_key_exists('array $panels', $effectiveBindings)) {

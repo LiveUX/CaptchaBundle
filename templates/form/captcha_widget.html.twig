@@ -1,31 +1,80 @@
 {% block liveux_captcha_row -%}
     {%- if not captcha_enabled and errors|length == 0 and (help is same as(null) or help is same as(false) or help is same as('')) and label is same as(false) -%}
-        {{- form_widget(form) -}}
+        {%- if block('hidden_row') is defined -%}{% with {row_attr: row_attr|default({})} %}{{- block('hidden_row') -}}{% endwith %}{%- else -%}{{- form_widget(form) -}}{%- endif -%}
     {%- else -%}
+        {%- set effective_row_class = row_class|default(row_attr.class|default('')) -%}
+        {%- if label is not same as(false) and captcha_live_form is defined and 'form-floating' in effective_row_class -%}
+            {%- set raw_label_id = (label_attr.id is defined and label_attr.id is not same as(false) and label_attr.id is not same as(true)) ? ((label_attr.id ~ '')|trim) : '' -%}
+            {%- set valid_label_id = (raw_label_id != '' and ' ' not in raw_label_id and "\t" not in raw_label_id and "\n" not in raw_label_id and "\r" not in raw_label_id and "\f" not in raw_label_id) ? raw_label_id : '' -%}
+            {%- set _ = captcha_live_form.useLabelId(valid_label_id != '' ? valid_label_id : (id ~ '_label')) -%}
+        {%- endif -%}
         {{- form_row(form) -}}
+    {%- endif -%}
+{%- endblock %}
+
+{% block liveux_captcha_label -%}
+    {%- if label is same as(false) -%}
+        {%- if block('form_label_errors') is defined and block('form_label_class') is defined and errors|length > 0 -%}
+            <div class="{{ block('form_label_class')|trim }}">
+                <div id="{{ id }}_errors">{{- block('form_label_errors') -}}</div>
+            </div>
+        {%- else -%}
+            {{- block('form_label') -}}
+        {%- endif -%}
+    {%- else -%}
+        {%- set raw_label_id = (label_attr.id is defined and label_attr.id is not same as(false) and label_attr.id is not same as(true)) ? ((label_attr.id ~ '')|trim) : '' -%}
+        {%- set valid_label_id = (raw_label_id != '' and ' ' not in raw_label_id and "\t" not in raw_label_id and "\n" not in raw_label_id and "\r" not in raw_label_id and "\f" not in raw_label_id) ? raw_label_id : '' -%}
+        {%- set computed_label_id = valid_label_id != '' ? valid_label_id : (id ~ '_label') -%}
+        {%- set resolved_label_id = captcha_live_form is defined ? captcha_live_form.useLabelId(computed_label_id) : computed_label_id -%}
+        {%- set has_b4_errors = block('form_label_errors') is defined -%}
+        {%- set has_horiz_col = block('form_label_class') is defined -%}
+        {%- set effective_row_class = row_class|default(row_attr.class|default('')) -%}
+        {%- if required -%}
+            {%- set label_attr = label_attr|merge({class: (label_attr.class|default('') ~ ' required')|trim}) -%}
+        {%- endif -%}
+        {%- if has_horiz_col and not has_b4_errors and 'form-floating' not in effective_row_class and 'input-group' not in effective_row_class -%}
+            {%- set label_attr = label_attr|merge({class: (label_attr.class|default('') ~ ' col-form-label ' ~ (block('form_label_class')|trim))|trim}) -%}
+        {%- elseif has_horiz_col and has_b4_errors -%}
+            {%- set label_attr = label_attr|merge({class: (label_attr.class|default('') ~ ' col-form-label')|trim}) -%}
+        {%- endif -%}
+        {%- set label_attr = label_attr|merge({id: resolved_label_id}) -%}
+        {%- if has_horiz_col and has_b4_errors -%}<div class="{{ block('form_label_class')|trim }}">{%- endif -%}
+        <{{ element|default('div') }}{% with {attr: label_attr} %}{{ block('attributes') }}{% endwith %}>
+            {{- block('form_label_content') -}}
+        </{{ element|default('div') }}>
+        {%- if has_b4_errors -%}{{- block('form_label_errors') -}}{%- endif -%}
+        {%- if has_horiz_col and has_b4_errors -%}</div>{%- endif -%}
     {%- endif -%}
 {%- endblock %}
 
 {% block liveux_captcha_widget -%}
     {%- if not disabled -%}
         {%- set root_form = form -%}
-        {%- set is_live_form = (captcha_in_live_form|default(false)) or (captcha_live_form is defined and captcha_live_form.active) or (form.vars.attr['data-model'] is defined and form.vars.attr['data-model'] is not same as(false) and form.vars.attr['data-model'] != '') -%}
+        {%- set has_field_data_model = attr['data-model'] is defined and attr['data-model'] is not same as(false) -%}
+        {%- set raw_field_model = (has_field_data_model and attr['data-model'] is not same as(true) and attr['data-model'] is not same as(null)) ? ((attr['data-model'] ~ '')|trim) : '' -%}
+        {%- set is_wildcard_field_model = raw_field_model == '' or raw_field_model == '*' or raw_field_model == 'norender' or (raw_field_model ends with '|*') or (raw_field_model ends with '|') or (raw_field_model ends with '|norender') -%}
+        {%- set is_live_form = (captcha_in_live_form|default(false)) or (captcha_live_form is defined and captcha_live_form.active) or has_field_data_model -%}
         {%- for _ in 0..16 -%}
             {%- if root_form.parent is not null -%}
                 {%- set root_form = root_form.parent -%}
-                {%- if not is_live_form and root_form.vars.attr['data-model'] is defined and root_form.vars.attr['data-model'] is not same as(false) and root_form.vars.attr['data-model'] != '' -%}
+                {%- if not is_live_form and root_form.vars.attr['data-model'] is defined and root_form.vars.attr['data-model'] is not same as(false) -%}
                     {%- set is_live_form = true -%}
                 {%- endif -%}
             {%- endif -%}
         {%- endfor -%}
+        {%- set resolved_live_model = (raw_field_model != '' and (not is_wildcard_field_model or full_name != '')) ? raw_field_model : (is_live_form and full_name != '' ? full_name : null) -%}
         {%- set attr_class = (attr.class is defined and attr.class is not same as(false) and attr.class is not same as(true)) ? attr.class : '' -%}
         {%- set resolved_form_attr = (attr.form is defined and attr.form is not same as(false) and attr.form is not same as(true) and attr.form != '') ? (attr.form ~ '') : null -%}
+        {%- set explicit_aria_labelledby = (attr['aria-labelledby'] is defined and attr['aria-labelledby'] is not same as(false) and attr['aria-labelledby'] is not same as(true) and attr['aria-labelledby'] != '') ? ((attr['aria-labelledby'] ~ '')|trim) : '' -%}
+        {%- set rendered_label_id = captcha_live_form is defined ? captcha_live_form.labelId : null -%}
+        {%- set resolved_aria_labelledby = explicit_aria_labelledby != '' ? explicit_aria_labelledby : rendered_label_id -%}
+        {%- set resolved_aria_describedby = (attr['aria-describedby'] is defined and attr['aria-describedby'] is not same as(false) and attr['aria-describedby'] is not same as(true) and attr['aria-describedby'] != '') ? ((attr['aria-describedby'] ~ '')|trim) : null -%}
         {%- set merged_widget_class = ((captcha_widget_class|default('')) ~ ' ' ~ attr_class)|trim -%}
         <twig:LiveUX:CaptchaWidget
             :form="captcha_form_code"
             :tokenName="full_name"
             :formAttr="resolved_form_attr"
-            :liveModel="is_live_form and full_name != '' ? full_name : null"
+            :liveModel="resolved_live_model"
             :renderHoneypot="not is_live_form"
             :resetToken="captcha_token_used"
             :serverError="is_live_form and captcha_token_used and errors|length > 0 ? (errors|first).message : null"
@@ -35,6 +84,8 @@
             :turnstileSize="captcha_turnstile_size"
             :inlineChallenge="captcha_inline_challenge"
             :locale="captcha_locale"
+            :ariaLabelledby="resolved_aria_labelledby"
+            :ariaDescribedby="resolved_aria_describedby != '' ? resolved_aria_describedby : null"
             :class="merged_widget_class"
         />
     {%- endif -%}
