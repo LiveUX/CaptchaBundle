@@ -8144,6 +8144,201 @@ test('External form_attr rebinds after DOMContentLoaded, theme observer tracks h
             } finally {
                 sandbox.fetch = prevFetchClear;
             }
+
+            // (f) Inline-only #resetAfterExpiry auto-solves a fresh unused inline challenge received on an earlier LiveComponent re-render
+            {
+                const nowSec = Math.floor(Date.now() / 1000);
+                const salt1 = `abcd1234abcd1234?expires=${nowSec + 60}&`;
+                const chal1 = crypto.createHash('sha256').update(`${salt1}3`, 'utf8').digest('hex');
+                const inline1 = JSON.stringify({
+                    algorithm: 'SHA-256',
+                    challenge: chal1,
+                    maxnumber: 100,
+                    salt: salt1,
+                    signature: 'a'.repeat(64),
+                });
+                const salt2 = `ef567890ef567890?expires=${nowSec + 300}&`;
+                const chal2 = crypto.createHash('sha256').update(`${salt2}5`, 'utf8').digest('hex');
+                const inline2 = JSON.stringify({
+                    algorithm: 'SHA-256',
+                    challenge: chal2,
+                    maxnumber: 100,
+                    salt: salt2,
+                    signature: 'b'.repeat(64),
+                });
+
+                const expEl = createEl(['liveux-captcha', 'liveux-captcha--mode-auto']);
+                const expTok = createEl();
+                const expCtrl = new sandbox.CaptchaController(expEl);
+                expCtrl.providerValue = 'altcha';
+                expCtrl.modeValue = 'auto';
+                expCtrl.hasChallengeUrlValue = false;
+                expCtrl.challengeUrlValue = '';
+                expCtrl.hasChallengeValue = true;
+                expCtrl.challengeValue = inline1;
+                expCtrl.hasTokenInputTarget = true;
+                expCtrl.tokenInputTarget = expTok;
+                expCtrl.connect();
+                await expCtrl._solvePromise;
+                assert.notEqual(expTok.value, '', 'Initial inline challenge must auto-solve');
+                const solvedTok1 = expTok.value;
+                assert.equal(expCtrl._inlineChallengeUsed, true);
+
+                // Intermediate re-render delivers a fresh unused inline challenge while solvedTok1 is still valid
+                expCtrl.challengeValue = inline2;
+                expCtrl.challengeValueChanged();
+                assert.equal(expCtrl._inlineChallengeUsed, false);
+
+                // Expire solvedTok1 and trigger visibility wakeup (#resetAfterExpiry)
+                expCtrl._tokenExpiresAt = nowSec - 1;
+                docListeners.get('visibilitychange')();
+                if (expCtrl._solvePromise) {
+                    await expCtrl._solvePromise;
+                }
+                assert.equal(expCtrl._inlineChallengeExpired, false, 'Fresh unused inline challenge must not be marked expired');
+                assert.notEqual(expTok.value, '', 'Fresh unused inline challenge must auto-solve after prior token expires');
+                assert.notEqual(expTok.value, solvedTok1);
+                expCtrl.disconnect();
+            }
+
+            // (g) _onTurboMorphElement resets surviving Turnstile widgets when tokenInput clears, restores verified state when kept, and clears non-ALTCHA tokens on ALTCHA morphs
+            {
+                const prevTurnstile = sandbox.window.turnstile;
+                try {
+                    const tsResetCalls = [];
+                    sandbox.window.turnstile = {
+                        render: (box) => {
+                            box.childNodes = [{ nodeType: 1 }];
+                            return 'ts-morph-w1';
+                        },
+                        reset: (id) => {
+                            tsResetCalls.push(id);
+                        },
+                        remove: () => {},
+                    };
+
+                    const tsMorphEl = createEl(['liveux-captcha']);
+                    const tsMorphBox = createEl();
+                    const tsMorphTok = createEl();
+                    const tsMorphCtrl = new sandbox.CaptchaController(tsMorphEl);
+                    tsMorphCtrl.providerValue = 'turnstile';
+                    tsMorphCtrl.hasSiteKeyValue = true;
+                    tsMorphCtrl.siteKeyValue = '1x00000000000000000000AA';
+                    tsMorphCtrl.hasTurnstileBoxTarget = true;
+                    tsMorphCtrl.turnstileBoxTarget = tsMorphBox;
+                    tsMorphCtrl.hasTokenInputTarget = true;
+                    tsMorphCtrl.tokenInputTarget = tsMorphTok;
+                    tsMorphCtrl.connect();
+                    await new Promise((r) => setTimeout(r, 0));
+                    assert.equal(tsMorphCtrl._widgetId, 'ts-morph-w1');
+
+                    // Simulate solved Turnstile token preserved across morph while root class was stripped
+                    tsMorphTok.value = '0.turnstile-kept';
+                    tsMorphCtrl._lastSolvedToken = '0.turnstile-kept';
+                    tsMorphEl.classList.remove('liveux-captcha--verified');
+                    tsMorphEl.listeners.get('turbo:morph-element')({ target: tsMorphEl });
+                    await new Promise((r) => queueMicrotask(r));
+                    assert.equal(tsMorphEl.classList.contains('liveux-captcha--verified'), true, 'Surviving solved Turnstile widget must restore verified class on morph');
+                    assert.equal(tsResetCalls.length, 0);
+
+                    // Simulate HTTP 422 morph clearing tokenInput while turnstileBox keeps its mounted iframe
+                    tsMorphTok.value = '';
+                    tsMorphEl.classList.remove('liveux-captcha--verified');
+                    tsMorphEl.listeners.get('turbo:morph-element')({ target: tsMorphEl });
+                    await new Promise((r) => queueMicrotask(r));
+                    assert.deepEqual(tsResetCalls, ['ts-morph-w1'], 'Surviving solved Turnstile widget must call turnstile.reset() when tokenInput clears on morph');
+                    tsMorphCtrl.disconnect();
+                } finally {
+                    sandbox.window.turnstile = prevTurnstile;
+                }
+
+                // ALTCHA morph with leftover non-ALTCHA token clears tokenInput and restores verified button ARIA when button was morphed
+                const nonAltchaEl = createEl(['liveux-captcha']);
+                const nonAltchaTok = createEl();
+                const nonAltchaBtn = createEl();
+                const nonAltchaCtrl = new sandbox.CaptchaController(nonAltchaEl);
+                nonAltchaCtrl.providerValue = 'altcha';
+                nonAltchaCtrl.modeValue = 'checkbox';
+                nonAltchaCtrl.labelIdleValue = 'Idle';
+                nonAltchaCtrl.statusIdleValue = 'Ready';
+                nonAltchaCtrl.labelVerifiedValue = 'Verified';
+                nonAltchaCtrl.statusVerifiedValue = 'Done';
+                nonAltchaCtrl.hasTokenInputTarget = true;
+                nonAltchaCtrl.tokenInputTarget = nonAltchaTok;
+                nonAltchaCtrl.hasAltchaButtonTarget = true;
+                nonAltchaCtrl.altchaButtonTarget = nonAltchaBtn;
+                nonAltchaCtrl.connect();
+
+                nonAltchaTok.value = '0.leftover-turnstile-token';
+                nonAltchaEl.listeners.get('turbo:morph-element')({ target: nonAltchaEl });
+                await new Promise((r) => queueMicrotask(r));
+                assert.equal(nonAltchaTok.value, '', 'Non-ALTCHA leftover token must be cleared on ALTCHA morph');
+
+                const freshSalt = `abcd1234abcd1234?expires=${Math.floor(Date.now() / 1000) + 120}&`;
+                nonAltchaTok.value = Buffer.from(JSON.stringify({
+                    algorithm: 'SHA-256',
+                    challenge: 'a'.repeat(64),
+                    number: 1,
+                    salt: freshSalt,
+                    signature: 'b'.repeat(64),
+                })).toString('base64');
+                nonAltchaEl.classList.add('liveux-captcha--verified');
+                nonAltchaBtn.setAttribute('aria-pressed', 'false');
+                nonAltchaEl.listeners.get('turbo:morph-element')({ target: nonAltchaEl });
+                await new Promise((r) => queueMicrotask(r));
+                assert.equal(nonAltchaBtn.getAttribute('aria-pressed'), 'true', 'ALTCHA morph must restore aria-pressed="true" when button was morphed');
+                nonAltchaCtrl.disconnect();
+            }
+
+            // (h) Pending <link rel="stylesheet"> load re-runs #syncSkinThemeOverride() for forced theme="light" on dark :root tokens
+            {
+                const pendingCssLink = createEl();
+                pendingCssLink.tagName = 'LINK';
+                pendingCssLink.rel = 'stylesheet';
+                pendingCssLink.setAttribute('rel', 'stylesheet');
+                pendingCssLink.href = '/assets/styles/app.css';
+                pendingCssLink.setAttribute('href', '/assets/styles/app.css');
+                pendingCssLink.sheet = null;
+
+                let rootBg = '';
+                const prevQsa = sandbox.document.querySelectorAll;
+                const prevGcs = sandbox.getComputedStyle;
+                try {
+                    sandbox.document.querySelectorAll = (sel) => (sel === 'link[rel]' ? [pendingCssLink] : []);
+                    sandbox.getComputedStyle = () => ({
+                        getPropertyValue: (prop) => {
+                            if (prop === '--liveux-captcha-styled') {
+                                return '1';
+                            }
+                            if (prop === '--background') {
+                                return rootBg;
+                            }
+                            return '';
+                        },
+                    });
+
+                    const lateThemeEl = createEl(['liveux-captcha', 'liveux-captcha--skin-shadcn']);
+                    const lateThemeCtrl = new sandbox.CaptchaController(lateThemeEl);
+                    lateThemeCtrl.providerValue = 'altcha';
+                    lateThemeCtrl.hasThemeValue = true;
+                    lateThemeCtrl.themeValue = 'light';
+                    lateThemeCtrl.connect();
+                    assert.equal(lateThemeEl.getAttribute('data-liveux-theme-override'), null);
+                    assert.equal(pendingCssLink.listeners.has('load'), true);
+
+                    // Late app.css finishes loading and defines dark :root --background without mutating classes
+                    rootBg = 'oklch(0.145 0 0)';
+                    pendingCssLink.sheet = {};
+                    pendingCssLink.listeners.get('load')();
+                    assert.equal(lateThemeEl.getAttribute('data-liveux-theme-override'), 'light', 'Late stylesheet load must re-sync data-liveux-theme-override="light"');
+                    assert.equal(pendingCssLink.listeners.has('load'), false, 'Settled stylesheet link listener must be cleaned up');
+                    assert.equal(pendingCssLink.listeners.has('error'), false, 'Settled stylesheet link error listener must be cleaned up');
+                    lateThemeCtrl.disconnect();
+                } finally {
+                    sandbox.document.querySelectorAll = prevQsa;
+                    sandbox.getComputedStyle = prevGcs;
+                }
+            }
         }
     }
 });
