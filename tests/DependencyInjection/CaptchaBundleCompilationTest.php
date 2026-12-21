@@ -983,7 +983,9 @@ final class CaptchaBundleCompilationTest extends TestCase
             $tagDecDef = $tagDecContainer->register('app.tag_decorator_outer', $resettableOuter::class)
                 ->setArguments([new \Symfony\Component\DependencyInjection\Reference('.inner')])
                 ->addTag('kernel.reset', ['method' => 'reset']);
-            $tagDecDef->addResourceTag('container.tag_decorator', ['decorates_tag' => 'app.captcha_settings_tag']);
+            $tagDecDef
+                ->addTag('container.tag_decorator', ['decorates_tag' => 'app.captcha_settings_tag'])
+                ->addTag('container.excluded', ['source' => 'by tag "container.tag_decorator"']);
             $tagDecBundle = new CaptchaBundle();
             $tagDecBundle->build($tagDecContainer);
             $tagDecExt = $tagDecBundle->getContainerExtension();
@@ -1071,10 +1073,12 @@ final class CaptchaBundleCompilationTest extends TestCase
             $subStackDef = (new \Symfony\Component\DependencyInjection\ChildDefinition(''))
                 ->setArguments([$innerFrameWithReset, new \Symfony\Component\DependencyInjection\Reference('app.nested_stack_base')])
                 ->addTag('container.stack');
-            $subStackDef->addResourceTag('container.tag_decorator', [
-                'decorates_tag' => 'app.nonexistent_optional_tag',
-                'on_invalid' => \Symfony\Component\DependencyInjection\ContainerInterface::IGNORE_ON_INVALID_REFERENCE,
-            ]);
+            $subStackDef
+                ->addTag('container.tag_decorator', [
+                    'decorates_tag' => 'app.nonexistent_optional_tag',
+                    'on_invalid' => \Symfony\Component\DependencyInjection\ContainerInterface::IGNORE_ON_INVALID_REFERENCE,
+                ])
+                ->addTag('container.excluded', ['source' => 'by tag "container.tag_decorator"']);
             $nestedStackContainer->setDefinition('app.optional_sub_stack', $subStackDef);
             $outerInlineFrame = (new \Symfony\Component\DependencyInjection\Definition($countingOuter::class))
                 ->setArguments([new \Symfony\Component\DependencyInjection\Reference('.inner')])
