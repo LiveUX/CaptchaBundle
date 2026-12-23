@@ -744,7 +744,6 @@ export default class extends Controller {
             this._pendingSubmits = [];
             this.#abortInFlight();
             this._solvePromise = null;
-            const hadFailedWithoutWidget = Boolean(this._turnstileFailed && this._widgetId === null);
             this._turnstileFailed = false;
             this._turnstileMissingError = false;
             this._altchaError = false;
@@ -846,6 +845,10 @@ export default class extends Controller {
             if (this._submitCheckTimer !== null) {
                 clearTimeout(this._submitCheckTimer);
                 this._submitCheckTimer = null;
+            }
+            if (this._resetCheckTimer !== null) {
+                clearTimeout(this._resetCheckTimer);
+                this._resetCheckTimer = null;
             }
             this._pendingSubmits = [];
             this.#abortInFlight();

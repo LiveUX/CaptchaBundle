@@ -8768,6 +8768,35 @@ test('External form_attr rebinds after DOMContentLoaded, theme observer tracks h
                 assert.equal(permAltLbl.textContent, 'Verify', 'Clean turbo:morph-element must reset surviving ALTCHA error label to idle');
                 assert.equal(permAltSt.textContent, 'Ready', 'Clean turbo:morph-element must reset surviving ALTCHA error status to idle');
                 permAltCtrl.disconnect();
+
+                // formValueChanged() cancels a pending _resetCheckTimer so a same-tick form scope change is not aborted by reset()
+                const rcForm = createEl();
+                rcForm.tagName = 'FORM';
+                rcForm.isConnected = true;
+                const rcEl = createEl(['liveux-captcha']);
+                const rcTok = createEl();
+                rcTok.form = rcForm;
+                const rcCtrl = new sandbox.CaptchaController(rcEl);
+                rcCtrl.providerValue = 'altcha';
+                rcCtrl.modeValue = 'checkbox';
+                rcCtrl.formValue = 'login';
+                rcCtrl.hasTokenInputTarget = true;
+                rcCtrl.tokenInputTarget = rcTok;
+                rcCtrl.connect();
+                let lateResetCalls = 0;
+                const origReset = rcCtrl.reset.bind(rcCtrl);
+                rcCtrl.reset = () => {
+                    lateResetCalls += 1;
+                    origReset();
+                };
+                rcForm.listeners.get('reset')({ currentTarget: rcForm, defaultPrevented: false });
+                assert.notEqual(rcCtrl._resetCheckTimer, null, 'Form reset event must schedule _resetCheckTimer');
+                rcCtrl.formValue = 'register';
+                rcCtrl.formValueChanged('register', 'login');
+                assert.equal(rcCtrl._resetCheckTimer, null, 'formValueChanged() must clear pending _resetCheckTimer');
+                await new Promise((r) => setTimeout(r, 10));
+                assert.equal(lateResetCalls, 0, 'Cleared _resetCheckTimer must not invoke reset() after formValueChanged()');
+                rcCtrl.disconnect();
             }
         }
     }
