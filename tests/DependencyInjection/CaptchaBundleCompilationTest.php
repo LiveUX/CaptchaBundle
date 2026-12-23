@@ -1438,6 +1438,25 @@ final class CaptchaBundleCompilationTest extends TestCase
             ], 'verified', true),
             'Standalone on_shutdown=only must remain only.',
         );
+        self::assertSame(
+            'clearCache',
+            $resolveSpec->invoke(null, [
+                ['method' => '??clearCache', 'on_shutdown' => 'only'],
+            ], 'verified', true),
+            'Double-prefixed ??clearCache must not match clearCache when stripping a single leading ?.',
+        );
+
+        // 4. ChildDefinition in container.stack extending a concrete non-stack parent must NOT pull that parent into $targets or tag it.
+        $parentContainer = $this->createBaseContainer();
+        $parentContainer->setDefinition('app.concrete_parent', new \Symfony\Component\DependencyInjection\Definition($innerClass::class));
+        $childEntry = new \Symfony\Component\DependencyInjection\ChildDefinition('app.concrete_parent');
+        $parentStack = (new \Symfony\Component\DependencyInjection\ChildDefinition(''))
+            ->setArguments([$childEntry])
+            ->addTag('container.stack');
+        $parentContainer->setDefinition('app.parent_stack', $parentStack);
+        $parentContainer->setAlias(CaptchaSettingsProviderInterface::class, 'app.parent_stack');
+        (new LiveUXProfilerHubPass())->process($parentContainer);
+        self::assertSame([], $parentContainer->getDefinition('app.concrete_parent')->getTag('kernel.reset'), 'Concrete non-stack parent of ChildDefinition stack entry must not be tagged with kernel.reset.');
     }
 
     private function createBaseContainer(): ContainerBuilder

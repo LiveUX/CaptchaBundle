@@ -344,7 +344,7 @@ final readonly class CaptchaVerifier
             $bag = $realIsQuery ? $request->query : $request->request;
             $bagAll = $bag->all();
 
-            return $this->inspectMultipartJsonOverride($request, $bagAll, $bag, $bagAll, $multipartBoundary, $isJsonFormat);
+            return $this->inspectMultipartJsonOverride($request, $bagAll, $bag, $multipartBoundary, $isJsonFormat);
         }
         if (!$this->isJsonRequest($request, $essence, $isJsonFormat)) {
             return $this->inspectPotentialJsonBody($request, $realIsQuery, $essence);
@@ -638,7 +638,6 @@ final readonly class CaptchaVerifier
      * (empty php://input) and genuine multipart streams pass through untouched.
      *
      * @param array<mixed> $defaultForm
-     * @param array<mixed> $jsonForm
      *
      * @return array{payload: array<mixed>, unreadableJson: bool, scannedBag: ?object}
      */
@@ -646,7 +645,6 @@ final readonly class CaptchaVerifier
         Request $request,
         array $defaultForm,
         object $defaultBag,
-        array $jsonForm,
         string $boundary,
         bool $isJsonFormat,
     ): array {
@@ -705,7 +703,7 @@ final readonly class CaptchaVerifier
         }
 
         return [
-            'payload' => $this->mergeFormAndJsonPayload($jsonForm, $data),
+            'payload' => $this->mergeFormAndJsonPayload($defaultForm, $data),
             'unreadableJson' => false,
             'scannedBag' => null,
         ];

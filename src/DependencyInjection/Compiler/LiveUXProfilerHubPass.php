@@ -139,13 +139,10 @@ final class LiveUXProfilerHubPass implements CompilerPassInterface
                     foreach ($def->getArguments() as $k => $stackEntry) {
                         if ($stackEntry instanceof Definition) {
                             $isSubStackWrapper = $stackEntry instanceof ChildDefinition
-                                && (($resolvedParent = $this->resolveAliasTarget($container, $stackEntry->getParent())) !== null)
-                                && $container->hasDefinition($resolvedParent)
-                                && $container->getDefinition($resolvedParent)->hasTag('container.stack');
+                                && $container->hasDefinition($stackEntry->getParent())
+                                && $container->getDefinition($stackEntry->getParent())->hasTag('container.stack');
                             if (!$isSubStackWrapper) {
                                 $this->tagDefinitionForReset($container, '.' . $idStr . '.' . $k, $stackEntry);
-                            }
-                            if (!$stackEntry instanceof ChildDefinition) {
                                 continue;
                             }
                         }
@@ -702,7 +699,11 @@ final class LiveUXProfilerHubPass implements CompilerPassInterface
         if ($ownTags !== null) {
             foreach ($ownTags as $attrs) {
                 $rawMethod = $attrs['method'] ?? null;
-                if (!is_string($rawMethod) || ltrim($rawMethod, '?') !== 'clearCache') {
+                if (!is_string($rawMethod)) {
+                    continue;
+                }
+                $normalizedMethod = str_starts_with($rawMethod, '?') ? substr($rawMethod, 1) : $rawMethod;
+                if ($normalizedMethod !== 'clearCache') {
                     continue;
                 }
                 $candidateShutdown = $attrs['on_shutdown'] ?? null;

@@ -26,7 +26,40 @@ final class CaptchaExtension extends AbstractExtension
         return [
             new TwigFunction('liveux_captcha_enabled', $this->isCaptchaEnabled(...)),
             new TwigFunction('liveux_captcha_provider', $this->getEffectiveProvider(...)),
+            new TwigFunction('liveux_captcha_extract_label_class', self::extractLabelClass(...)),
         ];
+    }
+
+    /**
+     * Extracts and decodes the class attribute from the first HTML element in a probed form_label output.
+     */
+    public static function extractLabelClass(string $html): string
+    {
+        $trimmed = ltrim($html, " \t\r\n\f");
+        if (preg_match('/^<[a-zA-Z][\w:-]*((?:[ \t\r\n\f]+[^ \t\r\n\f>"\'\/=]+(?:[ \t\r\n\f]*=[ \t\r\n\f]*(?:"[^"]*"|\'[^\']*\'|[^ \t\r\n\f"\'=<>`]+))?)*)[ \t\r\n\f]*\/?>/s', $trimmed, $tagMatch) !== 1) {
+            return '';
+        }
+        $attrs = $tagMatch[1];
+        $offset = 0;
+        $raw = null;
+        $len = strlen($attrs);
+        while ($offset < $len && preg_match('/\G[ \t\r\n\f]+([^ \t\r\n\f>"\'\/=]+)(?:[ \t\r\n\f]*=[ \t\r\n\f]*(?:"([^"]*)"|\'([^\']*)\'|([^ \t\r\n\f"\'=<>`]+)))?/s', $attrs, $attrMatch, 0, $offset) === 1) {
+            $offset += strlen($attrMatch[0]);
+            if (strtolower($attrMatch[1]) === 'class') {
+                $raw = ($attrMatch[2] ?? '') !== '' ? $attrMatch[2] : (($attrMatch[3] ?? '') !== '' ? $attrMatch[3] : ($attrMatch[4] ?? ''));
+                break;
+            }
+        }
+        if ($raw === null) {
+            return '';
+        }
+        $decoded = html_entity_decode($raw, \ENT_QUOTES | \ENT_HTML5, 'UTF-8');
+        $parts = preg_split('/[ \t\r\n\f]+/', trim($decoded, " \t\r\n\f"), -1, \PREG_SPLIT_NO_EMPTY);
+        if (!is_array($parts) || $parts === []) {
+            return '';
+        }
+
+        return implode(' ', array_values(array_unique($parts)));
     }
 
     public function isCaptchaEnabled(string $formCode): bool

@@ -3087,8 +3087,18 @@ final class CaptchaSecurityHardeningTest extends TestCase
                 TurnstileService::normalizeAllowedHostname($badRfcHost);
                 self::fail('Expected InvalidArgumentException for non-RFC-1123 Turnstile hostname: ' . $badRfcHost);
             } catch (\InvalidArgumentException) {
+                $this->addToAssertionCount(1);
             }
         }
+        // Control characters in Turnstile siteverify hostname must fail allowed_hostnames check instead of being trimmed away.
+        $ctrlHostClient = new MockHttpClient([
+            new MockResponse(json_encode(['success' => true, 'hostname' => "example.com\n"], \JSON_THROW_ON_ERROR)),
+        ]);
+        $ctrlTurnstile = new TurnstileService($ctrlHostClient, allowedHostnames: ['example.com']);
+        self::assertFalse(
+            $ctrlTurnstile->verify('1x00000000000000000000AA', 'token-ctrl-host'),
+            'Turnstile hostname containing a trailing newline must not match allowed_hostnames.',
+        );
         self::assertSame('127.0.0.1', TurnstileService::normalizeAllowedHostname('127.0.0.1'));
         self::assertSame('localhost', TurnstileService::normalizeAllowedHostname('LOCALHOST.'));
 

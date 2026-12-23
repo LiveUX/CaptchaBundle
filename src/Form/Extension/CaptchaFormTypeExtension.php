@@ -109,12 +109,12 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
             // Second pass runs in the CollectionType / PolymorphicCollectionType slot right after ResizeFormListener (priority 0),
             // stripping internal PATCH preservation sentinels recursively before priority (PHP_INT_MIN, 0) listeners and subsequent priority-0 listeners on allow_delete: true collections see them.
             $builder->addEventListener(FormEvents::PRE_SUBMIT, static function (FormEvent $event): void {
+                if (self::$preserveSentinel === null) {
+                    return;
+                }
                 $form = $event->getForm();
                 $submitRoot = self::resolveSubmitRoot($form);
-                if (
-                    self::$preserveSentinel === null
-                    || !(self::rootStateMap()[$submitRoot]['hasSentinels'] ?? false)
-                ) {
+                if (!(self::rootStateMap()[$submitRoot]['hasSentinels'] ?? false)) {
                     return;
                 }
                 $data = $event->getData();
@@ -165,10 +165,10 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
         // Record initial CaptchaType presence before priority-0 user PRE_SUBMIT listeners run (e.g. a draft button removing CaptchaType).
         $builder->addEventListener(FormEvents::PRE_SUBMIT, static function (FormEvent $event): void {
             $form = $event->getForm();
-            if (!self::isSubmitRoot($form)) {
+            $root = self::resolveSubmitRoot($form);
+            if ($root !== $form) {
                 // Record regardless of priority-256 data so later PRE_SUBMIT listeners wiping the collection still fail closed.
                 if (self::isResizableCollectionWithDelete($form) && self::hasEnabledCaptchaDescendant($form, false)) {
-                    $root = self::resolveSubmitRoot($form);
                     $map = self::rootStateMap();
                     $entry = $map[$root] ?? self::defaultRootStateEntry();
                     $entry['wipedCaptchaNodes'][spl_object_id($form)] = \WeakReference::create($form);
@@ -211,8 +211,8 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
             if (!self::isResizableCollectionWithDelete($form)) {
                 return;
             }
-            $isSubmitRoot = self::isSubmitRoot($form);
-            $root = $isSubmitRoot ? $form : self::resolveSubmitRoot($form);
+            $root = self::resolveSubmitRoot($form);
+            $isSubmitRoot = $root === $form;
             $map = self::rootStateMap();
             $nodeId = spl_object_id($form);
             $hasEnabledCaptcha = null;
@@ -257,8 +257,8 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
         $builder->addEventListener(FormEvents::PRE_SUBMIT, static function (FormEvent $event) use ($serverParams, $tokenField, $honeypotField): void {
             $form = $event->getForm();
             $data = $event->getData();
-            $isSubmitRoot = self::isSubmitRoot($form);
-            $submitRoot = $isSubmitRoot ? $form : self::resolveSubmitRoot($form);
+            $submitRoot = self::resolveSubmitRoot($form);
+            $isSubmitRoot = $submitRoot === $form;
             if (
                 $data === null
                 && $isSubmitRoot
@@ -616,6 +616,11 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
      *     deferredStrip: bool,
      *     spentTokens: array<string, true>,
      *     childErrors: list<array{holder: \WeakReference<FormInterface>, message: string}>,
+     *     probedTypes: array<string, int>,
+     *     probedObjects: array<int, object>,
+     *     wipedCaptchaNodes: array<int, \WeakReference<FormInterface>>,
+     *     hasSentinels: bool,
+     *     maxSentinelDepth: int,
      * } $state
      */
     private static function enforceUnhandledRootHoneypot(
@@ -755,7 +760,7 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
             return true;
         }
 
-        foreach (debug_backtrace(\DEBUG_BACKTRACE_PROVIDE_OBJECT, 24) as $frame) {
+        foreach (debug_backtrace(\DEBUG_BACKTRACE_PROVIDE_OBJECT | \DEBUG_BACKTRACE_IGNORE_ARGS, 24) as $frame) {
             if (($frame['object'] ?? null) === $parent && $frame['function'] === 'submit') {
                 return false;
             }
@@ -774,7 +779,7 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
         }
 
         $submitting = [];
-        foreach (debug_backtrace(\DEBUG_BACKTRACE_PROVIDE_OBJECT, 128) as $frame) {
+        foreach (debug_backtrace(\DEBUG_BACKTRACE_PROVIDE_OBJECT | \DEBUG_BACKTRACE_IGNORE_ARGS, 128) as $frame) {
             $obj = $frame['object'] ?? null;
             if ($obj instanceof FormInterface && $frame['function'] === 'submit') {
                 $submitting[spl_object_id($obj)] = true;

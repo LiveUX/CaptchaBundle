@@ -411,9 +411,9 @@ final class CaptchaDataCollectorTest extends TestCase
             /**
              * @return array{label: string, badge: ?string, status: ?string, metrics: array<string, scalar|null>}
              */
-            public function getHubSummary(): array
+            public function getLiveuxProfilerSummary(): array
             {
-                return ['label' => 'PlainTwig', 'badge' => 'ok', 'status' => 'success', 'metrics' => []];
+                return ['label' => 'PlainTwig', 'badge' => 'ok-plain-twig', 'status' => 'success', 'metrics' => []];
             }
         });
         $plainTwigHtml = $twigWithTwigExt->load('profiler/liveux_hub.html.twig')->renderBlock('panel', [
@@ -422,5 +422,6 @@ final class CaptchaDataCollectorTest extends TestCase
             'templates' => ['liveux_plain_twig' => 'custom_sub_panel.twig'],
         ]);
         self::assertStringContainsString('PlainTwigOK', $plainTwigHtml);
+        self::assertStringContainsString('ok-plain-twig', $plainTwigHtml);
     }
 }

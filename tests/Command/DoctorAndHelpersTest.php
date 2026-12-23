@@ -238,9 +238,27 @@ final class DoctorAndHelpersTest extends TestCase
         // Weak or default placeholder APP_SECRET triggers a doctor warning while 16+ byte random secret does not
         $placeholderAltcha = new AltchaService('ThisTokenIsNotSoSecretChangeIt', new ArrayAdapter(), 600);
         self::assertTrue($placeholderAltcha->hasWeakSecret());
+        $placeholderCmd = new DoctorCommand(
+            new StaticCaptchaSettingsProvider(new CaptchaSettings(provider: CaptchaProvider::ALTCHA, enabledForms: ['login'])),
+            $placeholderAltcha,
+            urlGenerator: $localizedUrlGen,
+            inlineChallenge: false,
+        );
+        $placeholderTester = new CommandTester($placeholderCmd);
+        self::assertSame(Command::SUCCESS, $placeholderTester->execute(['--skip-self-test' => true]));
+        self::assertStringContainsString('shorter than 16 characters or uses a default placeholder', (string) preg_replace('/\s+/', ' ', $placeholderTester->getDisplay()));
+
         $strongAltcha = new AltchaService('f4a9c2e81b7d0365a8e4c1902b7f6d31', new ArrayAdapter(), 600);
         self::assertFalse($strongAltcha->hasWeakSecret());
-        self::assertStringContainsString('shorter than 16 characters or uses a default placeholder', (string) preg_replace('/\s+/', ' ', $localizedTester->getDisplay()));
+        $strongCmd = new DoctorCommand(
+            new StaticCaptchaSettingsProvider(new CaptchaSettings(provider: CaptchaProvider::ALTCHA, enabledForms: ['login'])),
+            $strongAltcha,
+            urlGenerator: $localizedUrlGen,
+            inlineChallenge: false,
+        );
+        $strongTester = new CommandTester($strongCmd);
+        self::assertSame(Command::SUCCESS, $strongTester->execute(['--skip-self-test' => true]));
+        self::assertStringNotContainsString('shorter than 16 characters or uses a default placeholder', (string) preg_replace('/\s+/', ' ', $strongTester->getDisplay()));
 
         // Blank runtime allowedHostnames (e.g. unset %env(TURNSTILE_ALLOWED_HOSTS)%) must display "unrestricted"
         $emptyHostCommand = new DoctorCommand(

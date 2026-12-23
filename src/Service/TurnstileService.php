@@ -339,6 +339,9 @@ final readonly class TurnstileService
 
     private static function normalizeHostname(string $hostname): string
     {
+        if (preg_match('/[\x00-\x1f\x7f]/', $hostname) === 1) {
+            return $hostname;
+        }
         $trimmed = rtrim(trim($hostname), '.');
         $clean = \function_exists('mb_strtolower') ? mb_strtolower($trimmed, 'UTF-8') : strtolower($trimmed);
         if ($clean !== '' && \function_exists('idn_to_ascii') && preg_match('/[^\x00-\x7f]/', $clean) === 1 && preg_match('#[/:?\\\\\s*\#@\x00-\x1f\x7f]#', $clean) !== 1) {

@@ -648,6 +648,8 @@ test('Stimulus controller executes solveAltcha, #setToken, reset, and disconnect
     const remountCallbacks = [];
     let remountIdCounter = 0;
     const prevTsForRemount = sandbox.window.turnstile;
+    let remountCtrl = null;
+    try {
     sandbox.window.turnstile = {
         render: (_box, opts) => {
             remountIdCounter += 1;
@@ -661,7 +663,7 @@ test('Stimulus controller executes solveAltcha, #setToken, reset, and disconnect
     const remountBox = createElementMock();
     remountBox.replaceChildren = () => {};
     const remountToken = createElementMock();
-    const remountCtrl = new sandbox.CaptchaController(remountRoot);
+    remountCtrl = new sandbox.CaptchaController(remountRoot);
     remountCtrl.providerValue = 'turnstile';
     remountCtrl.formValue = 'login';
     remountCtrl.themeValue = 'light';
@@ -694,8 +696,10 @@ test('Stimulus controller executes solveAltcha, #setToken, reset, and disconnect
     remountCallbacks[1].callback('stale-widget-b-token');
     assert.equal(remountToken.value, '', 'Stale callback from removed Turnstile widget B must not overwrite empty-siteKey error state');
     assert.equal(remountRoot.classList.contains('liveux-captcha--verified'), false);
-    remountCtrl.disconnect();
-    sandbox.window.turnstile = prevTsForRemount;
+    } finally {
+        remountCtrl?.disconnect();
+        sandbox.window.turnstile = prevTsForRemount;
+    }
 
     // providerValueChanged() must clear _pendingAutoSubmit, _preserveResetError, and _hasActiveServerError
     let altchaBtnFocusedAfterSwitch = false;
@@ -727,6 +731,7 @@ test('Stimulus controller executes solveAltcha, #setToken, reset, and disconnect
     switchCtrl.hasMessageTarget = true;
     switchCtrl.messageTarget = switchMsg;
     const prevFetchForSwitch = sandbox.fetch;
+    try {
     sandbox.fetch = (_url, opts) => new Promise((_resolve, reject) => {
         opts?.signal?.addEventListener('abort', () => reject(new Error('Aborted')));
     });
@@ -747,7 +752,9 @@ test('Stimulus controller executes solveAltcha, #setToken, reset, and disconnect
     assert.equal(switchCtrl._hasActiveServerError, false, 'providerValueChanged() must reset _hasActiveServerError');
     assert.equal(altchaBtnFocusedAfterSwitch, false, 'Aborting auto-submit via providerValueChanged() must not steal focus onto ALTCHA button');
     switchCtrl.disconnect();
-    sandbox.fetch = prevFetchForSwitch;
+    } finally {
+        sandbox.fetch = prevFetchForSwitch;
+    }
 
     // Shadow DOM: (1) form="..." must NOT leak across ShadowRoot into light-DOM document.getElementById(),
     // (2) retargeted liveux:captcha:reset must resolve via composedPath()[0],
@@ -1234,6 +1241,7 @@ test('Stimulus controller executes solveAltcha, #setToken, reset, and disconnect
         const tmMsg = createElementMock();
         tmMsg.hidden = true;
         const prevTsTm = sandbox.window.turnstile;
+        try {
         sandbox.window.turnstile = {
             render: () => 'wid-tm-clean',
             reset: () => {},
@@ -1267,7 +1275,9 @@ test('Stimulus controller executes solveAltcha, #setToken, reset, and disconnect
         assert.equal(tmMsg.textContent, '', '#mountTurnstile() remount must clear stale client error banner');
         assert.equal(tmMsg.hidden, true);
         tmCtrl.disconnect();
-        sandbox.window.turnstile = prevTsTm;
+        } finally {
+            sandbox.window.turnstile = prevTsTm;
+        }
     }
 
     // 10. _onFormSubmit must clear _pendingAutoSubmit before calling requestSubmit() so re-entrant submits are not silently dropped
@@ -1460,6 +1470,7 @@ test('Stimulus controller executes solveAltcha, #setToken, reset, and disconnect
     {
         let renderAttempts = 0;
         const prevTsFail = sandbox.window.turnstile;
+        try {
         sandbox.window.turnstile = {
             render: () => {
                 renderAttempts += 1;
@@ -1496,13 +1507,16 @@ test('Stimulus controller executes solveAltcha, #setToken, reset, and disconnect
         await new Promise((r) => setTimeout(r, 0));
         assert.equal(renderAttempts, 2, 'Turnstile must still recover on turbo:load after turbo:before-cache');
         tfCtrl.disconnect();
-        sandbox.window.turnstile = prevTsFail;
+        } finally {
+            sandbox.window.turnstile = prevTsFail;
+        }
     }
 
     // 16. _onFormReset / _resetCheckTimer must NOT fire reset() while cached (_cachedForTurbo) or after #resetForCache()
     {
         let cacheResetRenderCount = 0;
         const prevTsCache = sandbox.window.turnstile;
+        try {
         sandbox.window.turnstile = {
             render: () => {
                 cacheResetRenderCount += 1;
@@ -1536,7 +1550,9 @@ test('Stimulus controller executes solveAltcha, #setToken, reset, and disconnect
         assert.equal(crCtrl._cachedForTurbo, true, '_onFormReset must not clear _cachedForTurbo while cached');
         assert.equal(cacheResetRenderCount, 1, '_onFormReset during turbo:before-cache must not remount Turnstile while cached');
         crCtrl.disconnect();
-        sandbox.window.turnstile = prevTsCache;
+        } finally {
+            sandbox.window.turnstile = prevTsCache;
+        }
     }
 
     // 17. _onTurboMorphElement expired-token branch must preserve liveux-captcha--error when serverErrorValue is active
@@ -3207,6 +3223,11 @@ test('Stimulus controller executes solveAltcha, #setToken, reset, and disconnect
     // 14. LiveComponent resetForm() / cleared #[LiveProp] without submitForm() must reset <div data-live-ignore> Turnstile & ALTCHA UI on render:finished
     let liveTsResets = 0;
     let liveTsCallback = null;
+    const prevTsLive = sandbox.window.turnstile;
+    const liveHooks = new Map();
+    const liveElListeners = new Map();
+    const liveHostEl = createElementMock();
+    let mockLiveComponent = null;
     sandbox.window.turnstile = {
         render: (_box, opts) => {
             liveTsCallback = opts.callback;
@@ -3217,7 +3238,6 @@ test('Stimulus controller executes solveAltcha, #setToken, reset, and disconnect
         },
         remove: () => {},
     };
-    const liveHooks = new Map();
     const liveValueMap = new Map([
         ['nodeType', 1], // Integer #[LiveProp] $nodeType on proxied LiveComponent must not be mistaken for a DOM Node
         ['contact.captcha', ''],
@@ -3236,7 +3256,7 @@ test('Stimulus controller executes solveAltcha, #setToken, reset, and disconnect
         },
     };
     // Mirror @symfony/ux-live-component proxifyComponent() Proxy trap
-    const mockLiveComponent = new Proxy(rawLiveComponent, {
+    mockLiveComponent = new Proxy(rawLiveComponent, {
         get(comp, prop) {
             if (prop in comp || typeof prop !== 'string') {
                 return comp[prop];
@@ -3258,8 +3278,6 @@ test('Stimulus controller executes solveAltcha, #setToken, reset, and disconnect
             childLiveHooks.get(hook)?.delete(fn);
         },
     };
-    const liveElListeners = new Map();
-    const liveHostEl = createElementMock();
     liveHostEl.addEventListener = (type, fn) => liveElListeners.set(type, fn);
     liveHostEl.removeEventListener = (type) => liveElListeners.delete(type);
     const liveTsRoot = createElementMock();
@@ -3309,7 +3327,7 @@ test('Stimulus controller executes solveAltcha, #setToken, reset, and disconnect
         assert.equal(liveTsRoot.classList.contains('liveux-captcha--verified'), false, 'LiveComponent resetForm() must clear liveux-captcha--verified');
     } finally {
         liveTsCtrl.disconnect();
-        sandbox.window.turnstile = undefined;
+        sandbox.window.turnstile = prevTsLive;
     }
     assert.equal(liveHooks.get('render:finished')?.size ?? 0, 0, 'disconnect() must unsubscribe from LiveComponent render:finished');
     assert.equal(liveElListeners.has('live:connect'), false, 'disconnect() must remove live:connect listener');
@@ -3966,10 +3984,11 @@ test('Stimulus controller executes solveAltcha, #setToken, reset, and disconnect
                 },
             };
         };
+        let hungCancelTimer = null;
         const hungCancelOutcome = await Promise.race([
             streamCtrl.solveAltcha(),
-            new Promise((r) => setTimeout(() => r('hung'), 80)),
-        ]);
+            new Promise((r) => { hungCancelTimer = setTimeout(() => r('hung'), 80); }),
+        ]).finally(() => clearTimeout(hungCancelTimer));
         assert.equal(hungCancelOutcome, false, 'Never-resolving reader.cancel() on oversized stream must not hang solveAltcha()');
         assert.equal(abortSignalFiredOnOverflow, true, 'Oversized stream must abort fetchController signal immediately');
 
@@ -5609,10 +5628,11 @@ test('Interactive playground index.html cancels in-flight ALTCHA worker solves o
     await byId.get('providerSeg').dispatch('click', { target: disabledProviderBtn });
     assert.equal(revokedUrls.length, 1, 'Aborting an in-flight Worker on remount must immediately revoke its Blob URL');
     assert.equal(pendingTimers.every((t) => t.cleared), true, 'Aborting an in-flight Worker on remount must immediately clear its 15s watchdog timer');
+    let workerRaceTimer = null;
     const raceOutcome = await Promise.race([
         workerSolvePromise.then(() => 'settled'),
-        new Promise((r) => setTimeout(() => r('hung'), 60)),
-    ]);
+        new Promise((r) => { workerRaceTimer = setTimeout(() => r('hung'), 60); }),
+    ]).finally(() => clearTimeout(workerRaceTimer));
     assert.equal(raceOutcome, 'settled', 'Aborting an in-flight Worker on remount must settle _solvePromise immediately without waiting 15s');
 
     // (h) Plain-HTTP LAN/intranet context without crypto.subtle (crypto.subtle = undefined) must generate, solve, and verify ALTCHA via pure-JS SHA-256 + HMAC-SHA256 fallback
@@ -6027,6 +6047,7 @@ test('External form_attr rebinds after DOMContentLoaded, theme observer tracks h
     // Turnstile late bind into <form data-model="*"> must remove destroyed widget and clear stale token without dispatching it to data-model
     const prevTurnstile = sandbox.window.turnstile;
     let removedTurnstileWid = null;
+    try {
     sandbox.window.turnstile = {
         render: () => 'wid-late-ts',
         remove: (wid) => {
@@ -6207,7 +6228,9 @@ test('External form_attr rebinds after DOMContentLoaded, theme observer tracks h
     assert.equal(tsKeptCtrl._widgetId, 'wid-kept-existing');
     assert.equal(tsKeptToken.value, 'valid-kept-token');
     tsKeptCtrl.disconnect();
-    sandbox.window.turnstile = prevTurnstile;
+    } finally {
+        sandbox.window.turnstile = prevTurnstile;
+    }
 
     // Unfocused remote ALTCHA auto-mode late bind on DOMContentLoaded with expired token must defer solve to focusin instead of eagerly solving
     const expAutoWidget = createEl(['liveux-captcha', 'liveux-captcha--skin-shadcn']);
@@ -9113,6 +9136,7 @@ test('Isolated regression tests for dataset throws, prototype chains, and CSP bl
         _workerAttempts: 0,
         setTimeout,
         clearTimeout,
+        queueMicrotask,
         console,
         crypto,
         btoa,
@@ -9222,6 +9246,160 @@ test('Isolated regression tests for dataset throws, prototype chains, and CSP bl
     preCtrl.disconnect();
     sandbox.document.readyState = 'complete';
     sandbox.document.querySelector = () => null;
+    sandbox.window.turnstile = undefined;
+    sandbox.window.__liveuxCaptchaTurnstilePromise = null;
+
+    // 2c. resetNonceValueChanged() preserves serverErrorValue even when reset() triggers #mountTurnstile() on Turnstile
+    const prevTsRn = sandbox.window.turnstile;
+    const rnTsEl = createEl(['liveux-captcha']);
+    const rnTsBox = createEl();
+    const rnTsMsg = createEl();
+    const rnTsCtrl = new sandbox.CaptchaController(rnTsEl);
+    rnTsCtrl.providerValue = 'turnstile';
+    rnTsCtrl.hasSiteKeyValue = true;
+    rnTsCtrl.siteKeyValue = '1x00000000000000000000AA';
+    rnTsCtrl.hasTurnstileBoxTarget = true;
+    rnTsCtrl.turnstileBoxTarget = rnTsBox;
+    rnTsCtrl.hasMessageTarget = true;
+    rnTsCtrl.messageTarget = rnTsMsg;
+    rnTsCtrl.serverErrorValue = 'Turnstile verification failed';
+    try {
+        sandbox.window.turnstile = {
+            render: () => 'ts-rn-remount',
+            remove: () => {},
+        };
+        rnTsCtrl.connect();
+        rnTsCtrl._widgetId = null;
+        rnTsCtrl._hasActiveServerError = false;
+        rnTsCtrl.resetNonceValueChanged('nonce-ts-remount-1');
+        assert.equal(rnTsCtrl._preserveResetError, true, 'resetNonceValueChanged() must preserve serverErrorValue when reset() remounts Turnstile');
+        assert.equal(rnTsMsg.textContent, 'Turnstile verification failed');
+    } finally {
+        rnTsCtrl.disconnect();
+        sandbox.window.turnstile = prevTsRn;
+    }
+
+    // 2d. #resetForCache() tolerates clobbered element.removeAttribute and element.classList without throwing
+    const prevDocAdd = sandbox.document.addEventListener;
+    const prevDocRem = sandbox.document.removeEventListener;
+    const isoDocListeners = new Map();
+    sandbox.document.addEventListener = (t, fn) => isoDocListeners.set(t, fn);
+    sandbox.document.removeEventListener = (t) => isoDocListeners.delete(t);
+    const clobCacheEl = createEl(['liveux-captcha']);
+    Object.defineProperty(clobCacheEl, 'removeAttribute', { value: { tagName: 'INPUT' } });
+    Object.defineProperty(clobCacheEl, 'classList', { value: { tagName: 'INPUT' } });
+    const clobCacheCtrl = new sandbox.CaptchaController(clobCacheEl);
+    try {
+        clobCacheCtrl.providerValue = 'altcha';
+        clobCacheCtrl.challengeValue = '{"salt":"x"}';
+        clobCacheCtrl.connect();
+        clobCacheCtrl._inlineChallengeSubmitted = true;
+        assert.equal(typeof isoDocListeners.get('turbo:before-cache'), 'function');
+        assert.doesNotThrow(() => isoDocListeners.get('turbo:before-cache')());
+        assert.equal(clobCacheCtrl._cachedForTurbo, true, 'turbo:before-cache must set _cachedForTurbo even with clobbered DOM props');
+        assert.equal(clobCacheCtrl.challengeValue, '', '#resetForCache() must clear spent challengeValue even with clobbered removeAttribute');
+    } finally {
+        clobCacheCtrl.disconnect();
+        sandbox.document.addEventListener = prevDocAdd;
+        sandbox.document.removeEventListener = prevDocRem;
+    }
+
+    // 2e. _onTurboMorphElement() microtask skips clearing newer resetNonce error set before microtask flush
+    const morphRaceEl = createEl(['liveux-captcha']);
+    const morphRaceMsg = createEl();
+    const morphRaceCtrl = new sandbox.CaptchaController(morphRaceEl);
+    morphRaceCtrl.providerValue = 'altcha';
+    morphRaceCtrl.modeValue = 'checkbox';
+    morphRaceCtrl.serverErrorValue = '';
+    morphRaceCtrl.hasMessageTarget = true;
+    morphRaceCtrl.messageTarget = morphRaceMsg;
+    morphRaceCtrl.connect();
+    try {
+        morphRaceCtrl._onTurboMorphElement({ target: morphRaceEl });
+        morphRaceCtrl.serverErrorValue = 'New nonce error';
+        morphRaceCtrl.resetNonceValueChanged('nonce-after-morph-1');
+        await new Promise((r) => queueMicrotask(r));
+        assert.equal(morphRaceCtrl._preserveResetError, true, 'Stale morph microtask must not clear newer resetNonce error');
+        assert.equal(morphRaceMsg.textContent, 'New nonce error');
+    } finally {
+        morphRaceCtrl.disconnect();
+    }
+
+    // 2f. Cached CSP nonce survives removal of the sole server-rendered Turnstile script on retry,
+    //     and a fresh rotated live-DOM nonce (Turbo Drive navigation) takes precedence over the cached nonce
+    const prevReadyN = sandbox.document.readyState;
+    const prevQsN = sandbox.document.querySelector;
+    const prevCreateN = sandbox.document.createElement;
+    const prevHeadN = sandbox.document.head;
+    const prevTsN = sandbox.window.turnstile;
+    const prevPromN = sandbox.window.__liveuxCaptchaTurnstilePromise;
+    const nEl = createEl(['liveux-captcha']);
+    const nBox = createEl();
+    const nCtrl = new sandbox.CaptchaController(nEl);
+    nCtrl.providerValue = 'turnstile';
+    nCtrl.hasSiteKeyValue = true;
+    nCtrl.siteKeyValue = '1x00000000000000000000AA';
+    nCtrl.hasTurnstileBoxTarget = true;
+    nCtrl.turnstileBoxTarget = nBox;
+    try {
+        const nonceScript = createEl();
+        nonceScript.tagName = 'SCRIPT';
+        nonceScript.src = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit';
+        nonceScript.nonce = 'sole-csp-nonce-123';
+        nonceScript.parentNode = { removeChild: () => {} };
+        const scriptLoadListeners = new Map();
+        nonceScript.addEventListener = (t, fn) => scriptLoadListeners.set(t, fn);
+        sandbox.document.readyState = 'loading';
+        sandbox.window.turnstile = undefined;
+        sandbox.window.__liveuxCaptchaTurnstilePromise = null;
+        sandbox.document.querySelector = (sel) => (sel.includes('challenges.cloudflare.com/turnstile') ? nonceScript : null);
+        nCtrl.connect();
+        scriptLoadListeners.get('error')?.();
+        await new Promise((r) => setTimeout(r, 10));
+        let retriedNonce = '';
+        sandbox.document.readyState = 'complete';
+        sandbox.document.querySelector = () => null;
+        const retryScript = createEl();
+        retryScript.tagName = 'SCRIPT';
+        sandbox.document.createElement = () => retryScript;
+        sandbox.document.head = {
+            appendChild: (s) => {
+                retriedNonce = s.nonce || '';
+                sandbox.window.turnstile = { render: () => 'ts-retried-nonce', remove: () => {} };
+                s.onload?.();
+            },
+        };
+        nCtrl.reset();
+        await new Promise((r) => setTimeout(r, 10));
+        assert.equal(retriedNonce, 'sole-csp-nonce-123', 'Turnstile retry must reuse cached CSP nonce after sole script removal');
+
+        // Rotated nonce on a new Turbo Drive page must win over cached sole-csp-nonce-123
+        let rotatedNonce = '';
+        sandbox.window.turnstile = undefined;
+        sandbox.window.__liveuxCaptchaTurnstilePromise = null;
+        sandbox.document.querySelector = (sel) => (sel.includes('meta[name="csp-nonce"]') ? { getAttribute: () => 'rotated-live-nonce-456' } : null);
+        const rotScript = createEl();
+        rotScript.tagName = 'SCRIPT';
+        sandbox.document.createElement = () => rotScript;
+        sandbox.document.head = {
+            appendChild: (s) => {
+                rotatedNonce = s.nonce || '';
+                sandbox.window.turnstile = { render: () => 'ts-rotated-nonce', remove: () => {} };
+                s.onload?.();
+            },
+        };
+        nCtrl.reset();
+        await new Promise((r) => setTimeout(r, 10));
+        assert.equal(rotatedNonce, 'rotated-live-nonce-456', 'Fresh live-DOM CSP nonce must override cached lastTurnstileNonce');
+    } finally {
+        nCtrl.disconnect();
+        sandbox.document.readyState = prevReadyN;
+        sandbox.document.querySelector = prevQsN;
+        sandbox.document.createElement = prevCreateN;
+        sandbox.document.head = prevHeadN;
+        sandbox.window.turnstile = prevTsN;
+        sandbox.window.__liveuxCaptchaTurnstilePromise = prevPromN;
+    }
 
     // 3. CSP blob: worker block is isolated to this fresh VM context and memoized across solves
     const salt = `aabbccddeeff001122334455?expires=${Math.floor(Date.now() / 1000) + 300}&s=1&`;

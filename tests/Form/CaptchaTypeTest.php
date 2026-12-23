@@ -3345,6 +3345,7 @@ final class CaptchaTypeTest extends TestCase
         $twig = new \Twig\Environment(new \Twig\Loader\FilesystemLoader([dirname(__DIR__, 2) . '/templates']));
         $twig->addFunction(new \Twig\TwigFunction('form_widget', static fn (mixed $form): string => 'FORM_WIDGET'));
         $twig->addFunction(new \Twig\TwigFunction('form_row', static fn (mixed $form): string => 'FORM_ROW'));
+        $twig->addFunction(new \Twig\TwigFunction('liveux_captcha_extract_label_class', \LiveUX\CaptchaBundle\Twig\CaptchaExtension::extractLabelClass(...)));
         $formTemplate = $twig->load('form/captcha_widget.html.twig');
         self::assertSame('FORM_ROW', $formTemplate->renderBlock('liveux_captcha_row', [
             'captcha_enabled' => false,
@@ -3956,6 +3957,7 @@ final class CaptchaTypeTest extends TestCase
         $fsLoader = new \Twig\Loader\FilesystemLoader([\dirname(__DIR__, 2) . '/templates', $twigBridgeViews]);
         $makeFormTwig = static function (string $baseTheme) use ($arrayLoader, $fsLoader, $settings, $altcha): \Twig\Environment {
             $env = new \Twig\Environment(new \Twig\Loader\ChainLoader([$arrayLoader, $fsLoader]));
+            $env->addFunction(new \Twig\TwigFunction('liveux_captcha_extract_label_class', \LiveUX\CaptchaBundle\Twig\CaptchaExtension::extractLabelClass(...)));
             $env->addExtension(new \Symfony\Bridge\Twig\Extension\TranslationExtension(new class implements \Symfony\Contracts\Translation\TranslatorInterface {
                 /**
                  * @param array<string, mixed> $parameters
@@ -4229,6 +4231,7 @@ final class CaptchaTypeTest extends TestCase
             }
         });
         $unnamedRootTwig->addExtension(new \Symfony\Bridge\Twig\Extension\FormExtension());
+        $unnamedRootTwig->addFunction(new \Twig\TwigFunction('liveux_captcha_extract_label_class', \LiveUX\CaptchaBundle\Twig\CaptchaExtension::extractLabelClass(...)));
         $unnamedRootTwig->addFunction(new \Twig\TwigFunction('component', static function (string $name, array $props = []) use ($settings, $altcha, $unnamedRootTwig): string {
             self::assertSame('LiveUX:CaptchaWidget', $name);
             $widget = new \LiveUX\CaptchaBundle\Twig\Components\CaptchaWidget(
@@ -4288,6 +4291,7 @@ final class CaptchaTypeTest extends TestCase
             $arrayLoader,
             $fsLoader,
         ]));
+        $tableTwig->addFunction(new \Twig\TwigFunction('liveux_captcha_extract_label_class', \LiveUX\CaptchaBundle\Twig\CaptchaExtension::extractLabelClass(...)));
         $tableTwig->addExtension(new \Symfony\Bridge\Twig\Extension\TranslationExtension(new class implements \Symfony\Contracts\Translation\TranslatorInterface {
             /**
              * @param array<string, mixed> $parameters
@@ -4400,7 +4404,7 @@ final class CaptchaTypeTest extends TestCase
         $twig = new \Twig\Environment(new \Twig\Loader\ChainLoader([
             new \Twig\Loader\ArrayLoader([
                 'form/captcha_widget.html.twig' => $preLexedWidgetTwig,
-                'b3_layout.html.twig' => '{% block attributes %}{% for k, v in attr %}{% if v is not same as(false) %} {{ k }}="{{ v }}"{% endif %}{% endfor %}{% endblock %}{% block form_label %}<label class="control-label">{{ label }}</label>{% endblock %}{% block form_label_content %}{{ label }}{% endblock %}{% block radio_row %}<div>radio</div>{% endblock %}{% block form_label_class %}col-sm-2{% endblock %}',
+                'b3_layout.html.twig' => '{% block attributes %}{% for k, v in attr %}{% if v is not same as(false) %} {{ k }}="{{ v }}"{% endif %}{% endfor %}{% endblock %}{% block form_label %}<label class="col-sm-2 control-label">{{ label }}</label>{% endblock %}{% block form_label_content %}{{ label }}{% endblock %}{% block radio_row %}<div>radio</div>{% endblock %}{% block form_label_class %}col-sm-2{% endblock %}',
                 'f5_layout.html.twig' => '{% block attributes %}{% for k, v in attr %}{% if v is not same as(false) %} {{ k }}="{{ v }}"{% endif %}{% endfor %}{% endblock %}{% block form_label %}<label>{{ label }}</label>{% endblock %}{% block form_label_content %}{{ label }}{% endblock %}{% block radio_row %}<div>radio</div>{% endblock %}',
                 'render_b3.html.twig' => "{% use 'b3_layout.html.twig' %}{% use 'form/captcha_widget.html.twig' %}{{ block('liveux_captcha_label') }}",
                 'render_f5.html.twig' => "{% use 'f5_layout.html.twig' %}{% use 'form/captcha_widget.html.twig' %}{{ block('liveux_captcha_label') }}",
@@ -4410,6 +4414,7 @@ final class CaptchaTypeTest extends TestCase
         ]), ['strict_variables' => true]);
         $twig->addFunction(new \Twig\TwigFunction('form_widget', static fn (): string => ''));
         $twig->addFunction(new \Twig\TwigFunction('form_row', static fn (): string => ''));
+        $twig->addFunction(new \Twig\TwigFunction('liveux_captcha_extract_label_class', \LiveUX\CaptchaBundle\Twig\CaptchaExtension::extractLabelClass(...)));
         $capturedLiveModel = null;
         $twig->addFunction(new \Twig\TwigFunction('component', static function (string $name, array $props = []) use (&$capturedLiveModel): string {
             $capturedLiveModel = $props['liveModel'] ?? null;
@@ -4436,6 +4441,88 @@ final class CaptchaTypeTest extends TestCase
             'row_attr' => [],
         ]);
         self::assertStringNotContainsString('class="control-label"', $f5Html, 'Foundation 5 label must not receive Bootstrap 3 control-label class even when label/id contain that substring.');
+
+        // Real TwigBridge bootstrap_5_layout, foundation_5_layout (with errors), and tailwind_2_layout themes preserve their exact label classes.
+        $bridgeViewsDir = \dirname(__DIR__, 2) . '/vendor/symfony/twig-bridge/Resources/views/Form';
+        $renderThemeLabel = static function (string $theme, array $overrides = []) use ($preLexedWidgetTwig, $bridgeViewsDir): string {
+            /** @var array<string, mixed> $overrides */
+            $env = new \Twig\Environment(new \Twig\Loader\ChainLoader([
+                new \Twig\Loader\ArrayLoader([
+                    'form/captcha_widget.html.twig' => $preLexedWidgetTwig,
+                    'render_label.html.twig' => '{{ form_label(form) }}',
+                ]),
+                new \Twig\Loader\FilesystemLoader($bridgeViewsDir),
+                new \Twig\Loader\FilesystemLoader(\dirname(__DIR__, 2) . '/templates'),
+            ]), ['strict_variables' => true]);
+            $env->addExtension(new \Symfony\Bridge\Twig\Extension\FormExtension());
+            $env->addExtension(new \Symfony\Bridge\Twig\Extension\TranslationExtension(new class implements \Symfony\Contracts\Translation\TranslatorInterface {
+                /**
+                 * @param array<string, mixed> $parameters
+                 */
+                public function trans(string $id, array $parameters = [], ?string $domain = null, ?string $locale = null): string
+                {
+                    return $id;
+                }
+
+                public function getLocale(): string
+                {
+                    return 'en';
+                }
+            }));
+            $env->addFunction(new \Twig\TwigFunction('component', static fn (): string => ''));
+            $env->addFunction(new \Twig\TwigFunction('liveux_captcha_extract_label_class', \LiveUX\CaptchaBundle\Twig\CaptchaExtension::extractLabelClass(...)));
+            $engine = new \Symfony\Bridge\Twig\Form\TwigRendererEngine([$theme, 'form/captcha_widget.html.twig'], $env);
+            $env->addRuntimeLoader(new class($engine) implements \Twig\RuntimeLoader\RuntimeLoaderInterface {
+                public function __construct(private readonly \Symfony\Bridge\Twig\Form\TwigRendererEngine $engine)
+                {
+                }
+
+                public function load(string $class): ?object
+                {
+                    return $class === \Symfony\Component\Form\FormRenderer::class ? new \Symfony\Component\Form\FormRenderer($this->engine) : null;
+                }
+            });
+            $view = new \Symfony\Component\Form\FormView();
+            $view->vars = array_replace([
+                'block_prefixes' => ['form', 'liveux_captcha'],
+                'unique_block_prefix' => '_f_cap',
+                'cache_key' => '_f_cap_liveux_captcha',
+                'label' => 'Security',
+                'id' => 'f_cap',
+                'name' => 'cap',
+                'full_name' => 'f[cap]',
+                'required' => false,
+                'disabled' => false,
+                'compound' => false,
+                'valid' => ($overrides['errors'] ?? []) === [],
+                'submitted' => false,
+                'label_attr' => [],
+                'label_format' => null,
+                'label_html' => false,
+                'translation_domain' => 'messages',
+                'label_translation_parameters' => [],
+                'errors' => [],
+                'row_attr' => [],
+                'attr' => [],
+            ], $overrides);
+
+            return $env->render('render_label.html.twig', ['form' => $view]);
+        };
+        self::assertStringContainsString('class="form-label"', $renderThemeLabel('bootstrap_5_layout.html.twig'));
+        self::assertStringContainsString('class="input-group-text"', $renderThemeLabel('bootstrap_5_layout.html.twig', ['row_attr' => ['class' => 'input-group']]));
+        self::assertSame('<div class="col-form-label" id="f_cap_label">Security</div>', trim($renderThemeLabel('bootstrap_5_layout.html.twig', ['label_attr' => ['class' => 'col-form-label']])));
+        self::assertStringContainsString('required', $renderThemeLabel('bootstrap_5_layout.html.twig', ['required' => true]));
+        self::assertStringContainsString('class="error"', $renderThemeLabel('foundation_5_layout.html.twig', ['errors' => [new \Symfony\Component\Form\FormError('bad')]]));
+        self::assertStringContainsString('class="block text-gray-800"', $renderThemeLabel('tailwind_2_layout.html.twig'));
+        self::assertStringContainsString('class="font-bold text-slate-900"', $renderThemeLabel('tailwind_2_layout.html.twig', ['label_class' => 'font-bold text-slate-900']));
+        self::assertSame('<div class="text-red-500 font-bold" id="f_cap_label">Security</div>', trim($renderThemeLabel('tailwind_2_layout.html.twig', ['label_attr' => ['class' => 'text-red-500 font-bold']])));
+        self::assertStringContainsString('a&quot;b c&amp;d', $renderThemeLabel('tailwind_2_layout.html.twig', ['label_class' => 'a"b c&d']));
+        self::assertStringNotContainsString('&amp;quot;', $renderThemeLabel('tailwind_2_layout.html.twig', ['label_class' => 'a"b c&d']));
+        self::assertSame('my-sq-class', \LiveUX\CaptchaBundle\Twig\CaptchaExtension::extractLabelClass("<label\n data-x=\"a>b\"\n class='my-sq-class\nmy-sq-class'> </label>"));
+        self::assertSame('form-label required', \LiveUX\CaptchaBundle\Twig\CaptchaExtension::extractLabelClass('<label data-note="my class=fake" class="form-label required"> </label>'));
+        self::assertSame('', \LiveUX\CaptchaBundle\Twig\CaptchaExtension::extractLabelClass('<label title="CSS class=foo"> </label>'));
+        self::assertStringContainsString('class="block text-gray-800 required"', $renderThemeLabel('tailwind_2_layout.html.twig', ['required' => true]));
+        self::assertStringContainsString('class="font-bold required"', $renderThemeLabel('tailwind_2_layout.html.twig', ['required' => true, 'label_class' => 'font-bold']));
         $twig->render('render_widget_model.html.twig', [
             'disabled' => false,
             'form' => (object) ['parent' => null, 'vars' => ['attr' => []]],
