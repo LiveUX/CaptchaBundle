@@ -214,8 +214,9 @@ final class CaptchaType extends AbstractType
             }
 
             if ($error !== null) {
-                $form->addError(new FormError($error));
-                CaptchaFormTypeExtension::recordChildError($rootForm, $form, $error);
+                if (!CaptchaFormTypeExtension::recordChildError($rootForm, $form, $error)) {
+                    $form->addError(new FormError($error));
+                }
             }
 
             if ($request !== null) {

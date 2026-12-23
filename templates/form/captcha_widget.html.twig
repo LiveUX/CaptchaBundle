@@ -28,14 +28,21 @@
         {%- set resolved_label_id = captcha_live_form is defined ? captcha_live_form.useLabelId(computed_label_id) : computed_label_id -%}
         {%- set has_b4_errors = block('form_label_errors') is defined -%}
         {%- set has_horiz_col = block('form_label_class') is defined -%}
+        {%- set is_b3 = false -%}
+        {%- if block('radio_row') is defined and not has_b4_errors -%}
+            {%- set _b3_probe -%}{% with {id: '_b3_probe', label: ' ', compound: true, translation_domain: false, label_html: false, label_attr: {}, errors: [], required: false} %}{{ block('form_label') }}{% endwith %}{%- endset -%}
+            {%- set is_b3 = 'control-label' in _b3_probe -%}
+        {%- endif -%}
         {%- set effective_row_class = row_class|default(row_attr.class|default('')) -%}
         {%- if required -%}
             {%- set label_attr = label_attr|merge({class: (label_attr.class|default('') ~ ' required')|trim}) -%}
         {%- endif -%}
-        {%- if has_horiz_col and not has_b4_errors and 'form-floating' not in effective_row_class and 'input-group' not in effective_row_class -%}
-            {%- set label_attr = label_attr|merge({class: (label_attr.class|default('') ~ ' col-form-label ' ~ (block('form_label_class')|trim))|trim}) -%}
+        {%- if has_horiz_col and not has_b4_errors and (is_b3 or ('form-floating' not in effective_row_class and 'input-group' not in effective_row_class)) -%}
+            {%- set label_attr = label_attr|merge({class: (label_attr.class|default('') ~ (is_b3 ? ' control-label ' : ' col-form-label ') ~ (block('form_label_class')|trim))|trim}) -%}
         {%- elseif has_horiz_col and has_b4_errors -%}
             {%- set label_attr = label_attr|merge({class: (label_attr.class|default('') ~ ' col-form-label')|trim}) -%}
+        {%- elseif is_b3 -%}
+            {%- set label_attr = label_attr|merge({class: (label_attr.class|default('') ~ ' control-label')|trim}) -%}
         {%- endif -%}
         {%- set label_attr = label_attr|merge({id: resolved_label_id}) -%}
         {%- if has_horiz_col and has_b4_errors -%}<div class="{{ block('form_label_class')|trim }}">{%- endif -%}
@@ -53,8 +60,7 @@
         {%- set has_field_data_model = attr['data-model'] is defined and attr['data-model'] is not same as(false) -%}
         {%- set raw_field_model = (has_field_data_model and attr['data-model'] is not same as(true) and attr['data-model'] is not same as(null)) ? ((attr['data-model'] ~ '')|trim) : '' -%}
         {%- set field_model_target = (raw_field_model|split('|')|last)|trim -%}
-        {%- set field_model_fn = (field_model_target|split('(')|first)|trim -%}
-        {%- set is_wildcard_field_model = field_model_target == '' or field_model_target == '*' or field_model_target == 'norender' or field_model_target == 'debounce' or ('(' in field_model_target and field_model_target ends with ')' and field_model_fn in ['on', 'debounce', 'min_length', 'max_length', 'min_value', 'max_value']) -%}
+        {%- set is_wildcard_field_model = field_model_target == '' or field_model_target == '*' or field_model_target == 'norender' or field_model_target == 'debounce' or (field_model_target matches '/^(?:on|debounce|min_length|max_length|min_value|max_value)\\([^)]*\\)\\z/') -%}
         {%- set is_live_form = (captcha_in_live_form|default(false)) or (captcha_live_form is defined and captcha_live_form.active) or has_field_data_model -%}
         {%- for _ in 0..16 -%}
             {%- if root_form.parent is not null -%}

@@ -463,6 +463,9 @@ test('Stimulus controller executes solveAltcha, #setToken, reset, and disconnect
 
     // Turnstile locale normalization: Symfony underscore locales (e.g. tr_TR) must become BCP-47 hyphenated lowercase (tr-tr)
     let capturedRenderOptions = null;
+    const prevTsForLocale = sandbox.window.turnstile;
+    const prevCreateElForLocale = sandbox.document.createElement;
+    try {
     sandbox.window.turnstile = {
         render: (_box, opts) => {
             capturedRenderOptions = opts;
@@ -636,6 +639,10 @@ test('Stimulus controller executes solveAltcha, #setToken, reset, and disconnect
     });
     assert.equal(tsMsg.textContent, '', 'Failed Turnstile mount must not duplicate a second contradictory missing-token banner below turnstileBox');
     tsCtrl.disconnect();
+    } finally {
+        sandbox.window.turnstile = prevTsForLocale;
+        sandbox.document.createElement = prevCreateElForLocale;
+    }
 
     // Turnstile remount via siteKeyValueChanged() / themeValueChanged() / empty siteKey must invalidate stale widget callbacks
     const remountCallbacks = [];
@@ -1298,7 +1305,8 @@ test('Stimulus controller executes solveAltcha, #setToken, reset, and disconnect
             preventDefault() { this.defaultPrevented = true; },
             stopImmediatePropagation() {},
         });
-        await new Promise((r) => setTimeout(r, 40));
+        await reSubCtrl._solvePromise;
+        await new Promise((r) => setTimeout(r, 0));
         assert.equal(reSubSeenPendingDuringRequestSubmit, false, '_pendingAutoSubmit must be cleared before calling requestSubmit()');
         reSubCtrl.disconnect();
     }
@@ -1319,13 +1327,15 @@ test('Stimulus controller executes solveAltcha, #setToken, reset, and disconnect
         vmCtrl.hasAltchaButtonTarget = true;
         vmCtrl.altchaButtonTarget = vmBtn;
         vmCtrl.connect();
-        vmToken.value = btoa(JSON.stringify({
+        const vmPayload = btoa(JSON.stringify({
             algorithm: 'SHA-256',
             challenge: 'a'.repeat(64),
             number: 1,
             salt: vmSalt,
             signature: signatureHex,
         }));
+        vmToken.value = vmPayload;
+        vmCtrl._lastSolvedToken = vmPayload;
         vmRoot.classList.remove('liveux-captcha--verified');
         vmBtn.setAttribute('aria-pressed', 'false');
         vmCtrl._onTurboMorphElement({ target: vmRoot });
@@ -1729,6 +1739,9 @@ test('Stimulus controller executes solveAltcha, #setToken, reset, and disconnect
         errCtrl.challengeValue = '';
         errCtrl.hasChallengeUrlValue = true;
         errCtrl.challengeUrlValue = '/_captcha/altcha-challenge?form=login';
+        const cspSalt = `aabbccddeeff001122334455?expires=${Math.floor(Date.now() / 1000) + 300}&s=1&`;
+        const prevFetchErr = sandbox.fetch;
+        try {
         sandbox.fetch = async () => ({
             ok: true,
             headers: { get: (h) => (h.toLowerCase() === 'content-type' ? 'text/html; charset=UTF-8' : null) },
@@ -1745,22 +1758,12 @@ test('Stimulus controller executes solveAltcha, #setToken, reset, and disconnect
         assert.equal(await errCtrl.solveAltcha(), false, 'Non-HTTP(S) challengeUrlValue scheme must be rejected');
         assert.equal(fetchCalledForBadScheme, false, 'fetch() must not be invoked for disallowed URL schemes');
 
-        // CSP blob: worker block must be memoized so subsequent solves skip Worker creation and solve directly on main thread
-        let workerAttempts = 0;
-        sandbox.Blob = class {};
-        sandbox.URL = { createObjectURL: () => 'blob:test', revokeObjectURL: () => {} };
-        sandbox.Worker = class {
-            constructor() {
-                workerAttempts += 1;
-                throw new Error('SecurityError: Failed to construct Worker');
-            }
-        };
+        // Set up a valid inline challenge for turbo:before-cache checks below (CSP blobWorkerBlocked mutation is isolated in its own VM test at the bottom)
         errCtrl.hasChallengeUrlValue = false;
         errCtrl.hasChallengeValue = true;
         errCtrl.hasTokenInputTarget = true;
         const cspToken = createElementMock();
         errCtrl.tokenInputTarget = cspToken;
-        const cspSalt = `aabbccddeeff001122334455?expires=${Math.floor(Date.now() / 1000) + 300}&s=1&`;
         errCtrl.challengeValue = JSON.stringify({
             algorithm: 'SHA-256',
             challenge: crypto.createHash('sha256').update(cspSalt + 7).digest('hex'),
@@ -1770,10 +1773,9 @@ test('Stimulus controller executes solveAltcha, #setToken, reset, and disconnect
         });
         errCtrl.challengeValueChanged();
         assert.equal(await errCtrl.solveAltcha(), true);
-        assert.equal(workerAttempts, 1);
-        errCtrl.reset();
-        assert.equal(await errCtrl.solveAltcha(), true);
-        assert.equal(workerAttempts, 1, 'Second solve after CSP worker block must skip Blob Worker creation completely');
+        } finally {
+            sandbox.fetch = prevFetchErr;
+        }
 
         // turbo:before-cache must preserve unsubmitted inline challenges when no endpoint exists, and strip spent ones
         const beforeCache = documentListeners.get('turbo:before-cache');
@@ -1841,13 +1843,15 @@ test('Stimulus controller executes solveAltcha, #setToken, reset, and disconnect
 
         // Turbo 8 morph-element on an already-solved ALTCHA widget must restore _tokenExpiresAt and _expiryTimer
         const freshSalt = `11223344556677889900aabb?expires=${Math.floor(Date.now() / 1000) + 300}&s=1&`;
-        errCtrl.tokenInputTarget.value = btoa(JSON.stringify({
+        const freshErrPayload = btoa(JSON.stringify({
             algorithm: 'SHA-256',
             challenge: 'a'.repeat(64),
             number: 1,
             salt: freshSalt,
             signature: signatureHex,
         }));
+        errCtrl.tokenInputTarget.value = freshErrPayload;
+        errCtrl._lastSolvedToken = freshErrPayload;
         errCtrl._onTurboMorphElement({ target: errRoot });
         await new Promise((r) => queueMicrotask(r));
         assert.ok(errCtrl._tokenExpiresAt !== null, 'turbo:morph-element must restore _tokenExpiresAt for a solved ALTCHA token');
@@ -2101,23 +2105,28 @@ test('Stimulus controller executes solveAltcha, #setToken, reset, and disconnect
         w1.hasChallengeUrlValue = true;
         w1.challengeUrlValue = '/_captcha/altcha-challenge?form=login';
         let oversizedJsonParsed = false;
-        sandbox.fetch = async () => ({
-            ok: true,
-            headers: {
-                get: (h) => {
-                    const key = h.toLowerCase();
-                    if (key === 'content-type') return 'application/json';
-                    if (key === 'content-length') return '50000';
-                    return null;
+        const prevFetchOversized = sandbox.fetch;
+        try {
+            sandbox.fetch = async () => ({
+                ok: true,
+                headers: {
+                    get: (h) => {
+                        const key = h.toLowerCase();
+                        if (key === 'content-type') return 'application/json';
+                        if (key === 'content-length') return '50000';
+                        return null;
+                    },
                 },
-            },
-            json: async () => {
-                oversizedJsonParsed = true;
-                return {};
-            },
-        });
-        assert.equal(await w1.solveAltcha(), false, 'Oversized challenge endpoint response (>16 KB) must be rejected');
-        assert.equal(oversizedJsonParsed, false, 'response.json() must not run when Content-Length exceeds 16 KB');
+                json: async () => {
+                    oversizedJsonParsed = true;
+                    return {};
+                },
+            });
+            assert.equal(await w1.solveAltcha(), false, 'Oversized challenge endpoint response (>16 KB) must be rejected');
+            assert.equal(oversizedJsonParsed, false, 'response.json() must not run when Content-Length exceeds 16 KB');
+        } finally {
+            sandbox.fetch = prevFetchOversized;
+        }
     } finally {
         w1.disconnect();
         w2.disconnect();
@@ -2125,6 +2134,14 @@ test('Stimulus controller executes solveAltcha, #setToken, reset, and disconnect
 
     // DOM clobbering (<div id="turnstile"> / <a id="__liveuxCaptchaTurnstilePromise">) must not prevent loading real Turnstile SDK
     let appendedScript = null;
+    const prevTsClobber = sandbox.window.turnstile;
+    const prevPromiseClobber = sandbox.window.__liveuxCaptchaTurnstilePromise;
+    const prevQsClobber = sandbox.document.querySelector;
+    const prevCreateClobber = sandbox.document.createElement;
+    const prevHeadClobber = sandbox.document.head;
+    const prevFetchSleep = sandbox.fetch;
+    const reparentSalt = `abcdef1234567890abcdef12?expires=${Math.floor(Date.now() / 1000) + 300}&s=1&`;
+    try {
     sandbox.window.turnstile = { tagName: 'DIV', id: 'turnstile' };
     sandbox.window.__liveuxCaptchaTurnstilePromise = { tagName: 'A', id: '__liveuxCaptchaTurnstilePromise' };
     sandbox.document.querySelector = () => null;
@@ -2301,7 +2318,6 @@ test('Stimulus controller executes solveAltcha, #setToken, reset, and disconnect
     const reparentRoot = createElementMock();
     const reparentToken = createElementMock();
     const reparentBtn = createElementMock();
-    const reparentSalt = `abcdef1234567890abcdef12?expires=${Math.floor(Date.now() / 1000) + 300}&s=1&`;
     const reparentCtrl = new sandbox.CaptchaController(reparentRoot);
     reparentCtrl.providerValue = '  ALTCHA  ';
     reparentCtrl.modeValue = '  CHECKBOX  ';
@@ -2400,6 +2416,13 @@ test('Stimulus controller executes solveAltcha, #setToken, reset, and disconnect
     }
 
     // 5. Nested light card ([data-bs-theme="light"]) inside a dark page resolves Turnstile auto theme to "light"
+    sandbox.window.turnstile = {
+        render: (_box, opts) => {
+            normalizedRenderOpts = opts;
+            return 'ts-nested-1';
+        },
+        remove: () => {},
+    };
     const nestedLightCard = {
         getAttribute: (attr) => (attr === 'data-bs-theme' ? 'light' : null),
     };
@@ -2638,6 +2661,14 @@ test('Stimulus controller executes solveAltcha, #setToken, reset, and disconnect
         slowCtrl.disconnect();
         sandbox.window.__liveuxCaptchaTurnstilePromise = null;
     }
+    } finally {
+        sandbox.window.turnstile = prevTsClobber;
+        sandbox.window.__liveuxCaptchaTurnstilePromise = prevPromiseClobber;
+        sandbox.document.querySelector = prevQsClobber;
+        sandbox.document.createElement = prevCreateClobber;
+        sandbox.document.head = prevHeadClobber;
+        sandbox.fetch = prevFetchSleep;
+    }
 
     // 10. DOM reparenting (disconnect -> connect) of an already-verified inline-only ALTCHA widget preserves the solved token even when client clock is ahead of server expiry
     const skewRepRoot = createElementMock();
@@ -2828,8 +2859,15 @@ test('Stimulus controller executes solveAltcha, #setToken, reset, and disconnect
     const prevHead = sandbox.document.head;
     const prevDocEl = sandbox.document.documentElement;
     const prevQuerySelector = sandbox.document.querySelector;
+    const prevCreateElDocClobber = sandbox.document.createElement;
     sandbox.window.turnstile = undefined;
     sandbox.window.__liveuxCaptchaTurnstilePromise = null;
+    sandbox.document.createElement = (tag) => {
+        const el = createElementMock();
+        el.tagName = tag.toUpperCase();
+        el.dataset = {};
+        return el;
+    };
     sandbox.document.scripts = [{ tagName: 'FORM', nonce: { nodeType: 1, tagName: 'INPUT' } }];
     sandbox.document.head = { nodeType: 1, tagName: 'FORM', appendChild: { nodeType: 1, tagName: 'INPUT' } };
     sandbox.document.querySelector = (sel) => {
@@ -2895,6 +2933,7 @@ test('Stimulus controller executes solveAltcha, #setToken, reset, and disconnect
         sandbox.document.head = prevHead;
         sandbox.document.documentElement = prevDocEl;
         sandbox.document.querySelector = prevQuerySelector;
+        sandbox.document.createElement = prevCreateElDocClobber;
         sandbox.window.turnstile = undefined;
         sandbox.window.__liveuxCaptchaTurnstilePromise = null;
     }
@@ -7701,16 +7740,17 @@ test('External form_attr rebinds after DOMContentLoaded, theme observer tracks h
         starCtrl.statusVerifiedValue = 'Done';
         starCtrl.connect();
 
-        // Fresh ALTCHA token in valueStore under 'captchaToken' via data-model="norender|*" must restore verified UI & expiry timer
+        // Fresh ALTCHA token in valueStore under 'captchaToken' via data-model="norender|*" must restore verified UI & expiry timer when matching _lastSolvedToken
         const freshExp = Math.floor(Date.now() / 1000) + 120;
         const freshAltchaPayload = btoa(JSON.stringify({
             algorithm: 'SHA-256',
             challenge: 'a'.repeat(64),
             number: 1,
-            salt: `0123456789abcdef?expires=${freshExp}&s=1&`,
+            salt: `0123456789abcdef01234567?expires=${freshExp}&s=1&`,
             signature: 'b'.repeat(64),
         }));
         starStore.set('captchaToken', freshAltchaPayload);
+        starCtrl._lastSolvedToken = freshAltchaPayload;
         starTok.value = '';
         starWidget.removeAttribute('data-liveux-theme-override');
         starLiveCallbacks.get('render:finished')();
@@ -7731,12 +7771,27 @@ test('External form_attr rebinds after DOMContentLoaded, theme observer tracks h
         assert.equal(starLabel.textContent, 'Doğrulandı');
         assert.equal(starStatus.textContent, 'Tamamlandı');
 
+        // Forged ALTCHA token in valueStore that does NOT match _lastSolvedToken must be rejected on render:finished
+        const forgedPayload = btoa(JSON.stringify({
+            algorithm: 'SHA-256',
+            challenge: 'c'.repeat(64),
+            number: 2,
+            salt: `fedcba9876543210fedcba98?expires=${freshExp}&s=1&`,
+            signature: 'd'.repeat(64),
+        }));
+        starStore.set('captchaToken', forgedPayload);
+        starTok.value = '';
+        starCtrl._tokenExpiresAt = null;
+        starLiveCallbacks.get('render:finished')();
+        await new Promise((r) => queueMicrotask(r));
+        assert.equal(starTok.value, '', 'Forged valueStore ALTCHA token must not be adopted on render:finished');
+
         // Expired ALTCHA token in valueStore must NOT be resurrected on remount/render:finished
         const expiredPayload = btoa(JSON.stringify({
             algorithm: 'SHA-256',
             challenge: 'a'.repeat(64),
             number: 1,
-            salt: `0123456789abcdef?expires=${Math.floor(Date.now() / 1000) - 30}&s=1&`,
+            salt: `0123456789abcdef01234567?expires=${Math.floor(Date.now() / 1000) - 30}&s=1&`,
             signature: 'b'.repeat(64),
         }));
         starStore.set('captchaToken', expiredPayload);
@@ -7806,7 +7861,7 @@ test('External form_attr rebinds after DOMContentLoaded, theme observer tracks h
         const fetchedChallengeUrls = [];
         const prevFetchForForm = sandbox.fetch;
         try {
-            const dynSalt = `0123456789abcdef?expires=${Math.floor(Date.now() / 1000) + 120}&s=1&`;
+            const dynSalt = `0123456789abcdef01234567?expires=${Math.floor(Date.now() / 1000) + 120}&s=1&`;
             const dynChallengeObj = {
                 algorithm: 'SHA-256',
                 challenge: crypto.createHash('sha256').update(dynSalt + '0').digest('hex'),
@@ -8148,7 +8203,7 @@ test('External form_attr rebinds after DOMContentLoaded, theme observer tracks h
             // (f) Inline-only #resetAfterExpiry auto-solves a fresh unused inline challenge received on an earlier LiveComponent re-render
             {
                 const nowSec = Math.floor(Date.now() / 1000);
-                const salt1 = `abcd1234abcd1234?expires=${nowSec + 60}&`;
+                const salt1 = `abcd1234abcd1234abcd1234?expires=${nowSec + 60}&`;
                 const chal1 = crypto.createHash('sha256').update(`${salt1}3`, 'utf8').digest('hex');
                 const inline1 = JSON.stringify({
                     algorithm: 'SHA-256',
@@ -8157,7 +8212,7 @@ test('External form_attr rebinds after DOMContentLoaded, theme observer tracks h
                     salt: salt1,
                     signature: 'a'.repeat(64),
                 });
-                const salt2 = `ef567890ef567890?expires=${nowSec + 300}&`;
+                const salt2 = `ef567890ef567890ef567890?expires=${nowSec + 300}&`;
                 const chal2 = crypto.createHash('sha256').update(`${salt2}5`, 'utf8').digest('hex');
                 const inline2 = JSON.stringify({
                     algorithm: 'SHA-256',
@@ -8274,19 +8329,32 @@ test('External form_attr rebinds after DOMContentLoaded, theme observer tracks h
                 await new Promise((r) => queueMicrotask(r));
                 assert.equal(nonAltchaTok.value, '', 'Non-ALTCHA leftover token must be cleared on ALTCHA morph');
 
-                const freshSalt = `abcd1234abcd1234?expires=${Math.floor(Date.now() / 1000) + 120}&`;
-                nonAltchaTok.value = Buffer.from(JSON.stringify({
+                const freshSalt = `abcd1234abcd1234abcd1234?expires=${Math.floor(Date.now() / 1000) + 120}&`;
+                const freshPayload = Buffer.from(JSON.stringify({
                     algorithm: 'SHA-256',
                     challenge: 'a'.repeat(64),
                     number: 1,
                     salt: freshSalt,
                     signature: 'b'.repeat(64),
                 })).toString('base64');
+                nonAltchaTok.value = freshPayload;
+                nonAltchaCtrl._lastSolvedToken = freshPayload;
                 nonAltchaEl.classList.add('liveux-captcha--verified');
                 nonAltchaBtn.setAttribute('aria-pressed', 'false');
                 nonAltchaEl.listeners.get('turbo:morph-element')({ target: nonAltchaEl });
                 await new Promise((r) => queueMicrotask(r));
                 assert.equal(nonAltchaBtn.getAttribute('aria-pressed'), 'true', 'ALTCHA morph must restore aria-pressed="true" when button was morphed');
+                // Forged morphed token not matching _lastSolvedToken must be cleared on turbo:morph-element
+                nonAltchaTok.value = Buffer.from(JSON.stringify({
+                    algorithm: 'SHA-256',
+                    challenge: 'f'.repeat(64),
+                    number: 3,
+                    salt: `11223344556677889900aabb?expires=${Math.floor(Date.now() / 1000) + 120}&`,
+                    signature: 'e'.repeat(64),
+                })).toString('base64');
+                nonAltchaEl.listeners.get('turbo:morph-element')({ target: nonAltchaEl });
+                await new Promise((r) => queueMicrotask(r));
+                assert.equal(nonAltchaTok.value, '', 'Forged morphed ALTCHA token must be cleared');
                 nonAltchaCtrl.disconnect();
             }
 
@@ -8420,8 +8488,8 @@ test('External form_attr rebinds after DOMContentLoaded, theme observer tracks h
                         const c = crypto.createHash('sha256').update(`${s}${num}`, 'utf8').digest('hex');
                         return JSON.stringify({ algorithm: 'SHA-256', challenge: c, maxnumber: 50, salt: s, signature: 'c'.repeat(64) });
                     };
-                    const c1 = mkInline('login11111111111', 2);
-                    const c2 = mkInline('login22222222222', 4);
+                    const c1 = mkInline('111111111111111111111111', 2);
+                    const c2 = mkInline('222222222222222222222222', 4);
                     const bEl = createEl(['liveux-captcha', 'liveux-captcha--mode-auto']);
                     const bTok = createEl();
                     const bCtrl = new sandbox.CaptchaController(bEl);
@@ -8535,7 +8603,7 @@ test('External form_attr rebinds after DOMContentLoaded, theme observer tracks h
                     algorithm: 'SHA-256',
                     challenge: 'a'.repeat(64),
                     number: 1,
-                    salt: `abcd1234abcd1234?expires=${Math.floor(Date.now() / 1000) + 120}&`,
+                    salt: `abcd1234abcd1234abcd1234?expires=${Math.floor(Date.now() / 1000) + 120}&`,
                     signature: 'b'.repeat(64),
                 })).toString('base64');
                 const modStore = new Map([['contact.captcha', validPayload]]);
@@ -8559,6 +8627,7 @@ test('External form_attr rebinds after DOMContentLoaded, theme observer tracks h
                 modCtrl.hasTokenInputTarget = true;
                 modCtrl.tokenInputTarget = modTok;
                 modCtrl.connect();
+                modCtrl._lastSolvedToken = validPayload;
                 modTok.value = '';
                 modHooks.get('render:finished')();
                 await new Promise((r) => queueMicrotask(r));
@@ -8797,7 +8866,386 @@ test('External form_attr rebinds after DOMContentLoaded, theme observer tracks h
                 await new Promise((r) => setTimeout(r, 10));
                 assert.equal(lateResetCalls, 0, 'Cleared _resetCheckTimer must not invoke reset() after formValueChanged()');
                 rcCtrl.disconnect();
+
+                // formValueChanged() clears _preserveResetError and _hasActiveServerError
+                const errFormEl = createEl(['liveux-captcha']);
+                const errFormMsg = createEl();
+                const errFormCtrl = new sandbox.CaptchaController(errFormEl);
+                errFormCtrl.providerValue = 'altcha';
+                errFormCtrl.modeValue = 'checkbox';
+                errFormCtrl.formValue = 'login';
+                errFormCtrl.hasMessageTarget = true;
+                errFormCtrl.messageTarget = errFormMsg;
+                errFormCtrl.connect();
+                errFormCtrl._preserveResetError = true;
+                errFormCtrl._hasActiveServerError = true;
+                errFormCtrl.formValue = 'register';
+                errFormCtrl.formValueChanged('register', 'login');
+                assert.equal(errFormCtrl._preserveResetError, false, 'formValueChanged() must clear _preserveResetError');
+                assert.equal(errFormCtrl._hasActiveServerError, false, 'formValueChanged() must clear _hasActiveServerError');
+                errFormCtrl.disconnect();
+
+                // resetNonceValueChanged() aborts error restoration if reset() triggers a re-entrant formValueChanged()
+                const rnEl = createEl(['liveux-captcha']);
+                const rnMsg = createEl();
+                const rnCtrl = new sandbox.CaptchaController(rnEl);
+                rnCtrl.providerValue = 'altcha';
+                rnCtrl.modeValue = 'checkbox';
+                rnCtrl.formValue = 'login';
+                rnCtrl.serverErrorValue = 'Old scope error';
+                rnCtrl.hasMessageTarget = true;
+                rnCtrl.messageTarget = rnMsg;
+                rnCtrl.connect();
+                rnCtrl._hasActiveServerError = false;
+                const origRnReset = rnCtrl.reset.bind(rnCtrl);
+                rnCtrl.reset = () => {
+                    origRnReset();
+                    rnCtrl.formValue = 'register';
+                    rnCtrl.formValueChanged('register', 'login');
+                };
+                rnCtrl.resetNonceValueChanged('rn-reentrant-1');
+                assert.equal(rnCtrl._preserveResetError, false, 'Re-entrant formValueChanged() during resetNonceValueChanged() must prevent restoring old error');
+                assert.equal(rnMsg.textContent, '', 'Re-entrant formValueChanged() during resetNonceValueChanged() must leave message cleared');
+                rnCtrl.disconnect();
+
+                // #acquireAltchaChallenge() handles non-Uint8Array ArrayBufferView chunks (Uint16Array, DataView) and UTF-8 byte length on response.text()
+                const prevFetchViews = sandbox.fetch;
+                try {
+                    const viewSalt = `0123456789abcdef01234567?expires=${Math.floor(Date.now() / 1000) + 120}&`;
+                    const smallPayload = JSON.stringify({
+                        algorithm: 'SHA-256',
+                        challenge: crypto.createHash('sha256').update(`${viewSalt}3`, 'utf8').digest('hex'),
+                        maxnumber: 10,
+                        salt: viewSalt,
+                        signature: 'b'.repeat(64),
+                    });
+                    const smallBytes = new TextEncoder().encode(smallPayload);
+                    const dvCopy = new ArrayBuffer(smallBytes.byteLength);
+                    new Uint8Array(dvCopy).set(smallBytes);
+                    const dvView = new DataView(dvCopy);
+                    const vwEl = createEl(['liveux-captcha']);
+                    const vwTok = createEl();
+                    const vwCtrl = new sandbox.CaptchaController(vwEl);
+                    vwCtrl.providerValue = 'altcha';
+                    vwCtrl.hasChallengeUrlValue = true;
+                    vwCtrl.challengeUrlValue = '/_captcha/altcha-challenge?form=login';
+                    vwCtrl.hasTokenInputTarget = true;
+                    vwCtrl.tokenInputTarget = vwTok;
+                    vwCtrl.connect();
+                    sandbox.fetch = async () => ({
+                        ok: true,
+                        headers: { get: (k) => (k.toLowerCase() === 'content-type' ? 'application/json' : null) },
+                        body: {
+                            getReader: () => {
+                                let sent = false;
+                                return {
+                                    read: async () => {
+                                        if (sent) return { done: true, value: undefined };
+                                        sent = true;
+                                        return { done: false, value: dvView };
+                                    },
+                                    cancel: async () => {},
+                                };
+                            },
+                        },
+                    });
+                    assert.equal(await vwCtrl.solveAltcha(), true, 'Solvable DataView chunk must decode and solve cleanly');
+                    // Also test Uint16Array chunk (pad JSON with one trailing space if odd byte length)
+                    const evenPayload = smallBytes.byteLength % 2 === 0 ? smallPayload : `${smallPayload} `;
+                    const evenBytes = new TextEncoder().encode(evenPayload);
+                    const u16Copy = new ArrayBuffer(evenBytes.byteLength);
+                    new Uint8Array(u16Copy).set(evenBytes);
+                    const u16View = new Uint16Array(u16Copy);
+                    vwCtrl.reset();
+                    sandbox.fetch = async () => ({
+                        ok: true,
+                        headers: { get: (k) => (k.toLowerCase() === 'content-type' ? 'application/json' : null) },
+                        body: {
+                            getReader: () => {
+                                let sent = false;
+                                return {
+                                    read: async () => {
+                                        if (sent) return { done: true, value: undefined };
+                                        sent = true;
+                                        return { done: false, value: u16View };
+                                    },
+                                    cancel: async () => {},
+                                };
+                            },
+                        },
+                    });
+                    assert.equal(await vwCtrl.solveAltcha(), true, 'Solvable Uint16Array chunk must decode and solve cleanly');
+                    // Multi-byte UTF-8 response.text(): valid solvable challenge padded with '€' so JS length < 16384 but UTF-8 byteLength > 16384
+                    const paddedValid = JSON.stringify({
+                        algorithm: 'SHA-256',
+                        challenge: crypto.createHash('sha256').update(`${viewSalt}3`, 'utf8').digest('hex'),
+                        maxnumber: 10,
+                        salt: viewSalt,
+                        signature: 'b'.repeat(64),
+                        pad: '€'.repeat(6000),
+                    });
+                    assert.ok(paddedValid.length < 16384, 'Padded JSON must stay below 16384 JS UTF-16 code units');
+                    assert.ok(new TextEncoder().encode(paddedValid).byteLength > 16384, 'Padded JSON must exceed 16384 UTF-8 bytes');
+                    vwCtrl.reset();
+                    sandbox.fetch = async () => ({
+                        ok: true,
+                        headers: { get: (k) => (k.toLowerCase() === 'content-type' ? 'application/json' : null) },
+                        text: async () => paddedValid,
+                    });
+                    assert.equal(await vwCtrl.solveAltcha(), false, 'Multi-byte UTF-8 text() response exceeding 16384 bytes must be rejected');
+                    vwCtrl.disconnect();
+
+                    // formValueChanged() aborts if #setToken('', true) triggers a re-entrant resetNonceValueChanged()
+                    const reEl = createEl(['liveux-captcha', 'liveux-captcha--mode-auto']);
+                    const reBox = createEl();
+                    let reBoxCleared = 0;
+                    reBox.replaceChildren = () => { reBoxCleared += 1; };
+                    const reTok = createEl();
+                    const reCtrl = new sandbox.CaptchaController(reEl);
+                    reCtrl.providerValue = 'altcha';
+                    reCtrl.modeValue = 'auto';
+                    reCtrl.formValue = 'form_a';
+                    reCtrl.hasTurnstileBoxTarget = true;
+                    reCtrl.turnstileBoxTarget = reBox;
+                    reCtrl.hasTokenInputTarget = true;
+                    reCtrl.tokenInputTarget = reTok;
+                    reCtrl.connect();
+                    reBoxCleared = 0;
+                    let reentrantFired = false;
+                    reTok.value = 'old-tok';
+                    let clearsAfterReentrant = 0;
+                    reTok.dispatchEvent = (ev) => {
+                        if (ev?.type === 'input' && !reentrantFired) {
+                            reentrantFired = true;
+                            reCtrl.resetNonceValueChanged('nonce-reentrant-form');
+                            clearsAfterReentrant = reBoxCleared;
+                        }
+                        return true;
+                    };
+                    reCtrl.formValue = 'form_b';
+                    reCtrl.formValueChanged('form_b', 'form_a');
+                    assert.equal(reentrantFired, true, 'input listener must have fired re-entrant resetNonceValueChanged()');
+                    assert.equal(reBoxCleared, clearsAfterReentrant, 'formValueChanged() must bail out after re-entrant _resetSeq increment without calling replaceChildren again');
+                    reCtrl.disconnect();
+                } finally {
+                    sandbox.fetch = prevFetchViews;
+                }
             }
         }
     }
+});
+
+test('Isolated regression tests for dataset throws, prototype chains, and CSP blob worker memoization', async () => {
+    const controllerCode = fs.readFileSync(controllerPath, 'utf8')
+        .replace(/^import\s+\{\s*Controller\s*\}\s+from\s+['"]@hotwired\/stimulus['"];?\s*/m, '')
+        .replace(/^export\s+default\s+class\s+extends\s+Controller/m, 'class CaptchaController extends Controller')
+        .replace(/^export\s+/gm, '');
+    const createEl = (classes = []) => {
+        const set = new Set(classes);
+        const attrs = new Map();
+        return {
+            tagName: 'DIV',
+            isConnected: true,
+            dataset: {},
+            style: {},
+            textContent: '',
+            hidden: false,
+            classList: {
+                add: (...c) => c.forEach((x) => set.add(x)),
+                remove: (...c) => c.forEach((x) => set.delete(x)),
+                contains: (c) => set.has(c),
+            },
+            setAttribute: (k, v) => attrs.set(k, String(v)),
+            getAttribute: (k) => (attrs.has(k) ? attrs.get(k) : null),
+            removeAttribute: (k) => attrs.delete(k),
+            hasAttribute: (k) => attrs.has(k),
+            addEventListener: () => {},
+            removeEventListener: () => {},
+            dispatchEvent: () => true,
+            replaceChildren: () => {},
+            querySelector: () => null,
+            querySelectorAll: () => [],
+            closest: () => null,
+            contains: () => false,
+            matches: () => false,
+        };
+    };
+    class BaseController {
+        constructor(element) {
+            this.element = element;
+        }
+    }
+    const sandbox = {
+        Controller: BaseController,
+        window: {
+            addEventListener: () => {},
+            removeEventListener: () => {},
+            location: { href: 'https://example.test/login', origin: 'https://example.test' },
+            turnstile: undefined,
+            __liveuxCaptchaTurnstilePromise: null,
+        },
+        document: {
+            readyState: 'complete',
+            documentElement: createEl(),
+            head: { appendChild: () => {} },
+            activeElement: null,
+            addEventListener: () => {},
+            removeEventListener: () => {},
+            querySelector: () => null,
+            querySelectorAll: () => [],
+            createElement: () => createEl(),
+        },
+        MutationObserver: class {
+            observe() {}
+            disconnect() {}
+        },
+        Blob: class {},
+        URL: { createObjectURL: () => 'blob:test', revokeObjectURL: () => {} },
+        TextEncoder,
+        TextDecoder,
+        AbortController,
+        Worker: class {
+            constructor() {
+                sandbox._workerAttempts += 1;
+                throw new Error('SecurityError: Failed to construct Worker');
+            }
+        },
+        _workerAttempts: 0,
+        setTimeout,
+        clearTimeout,
+        console,
+        crypto,
+        btoa,
+        atob,
+        fetch: async () => ({ ok: false }),
+        CustomEvent: class {
+            constructor(type, init = {}) {
+                this.type = type;
+                this.detail = init.detail;
+            }
+        },
+        Event: class {
+            constructor(type) {
+                this.type = type;
+            }
+        },
+    };
+    vm.createContext(sandbox);
+    vm.runInContext(
+        `${controllerCode}\nthis.CaptchaController = CaptchaController;\nthis.getUnclobberedMethod = getUnclobberedMethod;`,
+        sandbox,
+    );
+
+    // 1. getUnclobberedMethod() walks multi-level prototype chain via property descriptors (skips non-function shadows and throwing getters)
+    const grandProto = { ping() { return 'from-grand-proto'; } };
+    const parentProto = Object.create(grandProto);
+    parentProto.ping = 'clobbered-non-fn';
+    const midGetterProto = Object.create(parentProto);
+    Object.defineProperty(midGetterProto, 'ping', {
+        get() {
+            throw new Error('intermediate getter must not be invoked');
+        },
+    });
+    const inst = Object.create(midGetterProto);
+    Object.defineProperty(inst, 'ping', { value: () => 'clobbered' });
+    assert.equal(sandbox.getUnclobberedMethod(inst, 'ping')(), 'from-grand-proto', 'getUnclobberedMethod must walk past shadowed non-functions and throwing getters');
+
+    // 2. loadTurnstileScript() resolves even when targetScript.dataset throws
+    const throwingScript = createEl();
+    throwingScript.tagName = 'SCRIPT';
+    throwingScript.src = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit';
+    Object.defineProperty(throwingScript, 'dataset', {
+        get() {
+            throw new Error('dataset denied');
+        },
+    });
+    sandbox.document.querySelector = () => null;
+    sandbox.document.createElement = () => throwingScript;
+    sandbox.document.head = {
+        appendChild: (s) => {
+            sandbox.window.turnstile = {
+                render: () => 'ts-throwing-ds',
+                remove: () => {},
+            };
+            s.onload?.();
+        },
+    };
+    const dsEl = createEl(['liveux-captcha']);
+    const dsBox = createEl();
+    const dsCtrl = new sandbox.CaptchaController(dsEl);
+    dsCtrl.providerValue = 'turnstile';
+    dsCtrl.hasSiteKeyValue = true;
+    dsCtrl.siteKeyValue = '1x00000000000000000000AA';
+    dsCtrl.hasTurnstileBoxTarget = true;
+    dsCtrl.turnstileBoxTarget = dsBox;
+    dsCtrl.connect();
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(dsCtrl._widgetId, 'ts-throwing-ds', 'Throwing script.dataset must not prevent loadTurnstileScript() from resolving');
+    dsCtrl.disconnect();
+
+    // 2b. loadTurnstileScript() reuses a pre-existing <script> with a throwing dataset getter without removing it
+    sandbox.window.turnstile = undefined;
+    sandbox.window.__liveuxCaptchaTurnstilePromise = null;
+    sandbox.document.readyState = 'loading';
+    let removedExisting = false;
+    const preLoadListeners = new Map();
+    const existingThrowScript = createEl();
+    existingThrowScript.tagName = 'SCRIPT';
+    existingThrowScript.src = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit';
+    existingThrowScript.parentNode = {
+        removeChild: () => { removedExisting = true; },
+    };
+    existingThrowScript.addEventListener = (type, fn) => preLoadListeners.set(type, fn);
+    Object.defineProperty(existingThrowScript, 'dataset', {
+        get() {
+            throw new Error('dataset getter blocked');
+        },
+    });
+    sandbox.document.querySelector = (sel) => (sel.includes('challenges.cloudflare.com/turnstile') ? existingThrowScript : null);
+    const preEl = createEl(['liveux-captcha']);
+    const preBox = createEl();
+    const preCtrl = new sandbox.CaptchaController(preEl);
+    preCtrl.providerValue = 'turnstile';
+    preCtrl.hasSiteKeyValue = true;
+    preCtrl.siteKeyValue = '1x00000000000000000000AA';
+    preCtrl.hasTurnstileBoxTarget = true;
+    preCtrl.turnstileBoxTarget = preBox;
+    preCtrl.connect();
+    sandbox.window.turnstile = {
+        render: () => 'ts-existing-throw-ds',
+        remove: () => {},
+    };
+    preLoadListeners.get('load')?.();
+    await new Promise((r) => setTimeout(r, 10));
+    assert.equal(removedExisting, false, 'Pre-existing script with throwing dataset getter must not be removed');
+    assert.equal(preCtrl._widgetId, 'ts-existing-throw-ds', 'Pre-existing script with throwing dataset getter must still resolve');
+    preCtrl.disconnect();
+    sandbox.document.readyState = 'complete';
+    sandbox.document.querySelector = () => null;
+
+    // 3. CSP blob: worker block is isolated to this fresh VM context and memoized across solves
+    const salt = `aabbccddeeff001122334455?expires=${Math.floor(Date.now() / 1000) + 300}&s=1&`;
+    const cspEl = createEl(['liveux-captcha']);
+    const cspTok = createEl();
+    const cspCtrl = new sandbox.CaptchaController(cspEl);
+    cspCtrl.providerValue = 'altcha';
+    cspCtrl.modeValue = 'checkbox';
+    cspCtrl.hasChallengeUrlValue = false;
+    cspCtrl.hasChallengeValue = true;
+    cspCtrl.challengeValue = JSON.stringify({
+        algorithm: 'SHA-256',
+        challenge: crypto.createHash('sha256').update(`${salt}4`).digest('hex'),
+        maxnumber: 50,
+        salt,
+        signature: 'a'.repeat(64),
+    });
+    cspCtrl.hasTokenInputTarget = true;
+    cspCtrl.tokenInputTarget = cspTok;
+    cspCtrl.connect();
+    assert.equal(await cspCtrl.solveAltcha(), true);
+    assert.equal(sandbox._workerAttempts, 1);
+    cspCtrl.reset();
+    assert.equal(await cspCtrl.solveAltcha(), true);
+    assert.equal(sandbox._workerAttempts, 1);
+    cspCtrl.disconnect();
 });

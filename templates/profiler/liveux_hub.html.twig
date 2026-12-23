@@ -131,7 +131,7 @@
                     </h3>
                     <div class="tab-content">
                         {% set mapped_template = (templates is defined and attribute(templates, item.panel.id) is defined) ? attribute(templates, item.panel.id) : item.panel.template %}
-                        {% set panel_template = mapped_template ends with '.html.twig' ? mapped_template : mapped_template ~ '.html.twig' %}
+                        {% set panel_template = mapped_template ends with '.twig' ? mapped_template : mapped_template ~ '.html.twig' %}
                         {% with { collector: item.collector } %}
                             {% if block('panel', panel_template) is defined %}{{ block('panel', panel_template) }}{% endif %}
                         {% endwith %}

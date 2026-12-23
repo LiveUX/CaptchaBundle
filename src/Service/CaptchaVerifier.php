@@ -340,16 +340,14 @@ final readonly class CaptchaVerifier
             }
         }
         $realIsQuery = \in_array($request->getRealMethod(), ['GET', 'HEAD', 'OPTIONS', 'TRACE'], true);
-        $isQueryMethod = $realIsQuery
-            || ($request->request->count() === 0 && \in_array($request->getMethod(), ['GET', 'HEAD'], true));
         if ($essence === 'multipart/form-data' && ($request->request->count() > 0 || $request->files->count() > 0)) {
-            $defaultBag = $isQueryMethod ? $request->query : $request->request;
-            $jsonBag = $realIsQuery ? $request->query : $request->request;
+            $bag = $realIsQuery ? $request->query : $request->request;
+            $bagAll = $bag->all();
 
-            return $this->inspectMultipartJsonOverride($request, $defaultBag->all(), $defaultBag, $jsonBag->all(), $multipartBoundary, $isJsonFormat);
+            return $this->inspectMultipartJsonOverride($request, $bagAll, $bag, $bagAll, $multipartBoundary, $isJsonFormat);
         }
         if (!$this->isJsonRequest($request, $essence, $isJsonFormat)) {
-            return $this->inspectPotentialJsonBody($request, $isQueryMethod, $realIsQuery, $essence);
+            return $this->inspectPotentialJsonBody($request, $realIsQuery, $essence);
         }
 
         // Never pull tokens from query parameters on real POST JSON requests even if X-HTTP-Method-Override rewrites getMethod().
@@ -442,10 +440,8 @@ final readonly class CaptchaVerifier
      *
      * @return array{payload: array<mixed>, unreadableJson: bool, scannedBag: ?object}
      */
-    private function inspectPotentialJsonBody(Request $request, bool $isQueryMethod, bool $realIsQuery, string $essence): array
+    private function inspectPotentialJsonBody(Request $request, bool $realIsQuery, string $essence): array
     {
-        $defaultBag = $isQueryMethod ? $request->query : $request->request;
-        $defaultForm = $defaultBag->all();
         $jsonFormBag = $realIsQuery ? $request->query : $request->request;
         $jsonForm = $jsonFormBag->all();
 
@@ -468,7 +464,7 @@ final readonly class CaptchaVerifier
             return ['payload' => $jsonForm, 'unreadableJson' => true, 'scannedBag' => $jsonFormBag];
         }
         if ($content === '') {
-            return ['payload' => $defaultForm, 'unreadableJson' => false, 'scannedBag' => $defaultBag];
+            return ['payload' => $jsonForm, 'unreadableJson' => false, 'scannedBag' => $jsonFormBag];
         }
 
         $trimmed = ltrim($content, " \t\r\n");
@@ -477,10 +473,10 @@ final readonly class CaptchaVerifier
                 return ['payload' => $jsonForm, 'unreadableJson' => true, 'scannedBag' => $jsonFormBag];
             }
 
-            return ['payload' => $defaultForm, 'unreadableJson' => false, 'scannedBag' => $defaultBag];
+            return ['payload' => $jsonForm, 'unreadableJson' => false, 'scannedBag' => $jsonFormBag];
         }
         if ($trimmed[0] !== '{' && $trimmed[0] !== '[') {
-            return ['payload' => $defaultForm, 'unreadableJson' => false, 'scannedBag' => $defaultBag];
+            return ['payload' => $jsonForm, 'unreadableJson' => false, 'scannedBag' => $jsonFormBag];
         }
         if ($lengthCheck['oversized'] || strlen($content) > self::MAX_JSON_BYTES) {
             return ['payload' => $jsonForm, 'unreadableJson' => true, 'scannedBag' => $jsonFormBag];
@@ -496,14 +492,14 @@ final readonly class CaptchaVerifier
                 && !$realIsQuery
                 && $request->request->count() > 0
             ) {
-                return ['payload' => $defaultForm, 'unreadableJson' => false, 'scannedBag' => $defaultBag];
+                return ['payload' => $jsonForm, 'unreadableJson' => false, 'scannedBag' => $jsonFormBag];
             }
 
             return ['payload' => $jsonForm, 'unreadableJson' => true, 'scannedBag' => $jsonFormBag];
         }
 
         if (!is_array($data)) {
-            return ['payload' => $defaultForm, 'unreadableJson' => false, 'scannedBag' => $defaultBag];
+            return ['payload' => $jsonForm, 'unreadableJson' => false, 'scannedBag' => $jsonFormBag];
         }
 
         return [

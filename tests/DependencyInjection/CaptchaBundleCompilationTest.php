@@ -670,7 +670,7 @@ final class CaptchaBundleCompilationTest extends TestCase
         self::assertSame([['method' => 'clearCache']], $decContainer->getDefinition('app.settings_decorator_inner')->getTag('kernel.reset'));
         self::assertSame([['method' => 'clearCache']], $decContainer->getDefinition('app.settings_decorator_outer')->getTag('kernel.reset'));
 
-        // 4. Factory / container.stack settings providers receive on_invalid=ignore, ?clearCache is not duplicated, and prependExtension() never pollutes EnvPlaceholderParameterBag
+        // 4. Factory settings providers receive on_invalid=ignore, container.stack definitions are not tagged directly, ?clearCache is not duplicated, and prependExtension() never pollutes EnvPlaceholderParameterBag
         $stackContainer = $this->createBaseContainer();
         $stackContainer->register('app.stack_member', $decoratorImpl::class)->setAutoconfigured(false);
         $stackContainer->register('app.factory_provider')
@@ -685,7 +685,7 @@ final class CaptchaBundleCompilationTest extends TestCase
             ->addTag('kernel.reset', ['method' => '?clearCache']);
 
         (new LiveUXProfilerHubPass())->process($stackContainer);
-        self::assertSame([['method' => 'clearCache', 'on_invalid' => 'ignore']], $stackContainer->getDefinition('app.provider_stack')->getTag('kernel.reset'));
+        self::assertSame([], $stackContainer->getDefinition('app.provider_stack')->getTag('kernel.reset'));
         self::assertSame([['method' => 'clearCache']], $stackContainer->getDefinition('app.stack_member')->getTag('kernel.reset'));
         self::assertSame([['method' => 'clearCache', 'on_invalid' => 'ignore']], $stackContainer->getDefinition('app.factory_provider')->getTag('kernel.reset'));
         self::assertSame([['method' => '?clearCache']], $stackContainer->getDefinition('app.optional_reset_dec')->getTag('kernel.reset'));
@@ -1370,6 +1370,74 @@ final class CaptchaBundleCompilationTest extends TestCase
         $proxyStackResetter->reset();
         self::assertInstanceOf($countingInner::class, $compiledProxyStack->inner);
         self::assertSame(1, $compiledProxyStack->inner->clears, 'Unsupported __call proxy outer stack frame must have collapsed clearCache spec stripped so inner resets once.');
+    }
+
+    public function testSubStackAndResolveOwnClearCacheSpecAndWrapperTagIsolation(): void
+    {
+        $pass = new LiveUXProfilerHubPass();
+
+        // 1. Reusable sub_stack definition with container.stack must not be tagged directly by tagDefinitionForReset().
+        $container = $this->createBaseContainer();
+        $subStackDef = (new \Symfony\Component\DependencyInjection\ChildDefinition(''))
+            ->setArguments([new \Symfony\Component\DependencyInjection\Reference('app.sub_inner')])
+            ->addTag('container.stack');
+        $innerClass = new class implements CaptchaSettingsProviderInterface {
+            public function getSettings(): CaptchaSettings
+            {
+                return new CaptchaSettings();
+            }
+
+            public function clearCache(): void
+            {
+            }
+        };
+        $container->setDefinition('app.sub_inner', (new \Symfony\Component\DependencyInjection\Definition($innerClass::class))->addTag('kernel.reset', ['method' => 'clearCache', 'on_shutdown' => 'only']));
+        $container->setDefinition('app.sub_stack', $subStackDef);
+        $tagMethod = new \ReflectionMethod($pass, 'tagDefinitionForReset');
+        $tagMethod->invoke($pass, $container, 'app.sub_stack', $subStackDef);
+        self::assertSame([], $subStackDef->getTag('kernel.reset'), 'container.stack definitions must not be tagged directly with kernel.reset.');
+
+        // 2. ChildDefinition wrapper in snapshotResolvedStackEntries() replaces inner tags on the first entry instead of merging them.
+        $outerWrapper = (new \Symfony\Component\DependencyInjection\ChildDefinition('app.sub_stack'))
+            ->addTag('kernel.reset', ['method' => 'clearCache', 'on_shutdown' => 'flag']);
+        $outerStack = (new \Symfony\Component\DependencyInjection\ChildDefinition(''))
+            ->setArguments([$outerWrapper])
+            ->addTag('container.stack');
+        $container->setDefinition('app.outer_stack', $outerStack);
+        $pass->snapshotSettingsProviderResetTags($container);
+        $snapProp = new \ReflectionProperty($pass, 'resetTagSnapshots');
+        /** @var \WeakMap<ContainerBuilder, array{byDef: \WeakMap<\Symfony\Component\DependencyInjection\Definition, list<array<mixed>>>, byId: array<string, list<array<mixed>>>}> $snaps */
+        $snaps = $snapProp->getValue();
+        $resolvedTags = $snaps[$container]['byId']['.app.outer_stack.0.app.sub_stack.0app.sub_inner'] ?? [];
+        self::assertCount(1, $resolvedTags, 'ChildDefinition stack wrapper must replace inner sub_stack tags instead of merging them.');
+        self::assertSame('flag', $resolvedTags[0]['on_shutdown'] ?? null);
+
+        // 3. resolveOwnClearCacheSpec() must not short-circuit on 'only' when a regular clearCache tag is also present.
+        $resolveSpec = new \ReflectionMethod($pass, 'resolveOwnClearCacheSpec');
+        self::assertSame(
+            'clearCache',
+            $resolveSpec->invoke(null, [
+                ['method' => 'clearCache', 'on_shutdown' => 'only'],
+                ['method' => 'clearCache'],
+            ], 'verified', true),
+            'Regular clearCache tag must override on_shutdown=only.',
+        );
+        self::assertSame(
+            ['clearCache', false, 'flag'],
+            $resolveSpec->invoke(null, [
+                ['method' => 'clearCache', 'on_shutdown' => 'only'],
+                ['method' => 'clearCache'],
+                ['method' => 'clearCache', 'on_shutdown' => 'flag'],
+            ], 'verified', true),
+            'on_shutdown=flag must take precedence over regular and only tags.',
+        );
+        self::assertSame(
+            ['clearCache', false, 'only'],
+            $resolveSpec->invoke(null, [
+                ['method' => 'clearCache', 'on_shutdown' => 'only'],
+            ], 'verified', true),
+            'Standalone on_shutdown=only must remain only.',
+        );
     }
 
     private function createBaseContainer(): ContainerBuilder

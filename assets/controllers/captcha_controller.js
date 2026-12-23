@@ -35,9 +35,11 @@ function getUnclobberedMethod(target, methodName, NativeProto = null) {
     if (NativeProto && NativeProto.prototype && typeof NativeProto.prototype[methodName] === 'function' && target instanceof NativeProto) {
         return NativeProto.prototype[methodName];
     }
-    const protoFn = Object.getPrototypeOf(target)?.[methodName];
-    if (typeof protoFn === 'function') {
-        return protoFn;
+    for (let proto = Object.getPrototypeOf(target); proto; proto = Object.getPrototypeOf(proto)) {
+        const desc = Object.getOwnPropertyDescriptor(proto, methodName);
+        if (desc && typeof desc.value === 'function') {
+            return desc.value;
+        }
     }
     return typeof target[methodName] === 'function' ? target[methodName] : null;
 }
@@ -242,8 +244,13 @@ function loadTurnstileScript() {
             }
             settled = true;
             clearWatchers();
-            if (targetScript && targetScript.dataset) {
-                targetScript.dataset.liveuxTurnstile = 'ready';
+            try {
+                const ds = getSafeDataset(targetScript);
+                if (ds) {
+                    ds.liveuxTurnstile = 'ready';
+                }
+            } catch {
+                // ignore dataset errors so resolve still runs
             }
             resolve(loadedApi);
         };
@@ -289,7 +296,12 @@ function loadTurnstileScript() {
                 if (typeof rawTargetNonce === 'string' && rawTargetNonce !== '') {
                     inheritedNonce = rawTargetNonce;
                 }
-                const targetState = getSafeDataset(targetScript)?.liveuxTurnstile;
+                let targetState;
+                try {
+                    targetState = getSafeDataset(targetScript)?.liveuxTurnstile;
+                } catch {
+                    targetState = undefined;
+                }
                 const docReadyState = getDocProp('readyState');
                 const stillLoadingServerScript = targetState !== 'error' && targetState !== 'ready'
                     && typeof docReadyState === 'string'
@@ -306,7 +318,13 @@ function loadTurnstileScript() {
             if (targetScript) {
                 getUnclobberedMethod(targetScript, 'addEventListener', evtProto)?.call(targetScript, 'load', finishResolve, { once: true });
                 getUnclobberedMethod(targetScript, 'addEventListener', evtProto)?.call(targetScript, 'error', () => finishReject(targetScript), { once: true });
-                if (getSafeDataset(targetScript)?.liveuxTurnstile !== 'loading') {
+                let existingState;
+                try {
+                    existingState = getSafeDataset(targetScript)?.liveuxTurnstile;
+                } catch {
+                    existingState = undefined;
+                }
+                if (existingState !== 'loading') {
                     onWindowLoadCheck = () => {
                         if (!settled) {
                             if (getTurnstileApi()) {
@@ -335,8 +353,13 @@ function loadTurnstileScript() {
             targetScript = script;
             script.async = true;
             script.defer = true;
-            if (script.dataset) {
-                script.dataset.liveuxTurnstile = 'loading';
+            try {
+                const ds = getSafeDataset(script);
+                if (ds) {
+                    ds.liveuxTurnstile = 'loading';
+                }
+            } catch {
+                // ignore dataset errors so script loading still proceeds
             }
             let cspNonce = inheritedNonce;
             if (!cspNonce) {
@@ -838,6 +861,8 @@ export default class extends Controller {
             this._formDynamicChanged = true;
             this._cachedForTurbo = false;
             this._pendingAutoSubmit = false;
+            this._preserveResetError = false;
+            this._hasActiveServerError = false;
             this.#disarmAutoFocusListeners();
             this._mountGen = (this._mountGen || 0) + 1;
             this._mountingTurnstile = false;
@@ -879,6 +904,7 @@ export default class extends Controller {
                 }
             }
             const mountGen = this._mountGen;
+            const resetSeq = this._resetSeq || 0;
             const seq = (this._formChangeSeq = (this._formChangeSeq || 0) + 1);
             const prevWidgetId = this._widgetId;
             this._widgetId = null;
@@ -894,6 +920,7 @@ export default class extends Controller {
                     || this._cachedForTurbo
                     || this._formChangeSeq !== seq
                     || this._mountGen !== mountGen
+                    || (this._resetSeq || 0) !== resetSeq
                 ) {
                     return;
                 }
@@ -923,6 +950,7 @@ export default class extends Controller {
                 || this._cachedForTurbo
                 || this._formChangeSeq !== seq
                 || this._mountGen !== mountGen
+                || (this._resetSeq || 0) !== resetSeq
             ) {
                 return;
             }
@@ -1104,6 +1132,8 @@ export default class extends Controller {
             const seq = (this._resetNonceSeq = (this._resetNonceSeq || 0) + 1);
             const expectedResetSeq = (this._resetSeq || 0) + 1;
             const prevProviderChangeSeq = this._providerChangeSeq || 0;
+            const prevMountGen = this._mountGen || 0;
+            const prevFormChangeSeq = this._formChangeSeq || 0;
             const message = this.serverErrorValue || '';
             const prevSkip = this._skipResetAutoSolve;
             this._skipResetAutoSolve = prevSkip || Boolean(message);
@@ -1119,6 +1149,8 @@ export default class extends Controller {
                 && this._resetNonceSeq === seq
                 && this._resetSeq === expectedResetSeq
                 && (this._providerChangeSeq || 0) === prevProviderChangeSeq
+                && (this._mountGen || 0) === prevMountGen
+                && (this._formChangeSeq || 0) === prevFormChangeSeq
                 && this._solvePromise === null
                 && !this._hasActiveServerError
                 && (this.serverErrorValue || '') === message
@@ -1583,7 +1615,12 @@ export default class extends Controller {
                 const adoptRestoredLiveToken = (candidateToken, writeToInput) => {
                     const currentProvider = this.#resolvedProvider();
                     if (currentProvider === 'altcha') {
-                        if (this._solvePromise !== null || this._altchaError) {
+                        if (
+                            this._solvePromise !== null
+                            || this._altchaError
+                            || this._lastSolvedToken === ''
+                            || candidateToken !== this._lastSolvedToken
+                        ) {
                             return false;
                         }
                         const existingSalt = this.#extractSaltFromPayload(candidateToken);
@@ -1593,11 +1630,19 @@ export default class extends Controller {
                         if (writeToInput && this.hasTokenInputTarget) {
                             this.tokenInputTarget.value = candidateToken;
                             if (this._unboundInLiveForm || this._syncValueAttr) {
-                                this.tokenInputTarget.setAttribute?.('value', candidateToken);
+                                const setAttr = getUnclobberedMethod(this.tokenInputTarget, 'setAttribute', typeof Element !== 'undefined' ? Element : null);
+                                if (setAttr) {
+                                    setAttr.call(this.tokenInputTarget, 'value', candidateToken);
+                                }
                             }
                         }
-                        this._lastSolvedToken = candidateToken;
-                        if (!this.element.classList.contains('liveux-captcha--verified') || (this.hasAltchaButtonTarget && this.altchaButtonTarget.getAttribute?.('aria-pressed') !== 'true')) {
+                        const btnGetAttr = this.hasAltchaButtonTarget
+                            ? getUnclobberedMethod(this.altchaButtonTarget, 'getAttribute', typeof Element !== 'undefined' ? Element : null)
+                            : null;
+                        if (
+                            !elementHasClass(this.element, 'liveux-captcha--verified')
+                            || Boolean(btnGetAttr && btnGetAttr.call(this.altchaButtonTarget, 'aria-pressed') !== 'true')
+                        ) {
                             const preserveErr = this._hasActiveServerError || this._preserveResetError;
                             this.#setAltchaState('verified', this.labelVerifiedValue, this.statusVerifiedValue);
                             if (preserveErr) {
@@ -1623,7 +1668,10 @@ export default class extends Controller {
                     if (writeToInput && this.hasTokenInputTarget) {
                         this.tokenInputTarget.value = candidateToken;
                         if (this._unboundInLiveForm || this._syncValueAttr) {
-                            this.tokenInputTarget.setAttribute?.('value', candidateToken);
+                            const setAttr = getUnclobberedMethod(this.tokenInputTarget, 'setAttribute', typeof Element !== 'undefined' ? Element : null);
+                            if (setAttr) {
+                                setAttr.call(this.tokenInputTarget, 'value', candidateToken);
+                            }
                         }
                     }
                     this._lastSolvedToken = candidateToken;
@@ -1666,7 +1714,7 @@ export default class extends Controller {
                         }
                         if (
                             staleCandidateExpired
-                            || this.element.classList.contains('liveux-captcha--verified')
+                            || elementHasClass(this.element, 'liveux-captcha--verified')
                             || this._tokenExpiresAt !== null
                             || this._lastSolvedToken !== ''
                         ) {
@@ -1713,7 +1761,7 @@ export default class extends Controller {
                             } else if (
                                 this.#resolvedProvider() === 'altcha'
                                 && this._solvePromise === null
-                                && !this.element.classList.contains('liveux-captcha--error')
+                                && !elementHasClass(this.element, 'liveux-captcha--error')
                             ) {
                                 this.#rearmAutoAltchaIfNeeded();
                             }
@@ -2007,8 +2055,8 @@ export default class extends Controller {
                         abortedSolve
                         || hadAltchaError
                         || buttonStuck
-                        || this.element.classList.contains('liveux-captcha--loading')
-                        || this.element.classList.contains('liveux-captcha--verified')
+                        || elementHasClass(this.element, 'liveux-captcha--loading')
+                        || elementHasClass(this.element, 'liveux-captcha--verified')
                     ) {
                         const preservedError = this.hasServerErrorValue && this.serverErrorValue ? this.serverErrorValue : '';
                         this.#setAltchaState('idle', this.labelIdleValue, this.statusIdleValue);
@@ -2025,17 +2073,17 @@ export default class extends Controller {
                     activeProvider === 'altcha'
                     && this.hasTokenInputTarget
                     && this.tokenInputTarget.value !== ''
-                    && this._tokenExpiresAt === null
                 ) {
-                    const existingSalt = this.#extractSaltFromPayload(this.tokenInputTarget.value);
+                    const candidateToken = this.tokenInputTarget.value;
+                    const tokenMatchesSolved = this._lastSolvedToken !== '' && candidateToken === this._lastSolvedToken;
+                    const existingSalt = tokenMatchesSolved ? this.#extractSaltFromPayload(candidateToken) : null;
                     const hasEndpoint = this.#hasChallengeEndpoint();
-                    if (this.#isRestoredAltchaSaltAcceptable(existingSalt, wasSolvedTokenExpired)) {
-                        this._lastSolvedToken = this.tokenInputTarget.value;
+                    if (tokenMatchesSolved && this.#isRestoredAltchaSaltAcceptable(existingSalt, wasSolvedTokenExpired)) {
                         const btnGetAttr = this.hasAltchaButtonTarget
                             ? getUnclobberedMethod(this.altchaButtonTarget, 'getAttribute', typeof Element !== 'undefined' ? Element : null)
                             : null;
                         if (
-                            !this.element.classList.contains('liveux-captcha--verified')
+                            !elementHasClass(this.element, 'liveux-captcha--verified')
                             || Boolean(btnGetAttr && btnGetAttr.call(this.altchaButtonTarget, 'aria-pressed') !== 'true')
                         ) {
                             const preserveErr = this._hasActiveServerError;
@@ -2044,7 +2092,9 @@ export default class extends Controller {
                                 this.element.classList.add('liveux-captcha--error');
                             }
                         }
-                        this.#scheduleTokenExpiry(existingSalt);
+                        if (this._tokenExpiresAt === null) {
+                            this.#scheduleTokenExpiry(existingSalt);
+                        }
                     } else {
                         if (existingSalt && !hasEndpoint && !this.#hasFreshUnusedInlineChallenge()) {
                             this._inlineChallengeExpired = true;
@@ -2351,7 +2401,7 @@ export default class extends Controller {
             this.#mountTurnstile();
         } else if (provider === 'altcha') {
             if (this.hasTokenInputTarget && this.tokenInputTarget.value !== '') {
-                const existingSalt = this.element.classList.contains('liveux-captcha--verified')
+                const existingSalt = elementHasClass(this.element, 'liveux-captcha--verified')
                     ? this.#extractSaltFromPayload(this.tokenInputTarget.value)
                     : null;
                 if (this.#isRestoredAltchaSaltAcceptable(existingSalt)) {
@@ -2365,8 +2415,8 @@ export default class extends Controller {
                     this.#setToken('');
                 }
             } else if (
-                this.element.classList.contains('liveux-captcha--loading')
-                || this.element.classList.contains('liveux-captcha--verified')
+                elementHasClass(this.element, 'liveux-captcha--loading')
+                || elementHasClass(this.element, 'liveux-captcha--verified')
             ) {
                 this.#setAltchaState('idle', this.labelIdleValue, this.statusIdleValue);
             }
@@ -3182,7 +3232,11 @@ export default class extends Controller {
                         break;
                     }
                     if (value) {
-                        const chunk = value instanceof Uint8Array ? value : new Uint8Array(value);
+                        const chunk = value instanceof Uint8Array
+                            ? value
+                            : (ArrayBuffer.isView(value)
+                                ? new Uint8Array(value.buffer, value.byteOffset, value.byteLength)
+                                : new Uint8Array(value));
                         totalBytes += chunk.byteLength;
                         if (totalBytes > 16384) {
                             fetchController.abort();
@@ -3202,7 +3256,10 @@ export default class extends Controller {
 
             if (typeof response.text === 'function') {
                 const rawText = await response.text();
-                if (rawText.length > 16384) {
+                const byteLength = typeof TextEncoder === 'function'
+                    ? new TextEncoder().encode(rawText).byteLength
+                    : rawText.length;
+                if (byteLength > 16384) {
                     throw new Error('Challenge response exceeded maximum allowed size.');
                 }
                 return JSON.parse(rawText);
@@ -3251,7 +3308,24 @@ export default class extends Controller {
         }
         try {
             const parsed = JSON.parse(atob(payloadBase64));
-            return parsed && typeof parsed.salt === 'string' ? parsed.salt : null;
+            if (
+                !parsed
+                || typeof parsed !== 'object'
+                || parsed.algorithm !== 'SHA-256'
+                || typeof parsed.challenge !== 'string'
+                || !/^[0-9a-f]{64}$/.test(parsed.challenge)
+                || typeof parsed.signature !== 'string'
+                || !/^[0-9a-f]{64}$/.test(parsed.signature)
+                || typeof parsed.number !== 'number'
+                || !Number.isInteger(parsed.number)
+                || parsed.number < 0
+                || parsed.number > 200000
+                || typeof parsed.salt !== 'string'
+                || !/^[0-9a-f]{24}\?expires=\d{1,12}(?:&s=1)?&$/.test(parsed.salt)
+            ) {
+                return null;
+            }
+            return parsed.salt;
         } catch {
             return null;
         }

@@ -3704,6 +3704,65 @@ final class CaptchaSecurityHardeningTest extends TestCase
         self::assertSame('form_a', $wsRouteMap['/login']);
     }
 
+    public function testOverriddenPostRejectsQueryAltchaToken(): void
+    {
+        $altcha = new AltchaService('strong-override-query-secret-value', new ArrayAdapter(), 600);
+        $provider = new StaticCaptchaSettingsProvider(new CaptchaSettings(
+            provider: CaptchaProvider::ALTCHA,
+            altchaDifficulty: 5000,
+            enabledForms: ['login'],
+        ));
+        $verifier = new CaptchaVerifier($provider, $altcha, new TurnstileService(new MockHttpClient()));
+        $token = $this->solve($altcha->createChallenge(5000, 'login'));
+        self::assertNotNull($token);
+
+        // Empty real POST overridden to GET must not accept a token from query string.
+        $emptyPost = new Request(
+            ['_captcha_token' => $token],
+            [],
+            [],
+            [],
+            [],
+            ['REQUEST_METHOD' => 'POST', 'HTTP_X_HTTP_METHOD_OVERRIDE' => 'GET'],
+        );
+        if ($emptyPost->getMethod() !== 'GET') {
+            $emptyPost->setMethod('GET');
+            $emptyPost->getMethod();
+            $emptyPost->server->set('REQUEST_METHOD', 'POST');
+        }
+        self::assertNotNull(
+            $verifier->verifyRequest($emptyPost, 'login'),
+            'Real POST overridden to GET must not trust query CAPTCHA tokens when body is empty.',
+        );
+
+        // Multipart files-only real POST overridden to GET must not accept a token from query string.
+        $tmpFile = tempnam(sys_get_temp_dir(), 'cap_');
+        self::assertIsString($tmpFile);
+        file_put_contents($tmpFile, 'hello');
+        try {
+            $uploaded = new \Symfony\Component\HttpFoundation\File\UploadedFile($tmpFile, 'a.txt', 'text/plain', null, true);
+            $filesPost = new Request(
+                ['_captcha_token' => $token],
+                [],
+                [],
+                [],
+                ['file' => $uploaded],
+                ['REQUEST_METHOD' => 'POST', 'HTTP_X_HTTP_METHOD_OVERRIDE' => 'GET', 'CONTENT_TYPE' => 'multipart/form-data; boundary=----TestBoundary'],
+            );
+            if ($filesPost->getMethod() !== 'GET') {
+                $filesPost->setMethod('GET');
+                $filesPost->getMethod();
+                $filesPost->server->set('REQUEST_METHOD', 'POST');
+            }
+            self::assertNotNull(
+                $verifier->verifyRequest($filesPost, 'login'),
+                'Multipart files-only real POST overridden to GET must not trust query CAPTCHA tokens.',
+            );
+        } finally {
+            @unlink($tmpFile);
+        }
+    }
+
     /**
      * @param array{algorithm: string, challenge: string, maxnumber: int, salt: string, signature: string} $challenge
      */

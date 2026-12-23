@@ -180,7 +180,7 @@ final class LiveUXProfilerHubPass implements CompilerPassInterface
 
     private function tagDefinitionForReset(ContainerBuilder $container, string $serviceId, Definition $definition): void
     {
-        if ($definition->isAbstract()) {
+        if ($definition->isAbstract() || $definition->hasTag('container.stack')) {
             return;
         }
         $support = $this->classifyClearCacheSupport($container, $serviceId, $definition);
@@ -329,7 +329,7 @@ final class LiveUXProfilerHubPass implements CompilerPassInterface
                 $nextPath[] = $entry->getParent();
                 $first = true;
                 foreach ($this->snapshotResolvedStackEntries($container, $stacks, $nextPath, $byId, $byDef) as $subKey => $subTags) {
-                    $out[$p . $subKey] = $first ? [...$wrapperTags, ...$subTags] : $subTags;
+                    $out[$p . $subKey] = $first ? $wrapperTags : $subTags;
                     $first = false;
                 }
                 continue;
@@ -695,7 +695,9 @@ final class LiveUXProfilerHubPass implements CompilerPassInterface
     private static function resolveOwnClearCacheSpec(?array $ownTags, string $support, bool $supportsShutdownSpecs): string|array
     {
         $optional = $support !== 'verified';
-        $onShutdown = null;
+        $hasRegular = false;
+        $hasFlag = false;
+        $hasOnly = false;
 
         if ($ownTags !== null) {
             foreach ($ownTags as $attrs) {
@@ -704,15 +706,23 @@ final class LiveUXProfilerHubPass implements CompilerPassInterface
                     continue;
                 }
                 $candidateShutdown = $attrs['on_shutdown'] ?? null;
-                if (is_string($candidateShutdown) && in_array($candidateShutdown, ['flag', 'only'], true)) {
-                    $onShutdown = $candidateShutdown;
-                    break;
+                if ($candidateShutdown === 'flag') {
+                    $hasFlag = true;
+                } elseif ($candidateShutdown === 'only') {
+                    $hasOnly = true;
+                } else {
+                    $hasRegular = true;
                 }
             }
         }
 
-        if ($supportsShutdownSpecs && $onShutdown !== null) {
-            return ['clearCache', $optional, $onShutdown];
+        if ($supportsShutdownSpecs) {
+            if ($hasFlag) {
+                return ['clearCache', $optional, 'flag'];
+            }
+            if ($hasOnly && !$hasRegular) {
+                return ['clearCache', $optional, 'only'];
+            }
         }
 
         return $optional ? '?clearCache' : 'clearCache';

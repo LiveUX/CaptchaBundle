@@ -2445,7 +2445,32 @@ final class CaptchaTypeTest extends TestCase
         $stateProp = new \ReflectionProperty(CaptchaFormTypeExtension::class, 'capturedRootState');
         /** @var ?\WeakMap<\Symfony\Component\Form\FormInterface, array{probedObjects: array<int, object>}> $stateMap */
         $stateMap = $stateProp->getValue();
-        self::assertSame([], $stateMap[$recForm]['probedObjects'] ?? [], 'Scalar submit must clear probedObjects cache.');
+        self::assertFalse($stateMap !== null && isset($stateMap[$recForm]), 'Non-CAPTCHA scalar submit must clear and remove root state entry after POST_SUBMIT.');
+        // Also verify clearRootProbeCache() directly empties probedObjects when an entry stays present.
+        /** @var \WeakMap<\Symfony\Component\Form\FormInterface, array<string, mixed>> $recProbeMap */
+        $recProbeMap = new \WeakMap();
+        $recProbeMap[$recForm] = [
+            'probedTypes' => ['x' => true],
+            'probedCycleDeps' => ['x' => []],
+            'probedObjects' => [spl_object_id($recForm) => $recForm],
+            'wipedCaptchaNodes' => [],
+            'childErrors' => [],
+            'hasSentinels' => false,
+            'maxSentinelDepth' => 0,
+            'requestExtractCache' => null,
+            'rootHoneypotProcessed' => false,
+            'rootHoneypotHandledByChild' => false,
+            'rootHoneypotErrorAdded' => false,
+        ];
+        $stateProp->setValue(null, $recProbeMap);
+        try {
+            $clearProbeMethod = new \ReflectionMethod(CaptchaFormTypeExtension::class, 'clearRootProbeCache');
+            $clearProbeMethod->invoke(null, $recForm);
+            self::assertArrayHasKey('probedObjects', $recProbeMap[$recForm]);
+            self::assertSame([], $recProbeMap[$recForm]['probedObjects'], 'clearRootProbeCache() must clear probedObjects cache.');
+        } finally {
+            $stateProp->setValue(null, $stateMap);
+        }
 
         // 12. entry_options differing only at depth > 8 must not collide in probedTypes and bypass root honeypot on unnamed root forms
         $deepOptionType = new class extends \Symfony\Component\Form\AbstractType {
@@ -4307,6 +4332,147 @@ final class CaptchaTypeTest extends TestCase
         $tableHtml = $tableTwig->render('render_table_form.html.twig', ['form' => $tableForm->createView()]);
         self::assertStringContainsString('<td colspan="2">', $tableHtml, 'form_table_layout must wrap inactive CaptchaType honeypot row inside <tr><td colspan="2">.');
         self::assertStringContainsString('liveux-captcha__honeypot', $tableHtml);
+    }
+
+    public function testNonRootPatchCollectionNullPreservationAndBubblingDedupAndTwigThemes(): void
+    {
+        $requestStack = new RequestStack();
+        $request = Request::create('/patch-nested', 'PATCH');
+        $requestStack->push($request);
+        $altcha = new AltchaService('strong-nonroot-patch-secret', new ArrayAdapter(), 600);
+        $settings = new CaptchaSettings(
+            provider: CaptchaProvider::ALTCHA,
+            altchaDifficulty: 5000,
+            enabledForms: ['*'],
+        );
+        $verifier = new CaptchaVerifier(new StaticCaptchaSettingsProvider($settings), $altcha, new TurnstileService(new MockHttpClient()));
+        $ext = new CaptchaFormTypeExtension(null, $requestStack, captchaVerifier: $verifier);
+        $captchaType = new CaptchaType($verifier, $requestStack);
+        $itemType = new class extends \Symfony\Component\Form\AbstractType {
+            public function buildForm(\Symfony\Component\Form\FormBuilderInterface $builder, array $options): void
+            {
+                $builder
+                    ->add('name', TextType::class)
+                    ->add('captcha', CaptchaType::class, ['form_code' => 'nested_patch']);
+            }
+        };
+        $factory = Forms::createFormFactoryBuilder()
+            ->addExtension(new PreloadedExtension(
+                [$captchaType, $itemType],
+                [
+                    FormType::class => [$ext],
+                    \Symfony\Component\Form\Extension\Core\Type\CollectionType::class => [$ext],
+                ],
+            ))
+            ->getFormFactory();
+
+        // 1. Non-root CollectionType (allow_delete: true) receiving null on PATCH (clearMissing: false) preserves pre-populated entries.
+        $patchForm = $factory->createNamedBuilder('root_patch', FormType::class, [
+            'items' => [['name' => 'kept', 'captcha' => null]],
+        ], ['method' => 'PATCH'])
+            ->add('items', \Symfony\Component\Form\Extension\Core\Type\CollectionType::class, [
+                'entry_type' => $itemType::class,
+                'allow_add' => true,
+                'allow_delete' => true,
+            ])
+            ->getForm();
+        $patchForm->submit(['items' => null], false);
+        self::assertCount(1, $patchForm->get('items'), 'Non-root allow_delete CollectionType receiving null on PATCH must preserve existing entries.');
+        self::assertSame('kept', $patchForm->get('items')->get('0')->get('name')->getData());
+
+        // 2. Non-root bubbling submit root with bubbling CaptchaType attaches exactly one error without duplicating onto outer parent.
+        $outer = $factory->createNamedBuilder('outer_bubble', FormType::class)
+            ->add('sub', FormType::class, ['error_bubbling' => true])
+            ->getForm();
+        $outer->get('sub')->add($factory->createNamed('captcha', CaptchaType::class, null, [
+            'form_code' => 'bubble_dedup',
+            'error_bubbling' => true,
+            'auto_initialize' => false,
+        ]));
+        $outer->get('sub')->submit(['captcha' => '']);
+        self::assertCount(1, $outer->get('sub')->getErrors(false), 'Non-root bubbling submit root must hold exactly one error.');
+        self::assertCount(0, $outer->getErrors(false), 'Outer unsubmitted parent must not receive a duplicate bubbled error.');
+
+        // 3. liveux_captcha_label renders control-label on Bootstrap 3 theme, and liveux_captcha_widget rejects non-modifier parens.
+        $rawWidgetTwig = file_get_contents(\dirname(__DIR__, 2) . '/templates/form/captcha_widget.html.twig');
+        self::assertIsString($rawWidgetTwig);
+        $preLexedWidgetTwig = (new \Symfony\UX\TwigComponent\Twig\TwigPreLexer())->preLexComponents($rawWidgetTwig);
+        $twig = new \Twig\Environment(new \Twig\Loader\ChainLoader([
+            new \Twig\Loader\ArrayLoader([
+                'form/captcha_widget.html.twig' => $preLexedWidgetTwig,
+                'b3_layout.html.twig' => '{% block attributes %}{% for k, v in attr %}{% if v is not same as(false) %} {{ k }}="{{ v }}"{% endif %}{% endfor %}{% endblock %}{% block form_label %}<label class="control-label">{{ label }}</label>{% endblock %}{% block form_label_content %}{{ label }}{% endblock %}{% block radio_row %}<div>radio</div>{% endblock %}{% block form_label_class %}col-sm-2{% endblock %}',
+                'f5_layout.html.twig' => '{% block attributes %}{% for k, v in attr %}{% if v is not same as(false) %} {{ k }}="{{ v }}"{% endif %}{% endfor %}{% endblock %}{% block form_label %}<label>{{ label }}</label>{% endblock %}{% block form_label_content %}{{ label }}{% endblock %}{% block radio_row %}<div>radio</div>{% endblock %}',
+                'render_b3.html.twig' => "{% use 'b3_layout.html.twig' %}{% use 'form/captcha_widget.html.twig' %}{{ block('liveux_captcha_label') }}",
+                'render_f5.html.twig' => "{% use 'f5_layout.html.twig' %}{% use 'form/captcha_widget.html.twig' %}{{ block('liveux_captcha_label') }}",
+                'render_widget_model.html.twig' => "{% use 'form/captcha_widget.html.twig' %}{{ block('liveux_captcha_widget') }}",
+            ]),
+            new \Twig\Loader\FilesystemLoader(\dirname(__DIR__, 2) . '/templates'),
+        ]), ['strict_variables' => true]);
+        $twig->addFunction(new \Twig\TwigFunction('form_widget', static fn (): string => ''));
+        $twig->addFunction(new \Twig\TwigFunction('form_row', static fn (): string => ''));
+        $capturedLiveModel = null;
+        $twig->addFunction(new \Twig\TwigFunction('component', static function (string $name, array $props = []) use (&$capturedLiveModel): string {
+            $capturedLiveModel = $props['liveModel'] ?? null;
+
+            return '<div>widget</div>';
+        }, ['is_safe' => ['html']]));
+        $b3Html = $twig->render('render_b3.html.twig', [
+            'label' => 'Security check',
+            'id' => 'f_captcha',
+            'required' => false,
+            'label_attr' => [],
+            'errors' => [],
+            'row_attr' => ['class' => 'input-group'],
+        ]);
+        self::assertStringContainsString('control-label', $b3Html, 'Bootstrap 3 horizontal label must render control-label.');
+        self::assertStringContainsString('col-sm-2', $b3Html, 'Bootstrap 3 horizontal label must keep col-sm-2 even with input-group row class.');
+        self::assertStringNotContainsString('col-form-label', $b3Html);
+        $f5Html = $twig->render('render_f5.html.twig', [
+            'label' => 'control-label',
+            'id' => 'f_control-label_captcha',
+            'required' => false,
+            'label_attr' => [],
+            'errors' => [],
+            'row_attr' => [],
+        ]);
+        self::assertStringNotContainsString('class="control-label"', $f5Html, 'Foundation 5 label must not receive Bootstrap 3 control-label class even when label/id contain that substring.');
+        $twig->render('render_widget_model.html.twig', [
+            'disabled' => false,
+            'form' => (object) ['parent' => null, 'vars' => ['attr' => []]],
+            'attr' => ['data-model' => 'on(change) | foo'],
+            'full_name' => 'contact[captcha]',
+            'captcha_form_code' => 'contact',
+            'captcha_in_live_form' => true,
+            'captcha_token_used' => false,
+            'errors' => [],
+            'captcha_widget_class' => '',
+            'captcha_locale' => null,
+            'captcha_theme' => 'auto',
+            'captcha_mode' => 'checkbox',
+            'captcha_turnstile_size' => 'normal',
+            'captcha_skin' => 'default',
+            'captcha_inline_challenge' => true,
+        ]);
+        self::assertSame('on(change) | foo', $capturedLiveModel);
+
+        $twig->render('render_widget_model.html.twig', [
+            'disabled' => false,
+            'form' => (object) ['parent' => null, 'vars' => ['attr' => []]],
+            'attr' => ['data-model' => 'on(a)(b)'],
+            'full_name' => 'contact[captcha]',
+            'captcha_form_code' => 'contact',
+            'captcha_in_live_form' => true,
+            'captcha_token_used' => false,
+            'errors' => [],
+            'captcha_widget_class' => '',
+            'captcha_locale' => null,
+            'captcha_theme' => 'auto',
+            'captcha_mode' => 'checkbox',
+            'captcha_turnstile_size' => 'normal',
+            'captcha_skin' => 'default',
+            'captcha_inline_challenge' => true,
+        ]);
+        self::assertSame('on(a)(b)', $capturedLiveModel, 'Double-paren data-model must not be misclassified as a wildcard modifier.');
     }
 
     /**

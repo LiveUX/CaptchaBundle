@@ -384,5 +384,43 @@ final class CaptchaDataCollectorTest extends TestCase
             'templates' => ['liveux_zero' => 'blockless_sub_panel.html.twig'],
         ]);
         self::assertStringContainsString('ZeroBundle', $blocklessHtml);
+
+        // 7. Sub-panel template ending with .twig (not .html.twig) renders its panel block without appending .html.twig
+        $loaderWithTwigExt = new \Twig\Loader\ChainLoader([
+            new \Twig\Loader\ArrayLoader([
+                'custom_sub_panel.twig' => '{% block panel %}<p id="plain-twig-panel">PlainTwigOK</p>{% endblock %}',
+            ]),
+            new \Twig\Loader\FilesystemLoader(\dirname(__DIR__, 2) . '/templates'),
+        ]);
+        $twigWithTwigExt = new \Twig\Environment($loaderWithTwigExt, ['strict_variables' => true]);
+        $twigWithTwigExt->addFunction(new \Twig\TwigFunction('url', static fn (string $route): string => '/' . $route));
+        $hubWithTwigExt = new LiveUXHubDataCollector([
+            ['id' => 'liveux_plain_twig', 'label' => 'PlainTwig', 'template' => 'custom_sub_panel.twig', 'priority' => 50],
+        ]);
+        $profileWithTwigExt = new \Symfony\Component\HttpKernel\Profiler\Profile('token-plain-twig');
+        $profileWithTwigExt->addCollector(new class extends \Symfony\Component\HttpKernel\DataCollector\DataCollector {
+            public function collect(Request $request, Response $response, ?\Throwable $exception = null): void
+            {
+            }
+
+            public function getName(): string
+            {
+                return 'liveux_plain_twig';
+            }
+
+            /**
+             * @return array{label: string, badge: ?string, status: ?string, metrics: array<string, scalar|null>}
+             */
+            public function getHubSummary(): array
+            {
+                return ['label' => 'PlainTwig', 'badge' => 'ok', 'status' => 'success', 'metrics' => []];
+            }
+        });
+        $plainTwigHtml = $twigWithTwigExt->load('profiler/liveux_hub.html.twig')->renderBlock('panel', [
+            'profile' => $profileWithTwigExt,
+            'collector' => $hubWithTwigExt,
+            'templates' => ['liveux_plain_twig' => 'custom_sub_panel.twig'],
+        ]);
+        self::assertStringContainsString('PlainTwigOK', $plainTwigHtml);
     }
 }

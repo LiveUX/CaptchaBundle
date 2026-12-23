@@ -208,65 +208,49 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
         // Also record resizable collections at priority 0 (registered in FormType extension before CollectionType's ResizeFormListener and after all priority 1..255 listeners).
         $builder->addEventListener(FormEvents::PRE_SUBMIT, static function (FormEvent $event) use ($serverParams): void {
             $form = $event->getForm();
-            if (self::isSubmitRoot($form)) {
-                if (!self::isResizableCollectionWithDelete($form)) {
-                    return;
-                }
-                $map = self::rootStateMap();
-                $nodeId = spl_object_id($form);
-                if (
-                    (!isset($map[$form]['wipedCaptchaNodes'][$nodeId]) || $map[$form]['wipedCaptchaNodes'][$nodeId]->get() !== $form)
-                    && self::hasEnabledCaptchaDescendant($form, false)
-                ) {
-                    $rootEntry = $map[$form] ?? self::defaultRootStateEntry();
-                    $rootEntry['wipedCaptchaNodes'][$nodeId] = \WeakReference::create($form);
-                    $map[$form] = $rootEntry;
-                }
-                if ($event->getData() !== null) {
-                    return;
-                }
-                if (
-                    !in_array(strtoupper($form->getConfig()->getMethod()), ['GET', 'HEAD', 'TRACE'], true)
-                    && $serverParams->hasPostMaxSizeBeenExceeded()
-                    && self::isInvokedByRequestHandler()
-                ) {
-                    return;
-                }
-                if (
-                    !self::isClearMissingFalse($form)
-                    || self::isClearSubmissionFlowClick($form)
-                    || !self::hasEnabledCaptchaDescendant($form, false)
-                ) {
-                    return;
-                }
-                $emittedSentinel = false;
-                $maxSentinelDepth = 0;
-                $placeholder = self::missingCompoundPlaceholder($form, $emittedSentinel, $maxSentinelDepth);
-                if ($emittedSentinel) {
-                    $entry = $map[$form] ?? self::defaultRootStateEntry();
-                    $entry['hasSentinels'] = true;
-                    $entry['maxSentinelDepth'] = max($entry['maxSentinelDepth'], $maxSentinelDepth);
-                    $map[$form] = $entry;
-                }
-                $event->setData($placeholder);
-
-                return;
-            }
             if (!self::isResizableCollectionWithDelete($form)) {
                 return;
             }
-            $root = self::resolveSubmitRoot($form);
+            $isSubmitRoot = self::isSubmitRoot($form);
+            $root = $isSubmitRoot ? $form : self::resolveSubmitRoot($form);
             $map = self::rootStateMap();
             $nodeId = spl_object_id($form);
-            if (isset($map[$root]['wipedCaptchaNodes'][$nodeId]) && $map[$root]['wipedCaptchaNodes'][$nodeId]->get() === $form) {
+            $hasEnabledCaptcha = null;
+            if (!isset($map[$root]['wipedCaptchaNodes'][$nodeId]) || $map[$root]['wipedCaptchaNodes'][$nodeId]->get() !== $form) {
+                $hasEnabledCaptcha = self::hasEnabledCaptchaDescendant($form, false);
+                if ($hasEnabledCaptcha) {
+                    $rootEntry = $map[$root] ?? self::defaultRootStateEntry();
+                    $rootEntry['wipedCaptchaNodes'][$nodeId] = \WeakReference::create($form);
+                    $map[$root] = $rootEntry;
+                }
+            }
+            if ($event->getData() !== null) {
                 return;
             }
-            if (!self::hasEnabledCaptchaDescendant($form, false)) {
+            if (
+                !in_array(strtoupper($root->getConfig()->getMethod()), ['GET', 'HEAD', 'TRACE'], true)
+                && $serverParams->hasPostMaxSizeBeenExceeded()
+                && self::isInvokedByRequestHandler()
+            ) {
                 return;
             }
-            $entry = $map[$root] ?? self::defaultRootStateEntry();
-            $entry['wipedCaptchaNodes'][$nodeId] = \WeakReference::create($form);
-            $map[$root] = $entry;
+            if (
+                !self::isClearMissingFalse($form)
+                || self::isClearSubmissionFlowClick($root)
+                || !($hasEnabledCaptcha ?? self::hasEnabledCaptchaDescendant($form, false))
+            ) {
+                return;
+            }
+            $emittedSentinel = false;
+            $maxSentinelDepth = 0;
+            $placeholder = self::missingCompoundPlaceholder($form, $emittedSentinel, $maxSentinelDepth);
+            if ($emittedSentinel) {
+                $entry = $map[$root] ?? self::defaultRootStateEntry();
+                $entry['hasSentinels'] = true;
+                $entry['maxSentinelDepth'] = max($entry['maxSentinelDepth'], $maxSentinelDepth);
+                $map[$root] = $entry;
+            }
+            $event->setData($placeholder);
         }, 0);
 
         // Run at priority -256 so dynamic CaptchaType fields added by user PRE_SUBMIT listeners (priority 0) are also enforced on PATCH.
@@ -876,7 +860,7 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
     /**
      * @internal
      */
-    public static function recordChildError(FormInterface $rootForm, FormInterface $childForm, string $message): void
+    public static function recordChildError(FormInterface $rootForm, FormInterface $childForm, string $message): bool
     {
         $holder = $childForm;
         while ($holder !== $rootForm && $holder->getParent() !== null && $holder->getConfig()->getErrorBubbling()) {
@@ -885,9 +869,11 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
         if ($holder === $rootForm) {
             if ($rootForm->getParent() !== null && $rootForm->getConfig()->getErrorBubbling()) {
                 self::addErrorToSubmitRoot($rootForm, new FormError($message));
+
+                return true;
             }
 
-            return;
+            return false;
         }
         $map = self::rootStateMap();
         $entry = $map[$rootForm] ?? self::defaultRootStateEntry();
@@ -896,6 +882,8 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
             'message' => $message,
         ];
         $map[$rootForm] = $entry;
+
+        return false;
     }
 
     /**
