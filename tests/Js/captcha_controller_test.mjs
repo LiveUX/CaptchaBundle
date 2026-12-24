@@ -9985,6 +9985,8 @@ test('Isolated regression tests for dataset throws, prototype chains, and CSP bl
 
     const cacheFormEl = createEl(['liveux-captcha']);
     const cacheFormMsg = createEl();
+    const cacheFormTok = createEl();
+    cacheFormTok.value = '';
     const cacheForm = createEl();
     const cacheFormListeners = new Map();
     cacheForm.addEventListener = (t, fn) => cacheFormListeners.set(t, fn);
@@ -9994,6 +9996,8 @@ test('Isolated regression tests for dataset throws, prototype chains, and CSP bl
     try {
         cacheFormCtrl.providerValue = 'altcha';
         cacheFormCtrl.modeValue = 'checkbox';
+        cacheFormCtrl.hasTokenInputTarget = true;
+        cacheFormCtrl.tokenInputTarget = cacheFormTok;
         cacheFormCtrl.hasMessageTarget = true;
         cacheFormCtrl.messageTarget = cacheFormMsg;
         cacheFormCtrl.errorMissingValue = 'Missing captcha';
