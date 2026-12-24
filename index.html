@@ -434,7 +434,8 @@
       margin-bottom: 14px;
     }
 
-    .form-row label {
+    .form-row label,
+    .form-row .form-row-label {
       display: block;
       font-size: 12.5px;
       font-weight: 600;
@@ -448,7 +449,8 @@
       gap: 12px;
     }
 
-    .demo-form-card--horizontal .form-row label {
+    .demo-form-card--horizontal .form-row label,
+    .demo-form-card--horizontal .form-row .form-row-label {
       text-align: right;
       margin-bottom: 0;
     }
@@ -457,7 +459,8 @@
       .demo-form-card--horizontal .form-row {
         grid-template-columns: 1fr;
       }
-      .demo-form-card--horizontal .form-row label {
+      .demo-form-card--horizontal .form-row label,
+      .demo-form-card--horizontal .form-row .form-row-label {
         text-align: left;
       }
     }
@@ -842,7 +845,7 @@
           </div>
 
           <div class="form-row">
-            <label data-i18n="captchaRowLabel">Security</label>
+            <span class="form-row-label" data-i18n="captchaRowLabel">Security</span>
             <div>
               <input type="hidden" id="captchaTokenInput" name="_captcha_token" value="" autocomplete="off" />
               <div id="widgetMount"></div>
