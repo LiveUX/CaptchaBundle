@@ -9419,6 +9419,207 @@ test('Isolated regression tests for dataset throws, prototype chains, and CSP bl
         sandbox.window.__liveuxCaptchaTurnstilePromise = prevPromRaceMount;
     }
 
+    // 2j. #renderTurnstileLoadError() guards against reset() triggered during turnstile.remove() or #setToken('')
+    const prevTsErrReset = sandbox.window.turnstile;
+    const prevPromErrReset = sandbox.window.__liveuxCaptchaTurnstilePromise;
+    const errResetEl = createEl(['liveux-captcha']);
+    const errResetBox = createEl();
+    let errResetBoxChildren = [];
+    errResetBox.replaceChildren = (...nodes) => {
+        errResetBoxChildren = nodes;
+    };
+    const errResetTok = createEl();
+    const errResetCtrl = new sandbox.CaptchaController(errResetEl);
+    try {
+        let didTriggerRemoveReset = false;
+        let removeResetRenders = 0;
+        const apiRemoveReset = {
+            render: () => {
+                if (!didTriggerRemoveReset) {
+                    throw new Error('render failed');
+                }
+                removeResetRenders += 1;
+                return `ts-recovered-after-remove-reset-${removeResetRenders}`;
+            },
+            remove: () => {
+                if (!didTriggerRemoveReset) {
+                    didTriggerRemoveReset = true;
+                    errResetCtrl.reset();
+                }
+            },
+            reset: () => {},
+        };
+        sandbox.window.turnstile = apiRemoveReset;
+        errResetCtrl.providerValue = 'turnstile';
+        errResetCtrl.hasSiteKeyValue = true;
+        errResetCtrl.siteKeyValue = '1x00000000000000000000AA';
+        errResetCtrl.hasTurnstileBoxTarget = true;
+        errResetCtrl.turnstileBoxTarget = errResetBox;
+        errResetCtrl.hasTokenInputTarget = true;
+        errResetCtrl.tokenInputTarget = errResetTok;
+        errResetCtrl.connect();
+        await new Promise((r) => setTimeout(r, 15));
+        errResetCtrl._turnstileFailed = false;
+        errResetBox.replaceChildren();
+        errResetCtrl._widgetId = 'ts-old-err';
+        errResetCtrl.themeValue = 'dark';
+        errResetCtrl.themeValueChanged();
+        await new Promise((r) => setTimeout(r, 15));
+        assert.equal(didTriggerRemoveReset, true, 'remove() must have triggered reset()');
+        assert.equal(removeResetRenders, 1, 'Queued remount after reset() in turnstile.remove() must render');
+        assert.equal(errResetCtrl._turnstileFailed, false, '#renderTurnstileLoadError() must not overwrite reset() triggered in turnstile.remove()');
+        assert.equal(errResetBoxChildren.length, 0, 'Error paragraph must not be appended after reset() during turnstile.remove()');
+
+        // Path 2: reset() triggered by input event listener during #setToken('') inside #renderTurnstileLoadError()
+        let didTriggerInputReset = false;
+        let inputResetRenders = 0;
+        errResetTok.value = 'stale-tok';
+        errResetTok.dispatchEvent = (evt) => {
+            if (evt?.type === 'input' && !didTriggerInputReset) {
+                didTriggerInputReset = true;
+                errResetCtrl.reset();
+            }
+        };
+        sandbox.window.turnstile = {
+            render: () => {
+                if (!didTriggerInputReset) {
+                    throw new Error('render failed again');
+                }
+                inputResetRenders += 1;
+                return `ts-recovered-after-input-reset-${inputResetRenders}`;
+            },
+            remove: () => {},
+            reset: () => {},
+        };
+        errResetCtrl._widgetId = null;
+        errResetCtrl._turnstileFailed = false;
+        errResetBox.replaceChildren();
+        errResetCtrl.themeValue = 'light';
+        errResetCtrl.themeValueChanged();
+        await new Promise((r) => setTimeout(r, 15));
+        assert.equal(didTriggerInputReset, true, '#setToken("") input listener must have triggered reset()');
+        assert.equal(inputResetRenders, 1, 'Queued remount after reset() in #setToken("") must render');
+        assert.equal(errResetCtrl._turnstileFailed, false, '#renderTurnstileLoadError() must not overwrite reset() triggered in #setToken("")');
+        assert.equal(errResetBoxChildren.length, 0, 'Error paragraph must not be appended after reset() during #setToken("")');
+    } finally {
+        errResetCtrl.disconnect();
+        sandbox.window.turnstile = prevTsErrReset;
+        sandbox.window.__liveuxCaptchaTurnstilePromise = prevPromErrReset;
+    }
+
+    // 2k. #syncLiveModelOnRebind() clears _turnstileFailed/_turnstileMissingError when LiveComponent attaches data-model during render:finished
+    const prevTsRebind = sandbox.window.turnstile;
+    const prevPromRebind = sandbox.window.__liveuxCaptchaTurnstilePromise;
+    const liveRoot = createEl();
+    const liveRebindEl = createEl(['liveux-captcha']);
+    const liveRebindBox = createEl();
+    let liveRebindBoxChildren = [];
+    liveRebindBox.replaceChildren = (...nodes) => {
+        liveRebindBoxChildren = nodes;
+    };
+    const liveRebindTok = createEl();
+    liveRoot.setAttribute('data-controller', 'live');
+    liveRebindEl.closest = (sel) => (sel.includes('data-controller') ? liveRoot : null);
+    liveRebindTok.closest = (sel) => (sel.includes('data-controller') ? liveRoot : null);
+    const liveEvtMap = new Map();
+    liveRoot.__component = {
+        valueStore: { set: () => {}, get: () => '' },
+        on: (t, fn) => liveEvtMap.set(t, fn),
+        off: (t) => liveEvtMap.delete(t),
+    };
+    const liveRebindCtrl = new sandbox.CaptchaController(liveRebindEl);
+    try {
+        let shouldFailRender = true;
+        let remounted = 0;
+        sandbox.window.turnstile = {
+            render: () => {
+                if (shouldFailRender) {
+                    throw new Error('initial failure');
+                }
+                remounted += 1;
+                return `ts-rebind-${remounted}`;
+            },
+            remove: () => {},
+            reset: () => {},
+        };
+        liveRebindCtrl.providerValue = 'turnstile';
+        liveRebindCtrl.hasSiteKeyValue = true;
+        liveRebindCtrl.siteKeyValue = '1x00000000000000000000AA';
+        liveRebindCtrl.hasTurnstileBoxTarget = true;
+        liveRebindCtrl.turnstileBoxTarget = liveRebindBox;
+        liveRebindCtrl.hasTokenInputTarget = true;
+        liveRebindCtrl.tokenInputTarget = liveRebindTok;
+        liveRebindCtrl.connect();
+        await new Promise((r) => setTimeout(r, 15));
+        assert.equal(liveRebindCtrl._turnstileFailed, true, 'Initial mount failure must set _turnstileFailed');
+        assert.equal(liveRebindBoxChildren.length, 1, 'Initial mount failure must render error element');
+
+        // LiveComponent re-render attaches data-model on the ancestor component and recovers Turnstile mount instead of leaving a blank box
+        shouldFailRender = false;
+        liveRoot.setAttribute('data-model', 'on(change)|*');
+        const renderFinished = liveEvtMap.get('render:finished');
+        assert.equal(typeof renderFinished, 'function');
+        renderFinished();
+        await new Promise((r) => setTimeout(r, 15));
+        assert.equal(liveRebindCtrl._turnstileFailed, false, '#syncLiveModelOnRebind() must clear _turnstileFailed on LiveComponent data-model attach');
+        assert.equal(liveRebindCtrl._turnstileMissingError, false, '#syncLiveModelOnRebind() must clear _turnstileMissingError on LiveComponent data-model attach');
+        assert.equal(remounted, 1, 'render:finished after attaching data-model must remount Turnstile instead of stranding a blank box');
+        assert.equal(liveRebindCtrl._widgetId, 'ts-rebind-1');
+    } finally {
+        liveRebindCtrl.disconnect();
+        sandbox.window.turnstile = prevTsRebind;
+        sandbox.window.__liveuxCaptchaTurnstilePromise = prevPromRebind;
+    }
+
+    // 2l. loadTurnstileScript() clears cached promise after resolve (including sync onload)
+    const prevTsClear = sandbox.window.turnstile;
+    const prevPromClear = sandbox.window.__liveuxCaptchaTurnstilePromise;
+    const prevCreateClear = sandbox.document.createElement;
+    const prevHeadClear = sandbox.document.head;
+    const prevQsClear = sandbox.document.querySelector;
+    const clearEl = createEl(['liveux-captcha']);
+    const clearBox = createEl();
+    const clearCtrl = new sandbox.CaptchaController(clearEl);
+    try {
+        let scriptLoads = 0;
+        sandbox.window.turnstile = undefined;
+        sandbox.window.__liveuxCaptchaTurnstilePromise = null;
+        sandbox.document.querySelector = () => null;
+        sandbox.document.createElement = () => {
+            const s = createEl();
+            s.tagName = 'SCRIPT';
+            return s;
+        };
+        sandbox.document.head = {
+            appendChild: (s) => {
+                scriptLoads += 1;
+                sandbox.window.turnstile = { render: () => `ts-clr-${scriptLoads}`, remove: () => {} };
+                s.onload?.();
+            },
+        };
+        clearCtrl.providerValue = 'turnstile';
+        clearCtrl.hasSiteKeyValue = true;
+        clearCtrl.siteKeyValue = '1x00000000000000000000AA';
+        clearCtrl.hasTurnstileBoxTarget = true;
+        clearCtrl.turnstileBoxTarget = clearBox;
+        clearCtrl.connect();
+        await new Promise((r) => setTimeout(r, 15));
+        assert.equal(scriptLoads, 1);
+        assert.equal(sandbox.window.__liveuxCaptchaTurnstilePromise, null, 'Resolved Turnstile promise must be cleared even on synchronous onload');
+        // Removing window.turnstile must trigger a fresh script load instead of returning a stale resolved promise
+        sandbox.window.turnstile = undefined;
+        clearCtrl.reset();
+        await new Promise((r) => setTimeout(r, 15));
+        assert.equal(scriptLoads, 2, 'Removing window.turnstile after load must reload api.js instead of reusing a stale resolved promise');
+    } finally {
+        clearCtrl.disconnect();
+        sandbox.window.turnstile = prevTsClear;
+        sandbox.window.__liveuxCaptchaTurnstilePromise = prevPromClear;
+        sandbox.document.createElement = prevCreateClear;
+        sandbox.document.head = prevHeadClear;
+        sandbox.document.querySelector = prevQsClear;
+    }
+
     // 2c. resetNonceValueChanged() preserves serverErrorValue even when reset() triggers #mountTurnstile() on Turnstile
     const prevTsRn = sandbox.window.turnstile;
     const rnTsEl = createEl(['liveux-captcha']);

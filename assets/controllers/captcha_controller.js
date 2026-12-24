@@ -264,6 +264,7 @@ function loadTurnstileScript() {
     }
 
     let settledRejected = false;
+    let settledResolved = false;
     const promise = new Promise((resolve, reject) => {
         let settled = false;
         let timer = null;
@@ -289,7 +290,9 @@ function loadTurnstileScript() {
                 return;
             }
             settled = true;
+            settledResolved = true;
             clearWatchers();
+            window.__liveuxCaptchaTurnstilePromise = null;
             try {
                 const ds = getSafeDataset(targetScript);
                 if (ds) {
@@ -506,7 +509,7 @@ function loadTurnstileScript() {
         }
     });
 
-    if (!settledRejected) {
+    if (!settledRejected && !settledResolved) {
         window.__liveuxCaptchaTurnstilePromise = promise;
     }
 
@@ -4092,6 +4095,8 @@ export default class extends Controller {
                 }
             }
             this._lastSolvedToken = '';
+            this._turnstileFailed = false;
+            this._turnstileMissingError = false;
             elRemoveClass(this.element, 'liveux-captcha--verified');
             if (this.hasTurnstileBoxTarget) {
                 this.turnstileBoxTarget.replaceChildren();
@@ -4376,6 +4381,7 @@ export default class extends Controller {
 
     #renderTurnstileLoadError() {
         const gen = this._mountGen;
+        const resetSeq = this._resetSeq || 0;
         const prevWidgetId = this._widgetId;
         this._widgetId = null;
         const turnstile = getTurnstileApi();
@@ -4385,7 +4391,7 @@ export default class extends Controller {
             } catch {
                 // ignore cleanup errors
             }
-            if (this._disconnected || this._cachedForTurbo || this._mountGen !== gen || this.#resolvedProvider() !== 'turnstile' || !this.hasTurnstileBoxTarget) {
+            if (this._disconnected || this._cachedForTurbo || this._mountGen !== gen || (this._resetSeq || 0) !== resetSeq || this.#resolvedProvider() !== 'turnstile' || !this.hasTurnstileBoxTarget) {
                 return;
             }
         }
@@ -4395,7 +4401,7 @@ export default class extends Controller {
         elAddClass(this.element, 'liveux-captcha--error');
         this.#showMessage('');
         this.#setToken('');
-        if (this._disconnected || this._cachedForTurbo || this._mountGen !== gen || this.#resolvedProvider() !== 'turnstile' || !this.hasTurnstileBoxTarget) {
+        if (this._disconnected || this._cachedForTurbo || this._mountGen !== gen || (this._resetSeq || 0) !== resetSeq || this.#resolvedProvider() !== 'turnstile' || !this.hasTurnstileBoxTarget) {
             return;
         }
         const p = docCall('createElement', typeof Document !== 'undefined' ? Document : null, 'p');

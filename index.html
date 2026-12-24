@@ -1433,6 +1433,7 @@
         if (window.turnstile) return Promise.resolve(window.turnstile);
         if (turnstilePromise) return turnstilePromise;
         let settledRejected = false;
+        let settledResolved = false;
         const promise = new Promise((resolve, reject) => {
           const s = document.createElement('script');
           let settled = false;
@@ -1450,7 +1451,9 @@
             if (settled) return;
             if (window.turnstile) {
               settled = true;
+              settledResolved = true;
               clearTimeout(watchdog);
+              turnstilePromise = null;
               resolve(window.turnstile);
             } else {
               fail(new Error('No turnstile'));
@@ -1466,7 +1469,7 @@
             fail(err instanceof Error ? err : new Error('Load error'));
           }
         });
-        if (!settledRejected) {
+        if (!settledRejected && !settledResolved) {
           turnstilePromise = promise;
         }
         return promise;
