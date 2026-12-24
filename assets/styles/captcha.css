@@ -206,7 +206,7 @@
 @supports (background: color-mix(in oklab, #000 50%, transparent)) {
     .liveux-captcha--skin-shadcn {
         --liveux-captcha-bg: color-mix(in oklab, var(--muted, var(--_liveux-fb-bg)) 35%, transparent);
-        --liveux-captcha-bg-hover: color-mix(in oklab, var(--muted, var(--_liveux-fb-bg-hover)) 55%, transparent);
+        --liveux-captcha-bg-hover: color-mix(in oklab, var(--accent, var(--_liveux-fb-bg-hover)) 55%, transparent);
     }
 }
 

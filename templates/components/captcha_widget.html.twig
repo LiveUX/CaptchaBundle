@@ -2,7 +2,6 @@
     {%- set clean = translated|trim -%}
     {{- (clean == '' or clean == key) ? fallback : clean -}}
 {%- endmacro %}
-{% trans_default_domain 'LiveUXCaptchaBundle' %}
 {% set settings = this.settings %}
 {% set active = this.captchaEnabled %}
 {% set provider = this.provider %}

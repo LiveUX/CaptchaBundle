@@ -30,6 +30,8 @@ use Symfony\Component\HttpFoundation\RequestStack;
  */
 final class CaptchaFormTypeExtension extends AbstractTypeExtension
 {
+    private const BACKTRACE_DEPTH = 128;
+
     /**
      * @var ?\WeakMap<FormInterface, array{
      *     honeypot: string,
@@ -180,10 +182,6 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
             if ($root !== $form) {
                 $map = self::rootStateMap();
                 $entry = $map[$root] ?? null;
-                if ($entry !== null && !$entry['hadForeignPreSubmit'] && self::hasForeignPreSubmitListener($form)) {
-                    $entry['hadForeignPreSubmit'] = true;
-                    $map[$root] = $entry;
-                }
                 if ($entry !== null && $entry['cleanTreeAt256'] && !$entry['hadForeignPreSubmit']) {
                     return;
                 }
@@ -587,7 +585,13 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
                 unset(self::$requestFieldsCache[$form]);
             }
 
-            if (count($form->getErrors(true)) === 0 && self::hasSkippedUnsynchronizedCaptchaSubform($form)) {
+            if (
+                count($form->getErrors(true)) === 0
+                && (
+                    self::hasSkippedUnsynchronizedCaptchaSubform($form)
+                    || ($form->isSynchronized() && self::hasUnsubmittedEnabledCaptchaDescendant($form, $captchaVerifier))
+                )
+            ) {
                 self::addErrorToSubmitRoot($form, new FormError('Invalid form submission.'));
             }
         }, 64);
@@ -802,7 +806,7 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
             return true;
         }
 
-        foreach (debug_backtrace(\DEBUG_BACKTRACE_PROVIDE_OBJECT | \DEBUG_BACKTRACE_IGNORE_ARGS, 24) as $frame) {
+        foreach (debug_backtrace(\DEBUG_BACKTRACE_PROVIDE_OBJECT | \DEBUG_BACKTRACE_IGNORE_ARGS, self::BACKTRACE_DEPTH) as $frame) {
             if (($frame['object'] ?? null) === $parent && $frame['function'] === 'submit') {
                 return false;
             }
@@ -821,7 +825,7 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
         }
 
         $submitting = [];
-        foreach (debug_backtrace(\DEBUG_BACKTRACE_PROVIDE_OBJECT | \DEBUG_BACKTRACE_IGNORE_ARGS, 128) as $frame) {
+        foreach (debug_backtrace(\DEBUG_BACKTRACE_PROVIDE_OBJECT | \DEBUG_BACKTRACE_IGNORE_ARGS, self::BACKTRACE_DEPTH) as $frame) {
             $obj = $frame['object'] ?? null;
             if ($obj instanceof FormInterface && $frame['function'] === 'submit') {
                 $submitting[spl_object_id($obj)] = true;
@@ -893,7 +897,7 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
 
     private static function isClearMissingFalse(FormInterface $form): bool
     {
-        foreach (debug_backtrace(\DEBUG_BACKTRACE_PROVIDE_OBJECT, 64) as $frame) {
+        foreach (debug_backtrace(\DEBUG_BACKTRACE_PROVIDE_OBJECT, self::BACKTRACE_DEPTH) as $frame) {
             if (($frame['object'] ?? null) === $form && $frame['function'] === 'submit') {
                 $args = $frame['args'] ?? [];
 
@@ -1456,9 +1460,45 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
 
     private static function isInvokedByRequestHandler(): bool
     {
-        foreach (debug_backtrace(\DEBUG_BACKTRACE_IGNORE_ARGS, 24) as $frame) {
+        foreach (debug_backtrace(\DEBUG_BACKTRACE_IGNORE_ARGS, self::BACKTRACE_DEPTH) as $frame) {
             $class = $frame['class'] ?? null;
             if ($class !== null && $frame['function'] === 'handleRequest' && is_a($class, RequestHandlerInterface::class, true)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static function hasUnsubmittedEnabledCaptchaDescendant(FormInterface $form, ?CaptchaVerifier $captchaVerifier): bool
+    {
+        foreach ($form->all() as $child) {
+            if ($child->isDisabled()) {
+                continue;
+            }
+            if (self::isCaptchaForm($child)) {
+                if ($child->isSubmitted()) {
+                    continue;
+                }
+                if ($captchaVerifier !== null) {
+                    $config = $child->getConfig();
+                    $rawFormCode = $config->hasOption('form_code') ? $config->getOption('form_code') : 'default';
+                    $formCode = is_string($rawFormCode) ? trim($rawFormCode) : 'default';
+                    if ($formCode === '') {
+                        $formCode = 'default';
+                    }
+                    try {
+                        if (!$captchaVerifier->getSettings()->isFormEnabled($formCode)) {
+                            continue;
+                        }
+                    } catch (\Throwable) {
+                        return true;
+                    }
+                }
+
+                return true;
+            }
+            if ($child->getConfig()->getCompound() && $child->isSynchronized() && self::hasUnsubmittedEnabledCaptchaDescendant($child, $captchaVerifier)) {
                 return true;
             }
         }

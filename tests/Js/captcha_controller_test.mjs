@@ -9937,6 +9937,90 @@ test('Isolated regression tests for dataset throws, prototype chains, and CSP bl
         sandbox.document.removeEventListener = prevDocRemExp;
     }
 
+    // 2o. Turnstile modeValueChanged() skips redundant remount between checkbox/compact/auto, remounts on invisible toggle;
+    //     _onFormSubmit ignores events while _cachedForTurbo is true; Shadcn color-mix hover matches --accent.
+    const prevTsMode = sandbox.window.turnstile;
+    const modeEl = createEl(['liveux-captcha']);
+    const modeBox = createEl();
+    const modeTok = createEl();
+    const modeCtrl = new sandbox.CaptchaController(modeEl);
+    try {
+        let modeRenderCount = 0;
+        modeBox.querySelector = (sel) => (sel === 'iframe' && modeRenderCount > 0 ? { tagName: 'IFRAME' } : null);
+        sandbox.window.turnstile = {
+            render: () => {
+                modeRenderCount += 1;
+                return `ts-mode-${modeRenderCount}`;
+            },
+            remove: () => {},
+            reset: () => {},
+        };
+        modeCtrl.providerValue = 'turnstile';
+        modeCtrl.hasSiteKeyValue = true;
+        modeCtrl.siteKeyValue = '1x00000000000000000000AA';
+        modeCtrl.modeValue = 'checkbox';
+        modeCtrl.hasTurnstileBoxTarget = true;
+        modeCtrl.turnstileBoxTarget = modeBox;
+        modeCtrl.hasTokenInputTarget = true;
+        modeCtrl.tokenInputTarget = modeTok;
+        modeCtrl.connect();
+        await new Promise((r) => setTimeout(r, 15));
+        assert.equal(modeRenderCount, 1);
+        modeTok.value = 'solved-ts-tok';
+        modeCtrl.modeValue = 'compact';
+        modeCtrl.modeValueChanged('compact', 'checkbox');
+        modeCtrl.modeValue = 'auto';
+        modeCtrl.modeValueChanged('auto', 'compact');
+        await new Promise((r) => setTimeout(r, 15));
+        assert.equal(modeRenderCount, 1, 'Switching between checkbox/compact/auto must not destroy a mounted Turnstile widget');
+        assert.equal(modeTok.value, 'solved-ts-tok', 'Solved Turnstile token must survive checkbox/compact/auto mode change');
+        modeCtrl.modeValue = 'invisible';
+        modeCtrl.modeValueChanged('invisible', 'auto');
+        await new Promise((r) => setTimeout(r, 15));
+        assert.equal(modeRenderCount, 2, 'Toggling into invisible mode must remount Turnstile with interaction-only appearance');
+    } finally {
+        modeCtrl.disconnect();
+        sandbox.window.turnstile = prevTsMode;
+    }
+
+    const cacheFormEl = createEl(['liveux-captcha']);
+    const cacheFormMsg = createEl();
+    const cacheForm = createEl();
+    const cacheFormListeners = new Map();
+    cacheForm.addEventListener = (t, fn) => cacheFormListeners.set(t, fn);
+    cacheForm.removeEventListener = (t) => cacheFormListeners.delete(t);
+    cacheFormEl.closest = (sel) => (sel === 'form' ? cacheForm : null);
+    const cacheFormCtrl = new sandbox.CaptchaController(cacheFormEl);
+    try {
+        cacheFormCtrl.providerValue = 'altcha';
+        cacheFormCtrl.modeValue = 'checkbox';
+        cacheFormCtrl.hasMessageTarget = true;
+        cacheFormCtrl.messageTarget = cacheFormMsg;
+        cacheFormCtrl.errorMissingValue = 'Missing captcha';
+        cacheFormCtrl.connect();
+        cacheFormCtrl._cachedForTurbo = true;
+        let prevented = false;
+        cacheFormListeners.get('submit')?.({
+            defaultPrevented: false,
+            preventDefault: () => {
+                prevented = true;
+            },
+            stopImmediatePropagation: () => {},
+        });
+        assert.equal(prevented, false, '_onFormSubmit must return early while _cachedForTurbo is true');
+        assert.equal(cacheFormEl.classList.contains('liveux-captcha--error'), false);
+        assert.equal(cacheFormMsg.textContent, '');
+    } finally {
+        cacheFormCtrl.disconnect();
+    }
+
+    const cssText = fs.readFileSync(path.join(path.dirname(controllerPath), '../styles/captcha.css'), 'utf8');
+    assert.match(
+        cssText,
+        /@supports \(background: color-mix\(in oklab, #000 50%, transparent\)\)[\s\S]*?--liveux-captcha-bg-hover:\s*color-mix\(in oklab,\s*var\(--accent,/,
+        'Shadcn color-mix hover rule must use --accent to match the base fallback rule',
+    );
+
     // 2c. resetNonceValueChanged() preserves serverErrorValue even when reset() triggers #mountTurnstile() on Turnstile
     const prevTsRn = sandbox.window.turnstile;
     const rnTsEl = createEl(['liveux-captcha']);

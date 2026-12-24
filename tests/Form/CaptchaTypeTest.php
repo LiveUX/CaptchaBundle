@@ -4746,6 +4746,79 @@ final class CaptchaTypeTest extends TestCase
         self::assertSame([], $submitHpForm->getExtraData(), 'FormEvents::SUBMIT adding CaptchaType must still strip auxiliary honeypot data.');
     }
 
+    public function testUnsubmittedEnabledCaptchaDescendantAlwaysFailsClosed(): void
+    {
+        $altcha = new AltchaService('unsubmitted-captcha-secret', new ArrayAdapter(), 600);
+        $settings = new CaptchaSettings(
+            provider: CaptchaProvider::ALTCHA,
+            altchaDifficulty: 5000,
+            enabledForms: ['contact', 'dynamic_sub'],
+            honeypotEnabled: true,
+        );
+        $verifier = new CaptchaVerifier(
+            new StaticCaptchaSettingsProvider($settings),
+            $altcha,
+            new TurnstileService(new MockHttpClient()),
+        );
+        $captchaType = new CaptchaType($verifier, new RequestStack());
+        $factory = Forms::createFormFactoryBuilder()
+            ->addExtension(new PreloadedExtension([$captchaType], []))
+            ->addTypeExtension(new CaptchaFormTypeExtension(captchaVerifier: $verifier))
+            ->getFormFactory();
+
+        // 1. Static CaptchaType on root + PRE_SUBMIT priority 257 stopPropagation() omitting captcha on PATCH
+        $rootStop = $factory->createBuilder(FormType::class)
+            ->add('title', TextType::class)
+            ->add('captcha', CaptchaType::class, ['form_code' => 'contact', 'mapped' => false])
+            ->addEventListener(\Symfony\Component\Form\FormEvents::PRE_SUBMIT, static function (\Symfony\Component\Form\FormEvent $e): void {
+                $e->stopPropagation();
+            }, 257)
+            ->getForm();
+        $rootStop->submit(['title' => 'ok'], false);
+        self::assertFalse($rootStop->isValid(), 'Root priority-257 stopPropagation() must not bypass enabled CaptchaType on PATCH.');
+
+        // 2. Static CaptchaType on nested sub-form + PRE_SUBMIT priority 10 stopPropagation()
+        $subStop = $factory->createNamedBuilder('sub', FormType::class)
+            ->add('title', TextType::class)
+            ->add('captcha', CaptchaType::class, ['form_code' => 'contact', 'mapped' => false])
+            ->addEventListener(\Symfony\Component\Form\FormEvents::PRE_SUBMIT, static function (\Symfony\Component\Form\FormEvent $e): void {
+                $e->stopPropagation();
+            }, 10);
+        $nestedStop = $factory->createBuilder(FormType::class)->add($subStop)->getForm();
+        $nestedStop->submit(['sub' => ['title' => 'ok']], false);
+        self::assertFalse($nestedStop->isValid(), 'Nested sub-form stopPropagation() must not bypass enabled CaptchaType on PATCH.');
+
+        // 3. FormEvents::SUBMIT adding CaptchaType WITHOUT honeypot on POST (clearMissing=true)
+        $submitAdd = $factory->createBuilder(FormType::class)
+            ->add('title', TextType::class)
+            ->addEventListener(\Symfony\Component\Form\FormEvents::SUBMIT, static function (\Symfony\Component\Form\FormEvent $e): void {
+                $e->getForm()->add('captcha', CaptchaType::class, ['form_code' => 'dynamic_sub', 'mapped' => false]);
+            })
+            ->getForm();
+        $submitAdd->submit(['title' => 'ok']);
+        self::assertFalse($submitAdd->isValid(), 'FormEvents::SUBMIT adding enabled CaptchaType must fail closed even without honeypot.');
+
+        // 4. PRE_SUBMIT priority -300 adding CaptchaType on PATCH
+        $latePreSubmit = $factory->createBuilder(FormType::class)
+            ->add('title', TextType::class)
+            ->addEventListener(\Symfony\Component\Form\FormEvents::PRE_SUBMIT, static function (\Symfony\Component\Form\FormEvent $e): void {
+                $e->getForm()->add('captcha', CaptchaType::class, ['form_code' => 'dynamic_sub', 'mapped' => false]);
+            }, -300)
+            ->getForm();
+        $latePreSubmit->submit(['title' => 'ok'], false);
+        self::assertFalse($latePreSubmit->isValid(), 'PRE_SUBMIT priority -300 adding enabled CaptchaType must fail closed on PATCH.');
+
+        // 5. Non-required CaptchaType (form_code disabled in settings) added in SUBMIT must still pass
+        $optionalAdd = $factory->createBuilder(FormType::class)
+            ->add('title', TextType::class)
+            ->addEventListener(\Symfony\Component\Form\FormEvents::SUBMIT, static function (\Symfony\Component\Form\FormEvent $e): void {
+                $e->getForm()->add('captcha', CaptchaType::class, ['form_code' => 'disabled_form', 'mapped' => false]);
+            })
+            ->getForm();
+        $optionalAdd->submit(['title' => 'ok']);
+        self::assertTrue($optionalAdd->isValid(), 'Unsubmitted CaptchaType for a disabled form_code must not reject submission.');
+    }
+
     /**
      * @param array{algorithm: string, challenge: string, maxnumber: int, salt: string, signature: string} $challenge
      */

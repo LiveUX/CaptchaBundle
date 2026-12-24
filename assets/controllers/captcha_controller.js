@@ -1184,14 +1184,21 @@ export default class extends Controller {
         }
     }
 
-    modeValueChanged(value) {
+    modeValueChanged(value, previousValue) {
         if (this._disconnected === false) {
             this._cachedForTurbo = false;
             this.#disarmAutoFocusListeners();
+            const prevMode = previousValue !== undefined ? this.#resolvedMode(previousValue) : this._lastResolvedMode;
             const resolvedMode = this.#syncRootModeClasses(value);
             const provider = this.#resolvedProvider();
             if (provider === 'turnstile') {
-                void this.#mountTurnstile();
+                if (
+                    this._widgetId === null
+                    || !this.#turnstileBoxHasMountedWidget()
+                    || (prevMode === 'invisible') !== (resolvedMode === 'invisible')
+                ) {
+                    void this.#mountTurnstile();
+                }
             } else if (
                 provider === 'altcha'
                 && (resolvedMode === 'auto' || resolvedMode === 'invisible')
@@ -1303,6 +1310,7 @@ export default class extends Controller {
 
     #syncRootModeClasses(value = undefined) {
         const resolvedMode = this.#resolvedMode(value);
+        this._lastResolvedMode = resolvedMode;
         if (!this.hasModeValue && value === undefined) {
             return resolvedMode;
         }
@@ -2351,7 +2359,7 @@ export default class extends Controller {
         };
         this._onFormSubmit = (event) => {
             const submitter = event?.submitter || null;
-            if (event.defaultPrevented || this.#isDisabled()) {
+            if (event.defaultPrevented || this._disconnected || this._cachedForTurbo || this.#isDisabled()) {
                 return;
             }
             const skipSubmitter = Boolean(
