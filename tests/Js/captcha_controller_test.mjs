@@ -9345,6 +9345,80 @@ test('Isolated regression tests for dataset throws, prototype chains, and CSP bl
         sandbox.getComputedStyle = prevGetCs;
     }
 
+    // 2i. #mountTurnstile() preserves queued remount when reset() runs during await loadTurnstileScript() (no blank stranded widget)
+    const prevTsRaceMount = sandbox.window.turnstile;
+    const prevPromRaceMount = sandbox.window.__liveuxCaptchaTurnstilePromise;
+    const rmEl = createEl(['liveux-captcha']);
+    const rmBox = createEl();
+    const rmCtrl = new sandbox.CaptchaController(rmEl);
+    try {
+        let resolveScript = null;
+        let renderCalls = 0;
+        let removeCalls = 0;
+        sandbox.window.turnstile = undefined;
+        sandbox.window.__liveuxCaptchaTurnstilePromise = new Promise((resolve) => {
+            resolveScript = resolve;
+        });
+        rmCtrl.providerValue = 'turnstile';
+        rmCtrl.hasSiteKeyValue = true;
+        rmCtrl.siteKeyValue = '1x00000000000000000000AA';
+        rmCtrl.hasTurnstileBoxTarget = true;
+        rmCtrl.turnstileBoxTarget = rmBox;
+        rmCtrl.connect();
+        rmCtrl.reset();
+        const api = {
+            render: () => {
+                renderCalls += 1;
+                return `ts-rm-${renderCalls}`;
+            },
+            remove: () => {
+                removeCalls += 1;
+            },
+            reset: () => {},
+        };
+        sandbox.window.turnstile = api;
+        resolveScript(api);
+        await new Promise((r) => setTimeout(r, 15));
+        assert.equal(renderCalls, 1, 'Queued remount after reset() during loadTurnstileScript() must render the widget');
+        assert.equal(rmCtrl._widgetId, 'ts-rm-1', 'Widget must not remain stranded null after reset() during loadTurnstileScript()');
+
+        // Path 2: existing widget 'ts-rm-1' with config change + reset() before microtask resumes must still remount cleanly
+        rmCtrl.themeValue = 'dark';
+        rmCtrl.themeValueChanged();
+        rmCtrl.reset();
+        await new Promise((r) => setTimeout(r, 15));
+        assert.equal(rmCtrl._widgetId, 'ts-rm-2', 'Widget must remount cleanly instead of destroying w1 and leaving widgetId null');
+        assert.equal(removeCalls, 1);
+
+        // Path 3: loadTurnstileScript() rejecting after reset() must not render load error on stale mount attempt
+        let rejectScript = null;
+        sandbox.window.turnstile = undefined;
+        sandbox.window.__liveuxCaptchaTurnstilePromise = new Promise((_res, rej) => {
+            rejectScript = rej;
+        });
+        const errRmEl = createEl(['liveux-captcha']);
+        const errRmBox = createEl();
+        const errRmCtrl = new sandbox.CaptchaController(errRmEl);
+        try {
+            errRmCtrl.providerValue = 'turnstile';
+            errRmCtrl.hasSiteKeyValue = true;
+            errRmCtrl.siteKeyValue = '1x00000000000000000000AA';
+            errRmCtrl.hasTurnstileBoxTarget = true;
+            errRmCtrl.turnstileBoxTarget = errRmBox;
+            errRmCtrl.connect();
+            errRmCtrl._resetSeq = (errRmCtrl._resetSeq || 0) + 1;
+            rejectScript(new Error('network error'));
+            await new Promise((r) => setTimeout(r, 15));
+            assert.equal(errRmCtrl._turnstileFailed, false, 'Stale loadTurnstileScript() rejection after resetSeq change must not trigger #renderTurnstileLoadError()');
+        } finally {
+            errRmCtrl.disconnect();
+        }
+    } finally {
+        rmCtrl.disconnect();
+        sandbox.window.turnstile = prevTsRaceMount;
+        sandbox.window.__liveuxCaptchaTurnstilePromise = prevPromRaceMount;
+    }
+
     // 2c. resetNonceValueChanged() preserves serverErrorValue even when reset() triggers #mountTurnstile() on Turnstile
     const prevTsRn = sandbox.window.turnstile;
     const rnTsEl = createEl(['liveux-captcha']);

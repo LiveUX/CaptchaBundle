@@ -4461,6 +4461,10 @@ export default class extends Controller {
             if (this._disconnected || this._cachedForTurbo || this._mountGen !== gen || this.#resolvedProvider() !== 'turnstile' || !turnstile || !this.hasTurnstileBoxTarget) {
                 return;
             }
+            if ((this._resetSeq || 0) !== resetSeq) {
+                this._remountTurnstileQueued = true;
+                return;
+            }
 
             // Re-read dynamic Stimulus values after script load in case theme or siteKey changed while loading.
             this._remountTurnstileQueued = false;
@@ -4556,7 +4560,7 @@ export default class extends Controller {
             if (widgetId === undefined || widgetId === null || widgetId === '') {
                 throw new Error('Turnstile widget failed to mount.');
             }
-            if (this._disconnected || this._cachedForTurbo || this._mountGen !== gen || this.#resolvedProvider() !== 'turnstile' || !this.hasTurnstileBoxTarget) {
+            if (this._disconnected || this._cachedForTurbo || this._mountGen !== gen || (this._resetSeq || 0) !== resetSeq || this.#resolvedProvider() !== 'turnstile' || !this.hasTurnstileBoxTarget) {
                 if (typeof turnstile.remove === 'function') {
                     try {
                         turnstile.remove(widgetId);
@@ -4568,7 +4572,7 @@ export default class extends Controller {
             }
             this._widgetId = widgetId;
         } catch {
-            if (!this._disconnected && !this._cachedForTurbo && this._mountGen === gen && this.#resolvedProvider() === 'turnstile' && this.hasTurnstileBoxTarget) {
+            if (!this._disconnected && !this._cachedForTurbo && this._mountGen === gen && (this._resetSeq || 0) === resetSeq && this.#resolvedProvider() === 'turnstile' && this.hasTurnstileBoxTarget) {
                 this.#renderTurnstileLoadError();
             }
         } finally {
