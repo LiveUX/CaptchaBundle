@@ -2,7 +2,7 @@
 
 All notable changes to `liveux/captcha-bundle` will be documented in this file.
 
-## [Unreleased]
+## [0.1.2] - 2026-12-24
 
 ### Bug Fixes
 - Verify `clearCache()` is public and requires zero arguments in `LiveUXProfilerHubPass::classifyClearCacheSupport()`, pass `null` instead of internal preservation sentinels to omitted resizable `allow_delete: true` collections in `CaptchaFormTypeExtension` `PRE_SUBMIT -256` so parent `PRE_SUBMIT < -256` listeners never receive `\stdClass` objects, reject unverified/foreign/malformed tokens in `#syncLiveModelOnRebind()`, guard `_onLiveConnect` against `_cachedForTurbo`, require non-empty string tokens in Turnstile callbacks (`captcha_controller.js` and `index.html`), add `role="alert"` to Turnstile load-error elements, and align the `shadcn` `--accent` description in EN/TR READMEs.
