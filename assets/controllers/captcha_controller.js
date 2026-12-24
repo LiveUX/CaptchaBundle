@@ -4081,6 +4081,7 @@ export default class extends Controller {
                 this._mountGen = (this._mountGen || 0) + 1;
             }
             const mountGen = this._mountGen;
+            const resetSeq = this._resetSeq || 0;
             const prevWidgetId = this._widgetId;
             this._widgetId = null;
             const turnstile = getTurnstileApi();
@@ -4090,7 +4091,7 @@ export default class extends Controller {
                 } catch {
                     // ignore cleanup errors
                 }
-                if (this._disconnected || this._cachedForTurbo || this._mountGen !== mountGen || this.#resolvedProvider() !== 'turnstile') {
+                if (this._disconnected || this._cachedForTurbo || this._mountGen !== mountGen || (this._resetSeq || 0) !== resetSeq || this.#resolvedProvider() !== 'turnstile') {
                     return true;
                 }
             }
@@ -4102,7 +4103,7 @@ export default class extends Controller {
                 this.turnstileBoxTarget.replaceChildren();
             }
             this.#setToken('', false);
-            if (this._disconnected || this._cachedForTurbo || this._mountGen !== mountGen || this.#resolvedProvider() !== 'turnstile') {
+            if (this._disconnected || this._cachedForTurbo || this._mountGen !== mountGen || (this._resetSeq || 0) !== resetSeq || this.#resolvedProvider() !== 'turnstile') {
                 return true;
             }
             clearStaleValueAttr();
