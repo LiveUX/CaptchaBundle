@@ -8,7 +8,6 @@ use LiveUX\CaptchaBundle\EventSubscriber\LiveComponentRenderSubscriber;
 use LiveUX\CaptchaBundle\Form\CaptchaType;
 use LiveUX\CaptchaBundle\Service\CaptchaVerifier;
 use Symfony\Component\Form\AbstractTypeExtension;
-use Symfony\Component\Form\Extension\Core\EventListener\ResizeFormListener;
 use Symfony\Component\Form\Extension\Core\EventListener\TrimListener;
 use Symfony\Component\Form\Extension\Core\Type\CollectionType;
 use Symfony\Component\Form\Extension\Core\Type\FormType;
@@ -221,7 +220,7 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
             $entry['probedObjects'] = $discardCache ? [] : $probedObjects;
             $cleanTree = !$hadCaptcha && !$hitDepthLimit && !$hitProbeBudget && !$hitTypeLimit;
             $entry['cleanTreeAt256'] = $cleanTree;
-            $entry['hadForeignPreSubmit'] = self::hasForeignPreSubmitListener($form);
+            $entry['hadForeignPreSubmit'] = $cleanTree ? self::hasForeignPreSubmitListenerInTree($form) : true;
             if (!$cleanTree && self::isResizableCollectionWithDelete($form) && self::hasEnabledCaptchaDescendant($form, false)) {
                 $entry['wipedCaptchaNodes'][spl_object_id($form)] = \WeakReference::create($form);
             }
@@ -1051,6 +1050,20 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
         self::$ownPreSubmitListeners[$listener] = true;
     }
 
+    private static function hasForeignPreSubmitListenerInTree(FormInterface $form): bool
+    {
+        if (self::hasForeignPreSubmitListener($form)) {
+            return true;
+        }
+        foreach ($form->all() as $child) {
+            if (self::hasForeignPreSubmitListenerInTree($child)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     private static function hasForeignPreSubmitListener(FormInterface $form): bool
     {
         foreach ($form->getConfig()->getEventDispatcher()->getListeners(FormEvents::PRE_SUBMIT) as $listener) {
@@ -1061,7 +1074,7 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
                 is_array($listener)
                 && $listener[1] === 'preSubmit'
                 && is_object($listener[0])
-                && ($listener[0]::class === ResizeFormListener::class || $listener[0]::class === TrimListener::class)
+                && $listener[0]::class === TrimListener::class
             ) {
                 continue;
             }

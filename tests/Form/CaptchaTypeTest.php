@@ -4655,6 +4655,85 @@ final class CaptchaTypeTest extends TestCase
         self::assertFalse($form->isValid(), 'Dynamic CaptchaType added by a child PRE_SUBMIT listener must still fail closed with cleanTreeAt256 fast-path active.');
     }
 
+    public function testExtraResizeFormListenerAndStopPropagationCannotBypassPatchOrHoneypot(): void
+    {
+        $altcha = new AltchaService('bypass-guard-secret', new ArrayAdapter(), 600);
+        $settings = new CaptchaSettings(
+            provider: CaptchaProvider::ALTCHA,
+            altchaDifficulty: 5000,
+            enabledForms: ['dynamic_sub'],
+            honeypotEnabled: true,
+        );
+        $verifier = new CaptchaVerifier(
+            new StaticCaptchaSettingsProvider($settings),
+            $altcha,
+            new TurnstileService(new MockHttpClient()),
+        );
+        $captchaType = new CaptchaType($verifier, new RequestStack());
+        $subType = new class extends \Symfony\Component\Form\AbstractType {
+            public function buildForm(\Symfony\Component\Form\FormBuilderInterface $builder, array $options): void
+            {
+                $builder->add('title', TextType::class);
+                $builder->add('captcha', CaptchaType::class, [
+                    'form_code' => 'dynamic_sub',
+                    'mapped' => false,
+                ]);
+            }
+        };
+        $factory = Forms::createFormFactoryBuilder()
+            ->addExtension(new PreloadedExtension([$captchaType, $subType], []))
+            ->addTypeExtension(new CaptchaFormTypeExtension())
+            ->getFormFactory();
+
+        // Case 1A: plain FormType with an arbitrary ResizeFormListener adding a sub-form containing CaptchaType
+        $plainForm = $factory->createBuilder(FormType::class)
+            ->addEventSubscriber(new \Symfony\Component\Form\Extension\Core\EventListener\ResizeFormListener($subType::class, [], allowAdd: true, allowDelete: true))
+            ->getForm();
+        $plainForm->submit(['0' => ['title' => 'hello']], false);
+        self::assertFalse($plainForm->isValid(), 'PATCH with ResizeFormListener on FormType must not bypass added CaptchaType.');
+
+        // Case 1C: CollectionType(allow_add: false) with an extra ResizeFormListener adding CaptchaType
+        $collForm = $factory->createBuilder(FormType::class)
+            ->add(
+                $factory->createNamedBuilder('items', \Symfony\Component\Form\Extension\Core\Type\CollectionType::class, null, [
+                    'entry_type' => TextType::class,
+                    'allow_add' => false,
+                    'allow_delete' => false,
+                ])->addEventSubscriber(new \Symfony\Component\Form\Extension\Core\EventListener\ResizeFormListener($subType::class, [], allowAdd: true, allowDelete: false)),
+            )
+            ->getForm();
+        $collForm->submit(['items' => ['0' => ['title' => 'hello']]], false);
+        self::assertFalse($collForm->isValid(), 'PATCH with extra ResizeFormListener on CollectionType must not bypass added CaptchaType.');
+
+        // Case 2A: child priority-257 listener calling stopPropagation() while adding CaptchaType to sibling
+        $siblingBuilderA = $factory->createNamedBuilder('a', FormType::class)->add('x', TextType::class);
+        $siblingBuilderB = $factory->createNamedBuilder('b', FormType::class)->add('y', TextType::class);
+        $siblingBuilderA->addEventListener(\Symfony\Component\Form\FormEvents::PRE_SUBMIT, static function (\Symfony\Component\Form\FormEvent $event): void {
+            $parent = $event->getForm()->getParent();
+            $parent?->get('b')->add('captcha', CaptchaType::class, ['form_code' => 'dynamic_sub', 'mapped' => false]);
+            $event->stopPropagation();
+        }, 257);
+        $siblingForm = $factory->createBuilder(FormType::class)
+            ->add($siblingBuilderA)
+            ->add($siblingBuilderB)
+            ->getForm();
+        $siblingForm->submit(['a' => ['x' => '1'], 'b' => ['y' => '2']], false);
+        self::assertFalse($siblingForm->isValid(), 'Child priority-257 stopPropagation() adding CaptchaType to sibling must still fail closed on PATCH.');
+
+        // Case 2B: child priority-257 listener calling stopPropagation() while adding CaptchaType with honeypot filled
+        $hpBuilderA = $factory->createNamedBuilder('a', FormType::class)->add('x', TextType::class);
+        $hpBuilderA->addEventListener(\Symfony\Component\Form\FormEvents::PRE_SUBMIT, static function (\Symfony\Component\Form\FormEvent $event): void {
+            $event->getForm()->add('captcha', CaptchaType::class, ['form_code' => 'dynamic_sub', 'mapped' => false]);
+            $event->stopPropagation();
+        }, 257);
+        $hpForm = $factory->createBuilder(FormType::class)
+            ->add($hpBuilderA)
+            ->getForm();
+        $hpForm->submit(['a' => ['x' => '1'], '_hp_website' => 'bot']);
+        self::assertFalse($hpForm->isValid(), 'Child priority-257 stopPropagation() must not skip POST_SUBMIT honeypot enforcement.');
+        self::assertGreaterThan(0, \count($hpForm->getErrors(true)), 'POST_SUBMIT honeypot enforcement must attach an error on the form.');
+    }
+
     /**
      * @param array{algorithm: string, challenge: string, maxnumber: int, salt: string, signature: string} $challenge
      */

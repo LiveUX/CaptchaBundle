@@ -9922,7 +9922,12 @@ test('Isolated regression tests for dataset throws, prototype chains, and CSP bl
         assert.equal(expCtrl._altchaError, false, '_onTurboResume() must not auto-solve a cleared spent inline challenge into an error state');
         assert.equal(expMsg.textContent, '');
 
-        // Case B: a fresh non-empty inline challenge clears _inlineChallengeExpired back to false
+        // Case B: pre-existing expired inline-only challenge stays expired when attribute is cleared/removed
+        expCtrl.challengeValue = '';
+        expCtrl.challengeValueChanged();
+        assert.equal(expCtrl._inlineChallengeExpired, true, 'challengeValueChanged("") must keep a pre-existing _inlineChallengeExpired flag set');
+
+        // Case C: a fresh non-empty inline challenge clears _inlineChallengeExpired back to false
         expCtrl.challengeValue = '{"salt":"fresh"}';
         expCtrl.challengeValueChanged();
         assert.equal(expCtrl._inlineChallengeExpired, false, 'Fresh non-empty inline challenge must clear _inlineChallengeExpired');
