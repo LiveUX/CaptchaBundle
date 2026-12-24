@@ -212,7 +212,6 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
                 return;
             }
             $root = self::resolveSubmitRoot($form);
-            $isSubmitRoot = $root === $form;
             $map = self::rootStateMap();
             $nodeId = spl_object_id($form);
             $hasEnabledCaptcha = null;

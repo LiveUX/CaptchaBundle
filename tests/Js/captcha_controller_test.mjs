@@ -4889,9 +4889,10 @@ test('Stimulus controller executes solveAltcha, #setToken, reset, and disconnect
         morphAbCtrl.disconnect();
 
         // (i) Explicit theme="dark" without :root theme attr/class under OS dark mode must still set data-liveux-theme-override="dark"
-        const prevMatchMedia = sandbox.matchMedia;
-        sandbox.matchMedia = () => ({ matches: true, addEventListener: () => {}, removeEventListener: () => {} });
+        const prevWinMatchMedia = sandbox.window.matchMedia;
+        sandbox.window.matchMedia = () => ({ matches: true, addEventListener: () => {}, removeEventListener: () => {} });
         const osDarkWidget = createElementMock();
+        osDarkWidget.classList.add('liveux-captcha', 'liveux-captcha--skin-shadcn');
         const osDarkCtrl = new sandbox.CaptchaController(osDarkWidget);
         osDarkCtrl.themeValue = 'dark';
         osDarkCtrl.providerValue = 'altcha';
@@ -4901,7 +4902,7 @@ test('Stimulus controller executes solveAltcha, #setToken, reset, and disconnect
             assert.equal(osDarkWidget.getAttribute('data-liveux-theme-override'), 'dark', 'Explicit theme="dark" on unthemed :root must not assume OS dark mode makes Bootstrap/Shadcn tokens dark');
         } finally {
             osDarkCtrl.disconnect();
-            sandbox.matchMedia = prevMatchMedia;
+            sandbox.window.matchMedia = prevWinMatchMedia;
         }
 
         // (j) #resetForCache() cancels _submitCheckTimer and marks uncancelled pending inline submit as spent before snapshot
@@ -9325,19 +9326,19 @@ test('Isolated regression tests for dataset throws, prototype chains, and CSP bl
         sandbox.window.__liveuxCaptchaTurnstilePromise = prevPromSt;
     }
 
-    // 2h. #syncSkinThemeOverride() falls back to prefers-color-scheme: dark when computed background is unparsed/transparent
+    // 2h. #syncSkinThemeOverride() keeps explicit theme="dark" on unthemed :root even when OS prefers dark mode, and never throws when matchMedia is restricted
     const prevMmDark = sandbox.window.matchMedia;
     const prevGetCs = sandbox.getComputedStyle;
     const osEl = createEl(['liveux-captcha', 'liveux-captcha--skin-shadcn']);
     const osCtrl = new sandbox.CaptchaController(osEl);
     try {
-        sandbox.window.matchMedia = () => ({ matches: true, addEventListener: () => {}, removeEventListener: () => {} });
+        sandbox.window.matchMedia = () => { throw new Error('matchMedia restricted'); };
         sandbox.getComputedStyle = () => ({ getPropertyValue: () => '' });
         osCtrl.providerValue = 'altcha';
         osCtrl.hasThemeValue = true;
-        osCtrl.themeValue = 'light';
-        osCtrl.connect();
-        assert.equal(osEl.getAttribute('data-liveux-theme-override'), 'light', 'theme="light" under OS dark mode with no computed root bg must set data-liveux-theme-override="light"');
+        osCtrl.themeValue = 'dark';
+        assert.doesNotThrow(() => osCtrl.connect(), 'Restricted window.matchMedia must not abort connect()');
+        assert.equal(osEl.getAttribute('data-liveux-theme-override'), 'dark', 'Explicit theme="dark" on unthemed :root must set data-liveux-theme-override="dark" regardless of OS dark mode');
     } finally {
         osCtrl.disconnect();
         sandbox.window.matchMedia = prevMmDark;

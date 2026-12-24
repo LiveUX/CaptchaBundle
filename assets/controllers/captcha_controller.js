@@ -1789,6 +1789,16 @@ export default class extends Controller {
                     } finally {
                         this._skipResetAutoSolve = prevSkip;
                     }
+                    if (
+                        this._disconnected
+                        || this._cachedForTurbo
+                        || (this._lifecycleGen || 0) !== liveLifecycleGen
+                        || (this._providerChangeSeq || 0) !== liveProviderChangeSeq
+                        || (this._formChangeSeq || 0) !== liveFormChangeSeq
+                        || (this._resetSeq || 0) > liveResetSeq + 1
+                    ) {
+                        return;
+                    }
                     if (restoreServerErrorIfNeeded() && this.#resolvedProvider() === 'altcha' && this._onDomReady === null) {
                         this.#rearmAutoAltchaIfNeeded();
                     }
@@ -3695,11 +3705,7 @@ export default class extends Controller {
             rmAttr?.call(this.element, 'data-liveux-theme-override');
             return;
         }
-        const prefersDark = Boolean(
-            typeof window.matchMedia === 'function'
-            && window.matchMedia('(prefers-color-scheme: dark)')?.matches
-        );
-        const hostTheme = this.#detectRootComputedTheme() ?? this.#resolveNearestAncestorTheme() ?? (prefersDark ? 'dark' : 'light');
+        const hostTheme = this.#detectRootComputedTheme() ?? this.#resolveNearestAncestorTheme() ?? 'light';
         if (hostTheme !== configured) {
             setAttr?.call(this.element, 'data-liveux-theme-override', configured);
         } else {
@@ -4474,7 +4480,7 @@ export default class extends Controller {
                         // ignore cleanup errors
                     }
                 }
-                if (this._disconnected || this._cachedForTurbo || this._mountGen !== gen || this.#resolvedProvider() !== 'turnstile' || !this.hasTurnstileBoxTarget) {
+                if (this._disconnected || this._cachedForTurbo || this._mountGen !== gen || (this._resetSeq || 0) !== resetSeq || this.#resolvedProvider() !== 'turnstile' || !this.hasTurnstileBoxTarget) {
                     return;
                 }
             }
@@ -4487,7 +4493,7 @@ export default class extends Controller {
                 this.#showMessage('');
             }
             this.#setToken('');
-            if (this._disconnected || this._cachedForTurbo || this._mountGen !== gen || this.#resolvedProvider() !== 'turnstile' || !this.hasTurnstileBoxTarget) {
+            if (this._disconnected || this._cachedForTurbo || this._mountGen !== gen || (this._resetSeq || 0) !== resetSeq || this.#resolvedProvider() !== 'turnstile' || !this.hasTurnstileBoxTarget) {
                 return;
             }
             this.turnstileBoxTarget.replaceChildren();

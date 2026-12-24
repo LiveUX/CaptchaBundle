@@ -4524,6 +4524,59 @@ final class CaptchaTypeTest extends TestCase
         self::assertSame('foo', \LiveUX\CaptchaBundle\Twig\CaptchaExtension::extractLabelClass('<label ' . str_repeat('a="b" ', 4500) . 'class="foo">Hi</label>'), 'Possessive outer regex must handle 4500+ attributes without PCRE2 JIT stack limit failure.');
         self::assertStringContainsString('class="block text-gray-800 required"', $renderThemeLabel('tailwind_2_layout.html.twig', ['required' => true]));
         self::assertStringContainsString('class="font-bold required"', $renderThemeLabel('tailwind_2_layout.html.twig', ['required' => true, 'label_class' => 'font-bold']));
+
+        // bootstrap_5_horizontal_layout with is_form_floating: true (no 'form-floating' in row_class) must still pre-register labelId for role="group" + aria-labelledby
+        $bs5FloatEnv = new \Twig\Environment(new \Twig\Loader\ChainLoader([
+            new \Twig\Loader\ArrayLoader([
+                'form/captcha_widget.html.twig' => $preLexedWidgetTwig,
+                'render_float_row.html.twig' => '{{ form_row(form, {is_form_floating: true}) }}',
+            ]),
+            new \Twig\Loader\FilesystemLoader($bridgeViewsDir),
+            new \Twig\Loader\FilesystemLoader(\dirname(__DIR__, 2) . '/templates'),
+        ]), ['strict_variables' => true]);
+        $bs5FloatEnv->addExtension(new \Symfony\Bridge\Twig\Extension\FormExtension());
+        $bs5FloatEnv->addExtension(new \Symfony\Bridge\Twig\Extension\TranslationExtension(new class implements \Symfony\Contracts\Translation\TranslatorInterface {
+            /**
+             * @param array<string, mixed> $parameters
+             */
+            public function trans(string $id, array $parameters = [], ?string $domain = null, ?string $locale = null): string
+            {
+                return $id;
+            }
+
+            public function getLocale(): string
+            {
+                return 'en';
+            }
+        }));
+        $bs5FloatEnv->addFunction(new \Twig\TwigFunction('liveux_captcha_extract_label_class', \LiveUX\CaptchaBundle\Twig\CaptchaExtension::extractLabelClass(...)));
+        $bs5FloatEnv->addFunction(new \Twig\TwigFunction('component', static function (string $name, array $props = []): string {
+            $labelledBy = $props['ariaLabelledby'] ?? null;
+            $labelledByStr = is_string($labelledBy) ? $labelledBy : '';
+
+            return $labelledByStr !== ''
+                ? '<div role="group" aria-labelledby="' . $labelledByStr . '">widget</div>'
+                : '<div>widget</div>';
+        }, ['is_safe' => ['html']]));
+        $bs5FloatEngine = new \Symfony\Bridge\Twig\Form\TwigRendererEngine(['bootstrap_5_horizontal_layout.html.twig', 'form/captcha_widget.html.twig'], $bs5FloatEnv);
+        $bs5FloatEnv->addRuntimeLoader(new class($bs5FloatEngine) implements \Twig\RuntimeLoader\RuntimeLoaderInterface {
+            public function __construct(private readonly \Symfony\Bridge\Twig\Form\TwigRendererEngine $engine)
+            {
+            }
+
+            public function load(string $class): ?object
+            {
+                return $class === \Symfony\Component\Form\FormRenderer::class ? new \Symfony\Component\Form\FormRenderer($this->engine) : null;
+            }
+        });
+        $bs5FloatForm = $factory->createNamedBuilder('contact', FormType::class)
+            ->add('captcha', CaptchaType::class, ['form_code' => 'contact', 'label' => 'FloatOpt'])
+            ->getForm();
+        $bs5FloatHtml = $bs5FloatEnv->render('render_float_row.html.twig', [
+            'form' => $bs5FloatForm->createView()->children['captcha'],
+        ]);
+        self::assertStringContainsString('role="group"', $bs5FloatHtml, 'is_form_floating: true must pre-register labelId and render role="group".');
+        self::assertStringContainsString('aria-labelledby="contact_captcha_label"', $bs5FloatHtml, 'is_form_floating: true must bind aria-labelledby to the label rendered after the widget.');
         $twig->render('render_widget_model.html.twig', [
             'disabled' => false,
             'form' => (object) ['parent' => null, 'vars' => ['attr' => []]],

@@ -3,7 +3,7 @@
         {%- if block('hidden_row') is defined -%}{% with {row_attr: row_attr|default({})} %}{{- block('hidden_row') -}}{% endwith %}{%- else -%}{{- form_widget(form) -}}{%- endif -%}
     {%- else -%}
         {%- set effective_row_class = row_class|default(row_attr.class|default('')) -%}
-        {%- if label is not same as(false) and captcha_live_form is defined and 'form-floating' in effective_row_class -%}
+        {%- if label is not same as(false) and captcha_live_form is defined and (is_form_floating|default(false) or 'form-floating' in effective_row_class) -%}
             {%- set raw_label_id = (label_attr.id is defined and label_attr.id is not same as(false) and label_attr.id is not same as(true)) ? ((label_attr.id ~ '')|trim) : '' -%}
             {%- set valid_label_id = (raw_label_id != '' and ' ' not in raw_label_id and "\t" not in raw_label_id and "\n" not in raw_label_id and "\r" not in raw_label_id and "\f" not in raw_label_id) ? raw_label_id : '' -%}
             {%- set _ = captcha_live_form.useLabelId(valid_label_id != '' ? valid_label_id : (id ~ '_label')) -%}
