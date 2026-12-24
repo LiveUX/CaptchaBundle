@@ -548,10 +548,7 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
                 || $state['spentTokens'] !== []
                 || $state['childErrors'] !== []
                 || $state['wipedCaptchaNodes'] !== []
-            )) || (
-                !($state !== null && $state['cleanTreeAt256'] && !$state['hadForeignPreSubmit'])
-                && self::hasEnabledCaptchaDescendant($form, false)
-            );
+            )) || self::hasEnabledCaptchaDescendant($form, false);
             if (!$hasCaptcha) {
                 unset($map[$form]);
 

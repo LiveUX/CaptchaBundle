@@ -4729,9 +4729,21 @@ final class CaptchaTypeTest extends TestCase
         $hpForm = $factory->createBuilder(FormType::class)
             ->add($hpBuilderA)
             ->getForm();
-        $hpForm->submit(['a' => ['x' => '1'], '_hp_website' => 'bot']);
+        $hpForm->submit(['a' => ['x' => '1'], '_hp_website' => 'bot'], false);
         self::assertFalse($hpForm->isValid(), 'Child priority-257 stopPropagation() must not skip POST_SUBMIT honeypot enforcement.');
         self::assertGreaterThan(0, \count($hpForm->getErrors(true)), 'POST_SUBMIT honeypot enforcement must attach an error on the form.');
+        self::assertSame([], $hpForm->getExtraData(), 'Honeypot extra data must be stripped when enforced.');
+
+        // FormEvents::SUBMIT listener adding CaptchaType on a form with zero foreign PRE_SUBMIT listeners must still enforce honeypot and deferredStrip
+        $submitHpForm = $factory->createBuilder(FormType::class)
+            ->add('title', TextType::class)
+            ->addEventListener(\Symfony\Component\Form\FormEvents::SUBMIT, static function (\Symfony\Component\Form\FormEvent $event): void {
+                $event->getForm()->add('captcha', CaptchaType::class, ['form_code' => 'dynamic_sub', 'mapped' => false]);
+            })
+            ->getForm();
+        $submitHpForm->submit(['title' => 'ok', '_hp_website' => 'https://bot.example'], false);
+        self::assertFalse($submitHpForm->isValid(), 'FormEvents::SUBMIT adding CaptchaType must still enforce root honeypot.');
+        self::assertSame([], $submitHpForm->getExtraData(), 'FormEvents::SUBMIT adding CaptchaType must still strip auxiliary honeypot data.');
     }
 
     /**
