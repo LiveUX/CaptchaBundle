@@ -1747,6 +1747,14 @@
               action: 'login',
               callback: (token) => {
                 if (seq !== mountSeq || !box.isConnected) return;
+                if (typeof token !== 'string' || token.trim() === '') {
+                  root.classList.remove('liveux-captcha--verified');
+                  state.lastPayload = null;
+                  $('captchaTokenInput').value = '';
+                  $('payloadPreview').style.display = 'none';
+                  $('payloadPreview').textContent = '';
+                  return;
+                }
                 root.classList.remove('liveux-captcha--error');
                 root.classList.add('liveux-captcha--verified');
                 state.lastPayload = token;
@@ -1795,6 +1803,7 @@
             root.classList.add('liveux-captcha--error');
             const p = document.createElement('p');
             p.className = 'liveux-captcha__turnstile-error';
+            p.setAttribute('role', 'alert');
             p.textContent = t('tsError');
             box.replaceChildren(p);
           }

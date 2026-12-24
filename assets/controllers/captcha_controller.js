@@ -1967,7 +1967,7 @@ export default class extends Controller {
             });
         };
         this._onLiveConnect = (event) => {
-            if (this._disconnected || (event?.target && event.target !== this._liveElement)) {
+            if (this._disconnected || this._cachedForTurbo || (event?.target && event.target !== this._liveElement)) {
                 return;
             }
             this.#bindLiveComponentInstance(event?.detail?.component || this._liveElement?.__component);
@@ -4132,14 +4132,16 @@ export default class extends Controller {
             && this.hasTokenInputTarget
             && this.tokenInputTarget.value !== ''
         ) {
-            const existingSalt = (
-                this.#resolvedProvider() === 'altcha'
-                && this._tokenExpiresAt === null
-            )
-                ? this.#extractSaltFromPayload(this.tokenInputTarget.value)
+            const candidateToken = this.tokenInputTarget.value;
+            const isAltcha = this.#resolvedProvider() === 'altcha';
+            const tokenMatchesSolved = this._lastSolvedToken !== '' && candidateToken === this._lastSolvedToken;
+            const existingSalt = (isAltcha && tokenMatchesSolved && this._tokenExpiresAt === null)
+                ? this.#extractSaltFromPayload(candidateToken)
                 : null;
-            const saltExpired = Boolean(existingSalt && !this.#isRestoredAltchaSaltAcceptable(existingSalt));
-            if (this.#isSolvedTokenExpired() || saltExpired) {
+            const invalidOrExpired = !tokenMatchesSolved
+                || this.#isSolvedTokenExpired()
+                || (isAltcha && this._tokenExpiresAt === null && !this.#isRestoredAltchaSaltAcceptable(existingSalt));
+            if (invalidOrExpired) {
                 const prevSkip = this._skipResetAutoSolve;
                 const prevSuppress = this._suppressResetFocusArm;
                 this._skipResetAutoSolve = true;
@@ -4153,7 +4155,7 @@ export default class extends Controller {
                 clearStaleValueAttr();
                 return true;
             }
-            this.#setToken(this.tokenInputTarget.value, true);
+            this.#setToken(candidateToken, true);
             return true;
         }
         return false;
@@ -4422,6 +4424,7 @@ export default class extends Controller {
             return;
         }
         p.className = 'liveux-captcha__turnstile-error';
+        elSetAttr(p, 'role', 'alert');
         p.textContent = this.turnstileErrorValue;
         this.turnstileBoxTarget.replaceChildren(p);
     }
@@ -4530,11 +4533,12 @@ export default class extends Controller {
                     if (this._disconnected || this._mountGen !== gen) {
                         return;
                     }
-                    if (token) {
+                    const cleanToken = typeof token === 'string' && token.trim() !== '' ? token : '';
+                    if (cleanToken !== '') {
                         this._turnstileFailed = false;
                     }
-                    elToggleClass(this.element, 'liveux-captcha--verified', Boolean(token));
-                    this.#setToken(token || '');
+                    elToggleClass(this.element, 'liveux-captcha--verified', cleanToken !== '');
+                    this.#setToken(cleanToken);
                 },
                 'expired-callback': () => {
                     if (this._disconnected || this._mountGen !== gen) {

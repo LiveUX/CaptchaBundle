@@ -4969,7 +4969,15 @@ test('Stimulus controller executes solveAltcha, #setToken, reset, and disconnect
                     if (id === 'ts-dark-interactive') return demoBox2;
                     return { addEventListener() {} };
                 },
-                createElement() { return { className: '', textContent: '' }; },
+                createElement() {
+                    const attrs = {};
+                    return {
+                        className: '',
+                        textContent: '',
+                        setAttribute(k, v) { attrs[k] = String(v); },
+                        getAttribute(k) { return attrs[k] ?? null; },
+                    };
+                },
             },
             setTimeout,
             clearTimeout,
@@ -4977,6 +4985,7 @@ test('Stimulus controller executes solveAltcha, #setToken, reset, and disconnect
         vm.runInNewContext(demoThrowHtml.slice(demoThrowScriptStart + '<script>'.length, demoThrowScriptEnd), demoSandbox);
         assert.equal(demoBox1.children.length, 1, 'demo/index.html must show an error box if render() throws on box 1');
         assert.equal(demoBox1.children[0].className, 'liveux-captcha__turnstile-error');
+        assert.equal(demoBox1.children[0].getAttribute('role'), 'alert', 'demo/index.html error box must announce via role="alert"');
         assert.equal(demoCalls, 2, 'demo/index.html must still mount box 2 if box 1 render() throws');
 
         // (l) Expired inline-only ALTCHA must not auto-re-solve on focusin, modeValueChanged, or reset()
@@ -6271,7 +6280,17 @@ test('External form_attr rebinds after DOMContentLoaded, theme observer tracks h
     altSyncCtrl.tokenInputTarget = altSyncToken;
     altSyncCtrl.connect();
     assert.equal(altSyncCtrl._syncValueAttr, true);
-    altSyncToken.setAttribute('value', 'valid-presolved-altcha');
+    const validPresolvedSalt = `aabbccddeeff001122334455?expires=${Math.floor(Date.now() / 1000) + 300}&s=1&`;
+    const validPresolvedAltcha = Buffer.from(JSON.stringify({
+        algorithm: 'SHA-256',
+        challenge: 'a'.repeat(64),
+        number: 1,
+        salt: validPresolvedSalt,
+        signature: 'b'.repeat(64),
+    })).toString('base64');
+    altSyncCtrl._lastSolvedToken = validPresolvedAltcha;
+    altSyncCtrl._tokenExpiresAt = Date.now() + 300000;
+    altSyncToken.setAttribute('value', validPresolvedAltcha);
     const altSyncForm = createEl();
     altSyncForm.tagName = 'FORM';
     altSyncForm.id = 'alt_sync_form';
@@ -6280,8 +6299,8 @@ test('External form_attr rebinds after DOMContentLoaded, theme observer tracks h
     formsById.set('alt_sync_form', altSyncForm);
     altSyncWidget.listeners.get('turbo:morph-element')({ target: altSyncWidget });
     assert.equal(altSyncCtrl._syncValueAttr, false);
-    assert.equal(altSyncToken.value, 'valid-presolved-altcha', 'Hidden-input reflection must preserve valid pre-solved ALTCHA token when attaching data-model');
-    assert.deepEqual(altSyncDispatched, [{ type: 'input', value: 'valid-presolved-altcha' }, { type: 'change', value: 'valid-presolved-altcha' }]);
+    assert.equal(altSyncToken.value, validPresolvedAltcha, 'Hidden-input reflection must preserve valid pre-solved ALTCHA token when attaching data-model');
+    assert.deepEqual(altSyncDispatched, [{ type: 'input', value: validPresolvedAltcha }, { type: 'change', value: validPresolvedAltcha }]);
     altSyncCtrl.disconnect();
 
     // Inherited data-model on <form data-model="*"> without tokenInput name (so dataset.model stays unset) must still tear down Turnstile
@@ -9211,6 +9230,15 @@ test('Isolated regression tests for dataset throws, prototype chains, and CSP bl
                 add: (...c) => c.forEach((x) => set.add(x)),
                 remove: (...c) => c.forEach((x) => set.delete(x)),
                 contains: (c) => set.has(c),
+                toggle: (c, force) => {
+                    const shouldHave = force === undefined ? !set.has(c) : Boolean(force);
+                    if (shouldHave) {
+                        set.add(c);
+                    } else {
+                        set.delete(c);
+                    }
+                    return shouldHave;
+                },
             },
             setAttribute: (k, v) => attrs.set(k, String(v)),
             getAttribute: (k) => (attrs.has(k) ? attrs.get(k) : null),
@@ -10202,4 +10230,135 @@ test('Isolated regression tests for dataset throws, prototype chains, and CSP bl
     assert.equal(await cspCtrl.solveAltcha(), true);
     assert.equal(sandbox._workerAttempts, 1);
     cspCtrl.disconnect();
+
+    // 4. #syncLiveModelOnRebind() rejects malformed/foreign tokens; _onLiveConnect ignores _cachedForTurbo;
+    //    Turnstile callback rejects whitespace/non-string tokens; load-error elements set role="alert".
+    {
+        // (a) #syncLiveModelOnRebind() rejects garbage/unverified token when data-model attaches
+        const gRoot = createEl();
+        const gEl = createEl(['liveux-captcha']);
+        const gTok = createEl();
+        gTok.value = 'garbage';
+        gRoot.setAttribute('data-controller', 'live');
+        gEl.closest = (sel) => (sel.includes('data-controller') ? gRoot : null);
+        gTok.closest = (sel) => (sel.includes('data-controller') ? gRoot : null);
+        const gEvtMap = new Map();
+        const gStoreSets = [];
+        gRoot.__component = {
+            valueStore: { set: (k, v) => gStoreSets.push([k, v]), get: () => '' },
+            on: (t, fn) => gEvtMap.set(t, fn),
+            off: (t) => gEvtMap.delete(t),
+        };
+        const gCtrl = new sandbox.CaptchaController(gEl);
+        try {
+            gCtrl.providerValue = 'altcha';
+            gCtrl.modeValue = 'checkbox';
+            gCtrl.hasTokenInputTarget = true;
+            gCtrl.tokenInputTarget = gTok;
+            gCtrl.connect();
+            gCtrl._lastSolvedToken = '';
+            gTok.value = 'garbage';
+            gRoot.setAttribute('data-model', 'on(change)|*');
+            gEvtMap.get('render:finished')?.();
+            await new Promise((r) => queueMicrotask(r));
+            assert.equal(gCtrl._lastSolvedToken, '', '#syncLiveModelOnRebind() must not promote unverified/garbage token into _lastSolvedToken');
+            assert.equal(gTok.value, '', '#syncLiveModelOnRebind() must clear unverified/garbage token on LiveComponent bind');
+            assert.equal(gStoreSets.some(([, v]) => v === 'garbage'), false);
+        } finally {
+            gCtrl.disconnect();
+        }
+
+        // (b) _onLiveConnect ignores events while _cachedForTurbo is true
+        const lcRoot = createEl();
+        const lcEl = createEl(['liveux-captcha']);
+        const lcTok = createEl();
+        lcTok.value = 'stale-cached-tok';
+        const lcListeners = new Map();
+        lcRoot.setAttribute('data-controller', 'live');
+        lcRoot.addEventListener = (t, fn) => lcListeners.set(t, fn);
+        lcRoot.removeEventListener = (t) => lcListeners.delete(t);
+        lcEl.closest = (sel) => (sel.includes('data-controller') ? lcRoot : null);
+        let lcDispatched = 0;
+        lcTok.dispatchEvent = () => {
+            lcDispatched += 1;
+        };
+        const lcCtrl = new sandbox.CaptchaController(lcEl);
+        try {
+            lcCtrl.providerValue = 'altcha';
+            lcCtrl.modeValue = 'checkbox';
+            lcCtrl.hasTokenInputTarget = true;
+            lcCtrl.tokenInputTarget = lcTok;
+            lcCtrl.connect();
+            lcCtrl._cachedForTurbo = true;
+            lcCtrl._lastSolvedToken = 'stale-cached-tok';
+            lcCtrl._tokenExpiresAt = Date.now() + 60000;
+            lcDispatched = 0;
+            lcListeners.get('live:connect')?.({ target: lcRoot, detail: { component: { on: () => {}, off: () => {} } } });
+            assert.equal(lcDispatched, 0, '_onLiveConnect must return early while _cachedForTurbo is true');
+        } finally {
+            lcCtrl.disconnect();
+        }
+
+        // (c) Turnstile callback rejects whitespace-only and non-string truthy tokens; #renderTurnstileLoadError() sets role="alert"
+        const prevTsCb = sandbox.window.turnstile;
+        const cbEl = createEl(['liveux-captcha']);
+        const cbBox = createEl();
+        const cbTok = createEl();
+        let cbBoxNodes = [];
+        cbBox.replaceChildren = (...nodes) => {
+            cbBoxNodes = nodes;
+        };
+        let capturedTsCallback = null;
+        let shouldThrowTsCb = false;
+        const cbCtrl = new sandbox.CaptchaController(cbEl);
+        try {
+            sandbox.window.turnstile = {
+                render: (_box, opts) => {
+                    if (shouldThrowTsCb) {
+                        throw new Error('boom');
+                    }
+                    capturedTsCallback = opts.callback;
+                    return 'ts-cb-1';
+                },
+                remove: () => {},
+                reset: () => {},
+            };
+            cbCtrl.providerValue = 'turnstile';
+            cbCtrl.hasSiteKeyValue = true;
+            cbCtrl.siteKeyValue = '1x00000000000000000000AA';
+            cbCtrl.turnstileErrorValue = 'Turnstile failed';
+            cbCtrl.hasTurnstileBoxTarget = true;
+            cbCtrl.turnstileBoxTarget = cbBox;
+            cbCtrl.hasTokenInputTarget = true;
+            cbCtrl.tokenInputTarget = cbTok;
+            cbCtrl.connect();
+            await new Promise((r) => setTimeout(r, 15));
+            assert.equal(typeof capturedTsCallback, 'function');
+            capturedTsCallback('   ');
+            assert.equal(cbTok.value, '', 'Whitespace-only Turnstile token must be rejected');
+            assert.equal(cbEl.classList.contains('liveux-captcha--verified'), false);
+            capturedTsCallback(true);
+            assert.equal(cbTok.value, '', 'Non-string truthy Turnstile token must be rejected');
+            assert.equal(cbEl.classList.contains('liveux-captcha--verified'), false);
+            capturedTsCallback('valid-ts-token');
+            assert.equal(cbTok.value, 'valid-ts-token');
+            assert.equal(cbEl.classList.contains('liveux-captcha--verified'), true);
+
+            shouldThrowTsCb = true;
+            cbCtrl._widgetId = null;
+            cbCtrl.reset();
+            await new Promise((r) => setTimeout(r, 15));
+            assert.equal(cbBoxNodes[0]?.getAttribute('role'), 'alert', '#renderTurnstileLoadError() must set role="alert" on error paragraph');
+        } finally {
+            cbCtrl.disconnect();
+            sandbox.window.turnstile = prevTsCb;
+        }
+
+        // (d) Static checks for index.html and demo/index.html Turnstile callback validation & role="alert"
+        const pgHtml = fs.readFileSync(path.join(path.dirname(controllerPath), '../../index.html'), 'utf8');
+        const demoHtml = fs.readFileSync(path.join(path.dirname(controllerPath), '../../demo/index.html'), 'utf8');
+        assert.match(pgHtml, /callback:\s*\(token\)\s*=>\s*\{[\s\S]{0,180}typeof token !== 'string' \|\| token\.trim\(\) === ''/);
+        assert.match(pgHtml, /p\.className = 'liveux-captcha__turnstile-error';\s*p\.setAttribute\('role', 'alert'\);/);
+        assert.match(demoHtml, /msg\.className = 'liveux-captcha__turnstile-error';\s*msg\.setAttribute\('role', 'alert'\);/);
+    }
 });

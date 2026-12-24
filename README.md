@@ -369,7 +369,7 @@ ALTCHA supports four modes through `widget.mode` (global default) or the `mode` 
 ### Choosing a Skin
 
 - `default`: Neutral slate palette that works in any plain HTML or CSS project.
-- `shadcn`: Reads Tailwind v4 / Shadcn v2 CSS `<color>` variables (`--background`, `--muted`, `--muted-foreground`, `--accent` when `color-mix()` is unsupported, `--input`, `--border`, `--foreground`, `--primary`, `--destructive`, `--radius`; bare HSL channel triplets from Tailwind v3 / Shadcn v1 are not valid CSS `<color>` values).
+- `shadcn`: Reads Tailwind v4 / Shadcn v2 CSS `<color>` variables (`--background`, `--muted`, `--muted-foreground`, `--accent`, `--input`, `--border`, `--foreground`, `--primary`, `--destructive`, `--radius`; bare HSL channel triplets from Tailwind v3 / Shadcn v1 are not valid CSS `<color>` values).
 - `bootstrap`: Reads Bootstrap 5.3+ CSS variables (`--bs-body-bg`, `--bs-tertiary-bg`, `--bs-secondary-bg`, `--bs-border-color`, `--bs-body-color`, `--bs-secondary-color`, `--bs-primary-text-emphasis` / `--bs-primary`, `--bs-danger-text-emphasis` / `--bs-danger`, `--bs-border-radius`).
 - `minimal`: Transparent background with subtle border and hover state.
 - `unstyled`: Omits default `.liveux-captcha*` root classes so you can style the markup yourself (inner elements keep `.liveux-captcha__*` classes, and `captcha.css` still hides `.liveux-captcha__honeypot[hidden]`, `.liveux-captcha__message[hidden]`, `.liveux-captcha__icon[hidden]`, and `.liveux-captcha__hidden`).

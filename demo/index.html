@@ -386,6 +386,7 @@
                 }
                 const msg = document.createElement('span');
                 msg.className = 'liveux-captcha__turnstile-error';
+                msg.setAttribute('role', 'alert');
                 msg.textContent = 'Security verification could not be loaded.';
                 box.replaceChildren(msg);
             }

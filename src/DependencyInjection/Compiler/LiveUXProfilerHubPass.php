@@ -920,7 +920,12 @@ final class LiveUXProfilerHubPass implements CompilerPassInterface
             return 'optional';
         }
 
-        return method_exists($resolvedClass, 'clearCache') ? 'verified' : 'unsupported';
+        if (!method_exists($resolvedClass, 'clearCache')) {
+            return 'unsupported';
+        }
+        $method = new \ReflectionMethod($resolvedClass, 'clearCache');
+
+        return ($method->isPublic() && $method->getNumberOfRequiredParameters() === 0) ? 'verified' : 'unsupported';
     }
 
     /**

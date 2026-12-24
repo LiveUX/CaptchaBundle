@@ -4819,6 +4819,69 @@ final class CaptchaTypeTest extends TestCase
         self::assertTrue($optionalAdd->isValid(), 'Unsubmitted CaptchaType for a disabled form_code must not reject submission.');
     }
 
+    public function testParentPreSubmitListenerNeverSeesInternalPreserveSentinel(): void
+    {
+        $altcha = new AltchaService('no-sentinel-leak-secret', new ArrayAdapter(), 600);
+        $settings = new CaptchaSettings(
+            provider: CaptchaProvider::ALTCHA,
+            altchaDifficulty: 5000,
+            enabledForms: ['contact'],
+            honeypotEnabled: true,
+        );
+        $verifier = new CaptchaVerifier(
+            new StaticCaptchaSettingsProvider($settings),
+            $altcha,
+            new TurnstileService(new MockHttpClient()),
+        );
+        $captchaType = new CaptchaType($verifier, new RequestStack());
+        $entryType = new class extends \Symfony\Component\Form\AbstractType {
+            public function buildForm(\Symfony\Component\Form\FormBuilderInterface $builder, array $options): void
+            {
+                $builder->add('label', TextType::class);
+                if ($options['with_captcha']) {
+                    $builder->add('captcha', CaptchaType::class, ['form_code' => 'contact', 'mapped' => false]);
+                }
+            }
+
+            public function configureOptions(\Symfony\Component\OptionsResolver\OptionsResolver $resolver): void
+            {
+                $resolver->setDefaults(['with_captcha' => false]);
+            }
+        };
+        $factory = Forms::createFormFactoryBuilder()
+            ->addExtension(new PreloadedExtension([$captchaType, $entryType], []))
+            ->addTypeExtension(new CaptchaFormTypeExtension(captchaVerifier: $verifier))
+            ->getFormFactory();
+
+        $sawStdClass = false;
+        $form = $factory->createBuilder(FormType::class)
+            ->add('name', TextType::class)
+            ->add('items', \Symfony\Component\Form\Extension\Core\Type\CollectionType::class, [
+                'entry_type' => $entryType::class,
+                'allow_add' => true,
+                'allow_delete' => true,
+            ])
+            ->addEventListener(\Symfony\Component\Form\FormEvents::PRE_SUBMIT, static function (\Symfony\Component\Form\FormEvent $event) use (&$sawStdClass): void {
+                $data = $event->getData();
+                if (is_array($data)) {
+                    array_walk_recursive($data, static function (mixed $v) use (&$sawStdClass): void {
+                        if ($v instanceof \stdClass) {
+                            $sawStdClass = true;
+                        }
+                    });
+                }
+            }, -500)
+            ->getForm();
+        $form->get('items')->add('0', $entryType::class, ['with_captcha' => false]);
+        $form->get('items')->add('1', $entryType::class, ['with_captcha' => true]);
+
+        $form->submit(['name' => 'updated'], false);
+        self::assertFalse($sawStdClass, 'Parent PRE_SUBMIT(-500) listener must never observe raw stdClass preservation sentinels.');
+        self::assertTrue($form->get('items')->has('0'), 'Non-CAPTCHA sibling entry must still be preserved on PATCH.');
+        self::assertTrue($form->get('items')->has('1'), 'CAPTCHA entry must still be preserved on PATCH.');
+        self::assertFalse($form->isValid(), 'Omitted CAPTCHA inside preserved CollectionType entry must still fail closed on PATCH.');
+    }
+
     /**
      * @param array{algorithm: string, challenge: string, maxnumber: int, salt: string, signature: string} $challenge
      */

@@ -505,7 +505,9 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
                     }
                     $data = $isArray ? $data : [];
                     $isArray = true;
-                    $data[$name] = self::missingCompoundPlaceholder($child, $emittedSentinel, $maxSentinelDepth);
+                    $data[$name] = self::isResizableCollectionWithDelete($child)
+                        ? null
+                        : self::missingCompoundPlaceholder($child, $emittedSentinel, $maxSentinelDepth);
                     $patched = true;
                 }
             }

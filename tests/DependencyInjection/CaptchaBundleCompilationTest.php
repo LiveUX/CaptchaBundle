@@ -1520,4 +1520,47 @@ final class CaptchaBundleCompilationTest extends TestCase
             }
         };
     }
+
+    public function testPrivateOrRequiredArgClearCacheIsNotTaggedForReset(): void
+    {
+        $privateDecorator = new class {
+            public function getSettings(): CaptchaSettings
+            {
+                return new CaptchaSettings();
+            }
+
+            // @phpstan-ignore method.unused
+            private function clearCache(): void
+            {
+            }
+        };
+        $requiredArgDecorator = new class {
+            public function getSettings(): CaptchaSettings
+            {
+                return new CaptchaSettings();
+            }
+
+            public function clearCache(string $requiredKey): void
+            {
+            }
+        };
+
+        $container = $this->createBaseContainer();
+        $container->register('app.private_clear', $privateDecorator::class)
+            ->setPublic(true);
+        $container->register('app.required_arg_clear', $requiredArgDecorator::class)
+            ->setPublic(true);
+        $container->setAlias(CaptchaSettingsProviderInterface::class, 'app.private_clear');
+
+        $pass = new LiveUXProfilerHubPass();
+        $pass->process($container);
+        self::assertSame([], $container->getDefinition('app.private_clear')->getTag('kernel.reset'));
+
+        $container2 = $this->createBaseContainer();
+        $container2->register('app.required_arg_clear', $requiredArgDecorator::class)
+            ->setPublic(true);
+        $container2->setAlias(CaptchaSettingsProviderInterface::class, 'app.required_arg_clear');
+        $pass->process($container2);
+        self::assertSame([], $container2->getDefinition('app.required_arg_clear')->getTag('kernel.reset'));
+    }
 }
