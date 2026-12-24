@@ -9425,8 +9425,13 @@ test('Isolated regression tests for dataset throws, prototype chains, and CSP bl
     const errResetEl = createEl(['liveux-captcha']);
     const errResetBox = createEl();
     let errResetBoxChildren = [];
+    let errResetErrorAppendsAfterReset = 0;
+    let errResetArmed = false;
     errResetBox.replaceChildren = (...nodes) => {
         errResetBoxChildren = nodes;
+        if (errResetArmed && nodes.some((n) => n && n.className === 'liveux-captcha__turnstile-error')) {
+            errResetErrorAppendsAfterReset += 1;
+        }
     };
     const errResetTok = createEl();
     errResetTok.value = '';
@@ -9435,6 +9440,7 @@ test('Isolated regression tests for dataset throws, prototype chains, and CSP bl
         let didTriggerRemoveReset = false;
         let removeResetWidgetId = null;
         let removeResetRenders = 0;
+        let removeResetSpuriousTokenClear = 0;
         const apiRemoveReset = {
             render: () => {
                 if (!didTriggerRemoveReset) {
@@ -9449,11 +9455,19 @@ test('Isolated regression tests for dataset throws, prototype chains, and CSP bl
                 if (id === 'ts-err-inside-load-error' && !didTriggerRemoveReset) {
                     removeResetWidgetId = id;
                     didTriggerRemoveReset = true;
+                    errResetArmed = true;
                     assert.equal(errResetCtrl._mountingTurnstile, true, 'reset() must run from inside #renderTurnstileLoadError() during #mountTurnstile()');
                     errResetCtrl.reset();
+                    // Simulate a token/message written by the reset listener; without the post-remove resetSeq guard, #renderTurnstileLoadError() clears it
+                    errResetTok.value = 'tok-set-by-reset';
                 }
             },
             reset: () => {},
+        };
+        errResetTok.dispatchEvent = (evt) => {
+            if (evt?.type === 'input' && errResetArmed && errResetCtrl._turnstileFailed) {
+                removeResetSpuriousTokenClear += 1;
+            }
         };
         sandbox.window.turnstile = apiRemoveReset;
         errResetCtrl.providerValue = 'turnstile';
@@ -9468,19 +9482,24 @@ test('Isolated regression tests for dataset throws, prototype chains, and CSP bl
         assert.equal(removeResetWidgetId, 'ts-err-inside-load-error', '#renderTurnstileLoadError() must have called remove() with the injected widgetId');
         assert.equal(didTriggerRemoveReset, true, 'remove() inside #renderTurnstileLoadError() must have triggered reset()');
         assert.equal(removeResetRenders, 1, 'Queued remount after reset() in #renderTurnstileLoadError() remove() must render');
+        assert.equal(removeResetSpuriousTokenClear, 0, '#renderTurnstileLoadError() must return immediately after reset() in turnstile.remove() without calling #setToken("")');
         assert.equal(errResetCtrl._turnstileFailed, false, '#renderTurnstileLoadError() must not overwrite reset() triggered in turnstile.remove()');
+        assert.equal(errResetErrorAppendsAfterReset, 0, '#renderTurnstileLoadError() must never append an error paragraph after reset() in turnstile.remove()');
         assert.equal(errResetBoxChildren.length, 0, 'Error paragraph must not be appended after reset() during turnstile.remove()');
 
         // Path 2: reset() triggered by input event listener during #setToken('') inside #renderTurnstileLoadError()
         let didTriggerInputReset = false;
         let inputResetRenders = 0;
         let tokenClears = 0;
+        errResetArmed = false;
+        errResetErrorAppendsAfterReset = 0;
         errResetTok.value = '';
         errResetTok.dispatchEvent = (evt) => {
             if (evt?.type === 'input') {
                 tokenClears += 1;
                 if (!didTriggerInputReset && errResetCtrl._mountingTurnstile) {
                     didTriggerInputReset = true;
+                    errResetArmed = true;
                     errResetCtrl.reset();
                 }
             }
@@ -9508,6 +9527,7 @@ test('Isolated regression tests for dataset throws, prototype chains, and CSP bl
         assert.ok(tokenClears >= 1);
         assert.equal(inputResetRenders, 1, 'Queued remount after reset() in #renderTurnstileLoadError() #setToken("") must render');
         assert.equal(errResetCtrl._turnstileFailed, false, '#renderTurnstileLoadError() must not overwrite reset() triggered in #setToken("")');
+        assert.equal(errResetErrorAppendsAfterReset, 0, '#renderTurnstileLoadError() must never append an error paragraph after reset() in #setToken("")');
         assert.equal(errResetBoxChildren.length, 0, 'Error paragraph must not be appended after reset() during #setToken("")');
     } finally {
         errResetCtrl.disconnect();
@@ -9522,6 +9542,15 @@ test('Isolated regression tests for dataset throws, prototype chains, and CSP bl
     const liveRebindEl = createEl(['liveux-captcha']);
     const liveRebindBox = createEl();
     const liveRebindMsg = createEl();
+    let liveRebindMsgText = '';
+    const liveRebindMsgWrites = [];
+    Object.defineProperty(liveRebindMsg, 'textContent', {
+        get: () => liveRebindMsgText,
+        set: (v) => {
+            liveRebindMsgText = String(v);
+            liveRebindMsgWrites.push(liveRebindMsgText);
+        },
+    });
     let liveRebindBoxChildren = [];
     liveRebindBox.replaceChildren = (...nodes) => {
         liveRebindBoxChildren = nodes;
@@ -9576,6 +9605,7 @@ test('Isolated regression tests for dataset throws, prototype chains, and CSP bl
         await new Promise((r) => setTimeout(r, 15));
         assert.equal(liveRebindCtrl._turnstileFailed, false, '#syncLiveModelOnRebind() must clear _turnstileFailed on LiveComponent data-model attach');
         assert.equal(liveRebindCtrl._turnstileMissingError, false, '#syncLiveModelOnRebind() must clear _turnstileMissingError on LiveComponent data-model attach');
+        assert.equal(liveRebindMsgWrites.includes('Please complete captcha'), false, '#syncLiveModelOnRebind() must clear _turnstileMissingError before _onLiveRenderFinished displays errorMissingValue');
         assert.equal(liveRebindMsg.textContent, '', '#syncLiveModelOnRebind() must clear _turnstileMissingError before _onLiveRenderFinished displays errorMissingValue');
         assert.equal(remounted, 1, 'render:finished after attaching data-model must remount Turnstile instead of stranding a blank box');
         assert.equal(liveRebindCtrl._widgetId, 'ts-rebind-1');
@@ -9638,6 +9668,27 @@ test('Isolated regression tests for dataset throws, prototype chains, and CSP bl
             assert.equal(triggeredRebindReset, true, 'turnstile.remove() in #syncLiveModelOnRebind() must trigger reset()');
             assert.equal(raceBoxClears, 0, '#syncLiveModelOnRebind() must bail out after reset() in turnstile.remove() instead of clearing turnstileBoxTarget again');
             assert.equal(raceTokenInputs, 1, '#syncLiveModelOnRebind() must not fire a duplicate input event after reset()');
+
+            // Path 2: reset() triggered during #setToken('', false) inside #syncLiveModelOnRebind() while _mountingTurnstile is true must bail out before re-queueing remount
+            let triggeredSetTokenReset = false;
+            raceTok.dispatchEvent = (evt) => {
+                if (evt?.type === 'input' && !triggeredSetTokenReset) {
+                    triggeredSetTokenReset = true;
+                    raceCtrl.reset();
+                    // Clear the queue flag set by reset() so only a missing post-#setToken resetSeq guard would re-set it to true
+                    raceCtrl._remountTurnstileQueued = false;
+                }
+            };
+            raceCtrl._hadInheritedDataModel = false;
+            raceCtrl._mountingTurnstile = true;
+            raceCtrl._widgetId = null;
+            raceTok.removeAttribute('data-model');
+            raceTok.value = 'tok-for-set-reset';
+            raceRoot.setAttribute('data-model', 'on(change)|*');
+            raceEvtMap.get('render:finished')?.();
+            await new Promise((r) => queueMicrotask(r));
+            assert.equal(triggeredSetTokenReset, true, '#setToken("", false) in #syncLiveModelOnRebind() must trigger reset()');
+            assert.equal(raceCtrl._remountTurnstileQueued, false, '#syncLiveModelOnRebind() must bail out after reset() in #setToken("", false) instead of falling through');
         } finally {
             raceCtrl.disconnect();
         }
@@ -9687,6 +9738,31 @@ test('Isolated regression tests for dataset throws, prototype chains, and CSP bl
         clearCtrl.reset();
         await new Promise((r) => setTimeout(r, 15));
         assert.equal(scriptLoads, 2, 'Removing window.turnstile after load must reload api.js instead of reusing a stale resolved promise');
+
+        // Async onload path must also clear window.__liveuxCaptchaTurnstilePromise in finishResolve()
+        let asyncOnload = null;
+        sandbox.window.turnstile = undefined;
+        sandbox.document.head = {
+            appendChild: (s) => {
+                scriptLoads += 1;
+                asyncOnload = () => {
+                    sandbox.window.turnstile = { render: () => `ts-clr-${scriptLoads}`, remove: () => {} };
+                    s.onload?.();
+                };
+            },
+        };
+        clearCtrl.reset();
+        assert.ok(sandbox.window.__liveuxCaptchaTurnstilePromise !== null, 'Promise must remain cached while async Turnstile script load is pending');
+        asyncOnload();
+        await new Promise((r) => setTimeout(r, 15));
+        assert.equal(scriptLoads, 3);
+        assert.equal(sandbox.window.__liveuxCaptchaTurnstilePromise, null, 'finishResolve() must clear window.__liveuxCaptchaTurnstilePromise on async onload');
+        sandbox.window.turnstile = undefined;
+        clearCtrl.reset();
+        assert.ok(sandbox.window.__liveuxCaptchaTurnstilePromise !== null);
+        asyncOnload();
+        await new Promise((r) => setTimeout(r, 15));
+        assert.equal(scriptLoads, 4, 'Removing window.turnstile after async load must reload api.js instead of reusing a stale resolved promise');
     } finally {
         clearCtrl.disconnect();
         sandbox.window.turnstile = prevTsClear;
