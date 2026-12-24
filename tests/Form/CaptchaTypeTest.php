@@ -3992,7 +3992,6 @@ final class CaptchaTypeTest extends TestCase
                 );
                 foreach ($props as $propKey => $propVal) {
                     if (property_exists($widget, (string) $propKey)) {
-                        /* @phpstan-ignore property.dynamicName */
                         $widget->{$propKey} = $propVal;
                     }
                 }
@@ -4240,7 +4239,6 @@ final class CaptchaTypeTest extends TestCase
             );
             foreach ($props as $propKey => $propVal) {
                 if (property_exists($widget, (string) $propKey)) {
-                    /* @phpstan-ignore property.dynamicName */
                     $widget->{$propKey} = $propVal;
                 }
             }
@@ -4326,7 +4324,6 @@ final class CaptchaTypeTest extends TestCase
             );
             foreach ($props as $propKey => $propVal) {
                 if (property_exists($widget, (string) $propKey)) {
-                    /* @phpstan-ignore property.dynamicName */
                     $widget->{$propKey} = $propVal;
                 }
             }
@@ -4614,6 +4611,48 @@ final class CaptchaTypeTest extends TestCase
             'captcha_inline_challenge' => true,
         ]);
         self::assertSame('on(a)(b)', $capturedLiveModel, 'Double-paren data-model must not be misclassified as a wildcard modifier.');
+    }
+
+    public function testChildForeignPreSubmitAddingCaptchaStillFailsClosed(): void
+    {
+        $altcha = new AltchaService('dynamic-sub-secret', new ArrayAdapter(), 600);
+        $settings = new CaptchaSettings(
+            provider: CaptchaProvider::ALTCHA,
+            altchaDifficulty: 5000,
+            enabledForms: ['dynamic_sub'],
+            honeypotEnabled: true,
+        );
+        $verifier = new CaptchaVerifier(
+            new StaticCaptchaSettingsProvider($settings),
+            $altcha,
+            new TurnstileService(new MockHttpClient()),
+        );
+        $captchaType = new CaptchaType($verifier, new RequestStack());
+        $factory = Forms::createFormFactoryBuilder()
+            ->addExtension(new PreloadedExtension([$captchaType], []))
+            ->addTypeExtension(new CaptchaFormTypeExtension())
+            ->getFormFactory();
+
+        $subBuilder = $factory->createNamedBuilder('sub', FormType::class);
+        $subBuilder->add('title', TextType::class);
+        $subBuilder->addEventListener(\Symfony\Component\Form\FormEvents::PRE_SUBMIT, static function (\Symfony\Component\Form\FormEvent $event): void {
+            $event->getForm()->add('captcha', CaptchaType::class, [
+                'form_code' => 'dynamic_sub',
+                'mapped' => false,
+            ]);
+        });
+
+        $form = $factory->createBuilder(FormType::class)
+            ->add($subBuilder)
+            ->getForm();
+
+        $form->submit([
+            'sub' => [
+                'title' => 'hello',
+            ],
+        ]);
+
+        self::assertFalse($form->isValid(), 'Dynamic CaptchaType added by a child PRE_SUBMIT listener must still fail closed with cleanTreeAt256 fast-path active.');
     }
 
     /**

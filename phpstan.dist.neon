@@ -6,7 +6,6 @@ parameters:
     tmpDir: var/phpstan
     stubFiles:
         - tests/phpstan/FormView.stub
-    reportUnmatchedIgnoredErrors: false
     ignoreErrors:
         # RateLimiterFactoryInterface exists since symfony/rate-limiter 7.3. These errors appear only on the Symfony 6.4 CI matrix.
         -
@@ -14,7 +13,9 @@ parameters:
             paths:
                 - src/Controller/AltchaChallengeController.php
                 - tests/Security/CaptchaSecurityHardeningTest.php
+            reportUnmatched: false
         # PolymorphicCollectionType and EntryTypeProviderInterface exist since symfony/form 8.2. These errors appear only on Symfony 6.4 and 7.4 CI matrices.
         -
             message: '#(PolymorphicCollectionType|EntryTypeProviderInterface)#'
             path: tests/Form/CaptchaTypeTest.php
+            reportUnmatched: false

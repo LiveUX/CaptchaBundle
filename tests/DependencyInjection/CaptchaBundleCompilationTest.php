@@ -1328,7 +1328,6 @@ final class CaptchaBundleCompilationTest extends TestCase
              */
             public function __call(string $name, array $args): mixed
             {
-                /* @phpstan-ignore method.dynamicName */
                 return $this->inner->{$name}(...$args);
             }
         };

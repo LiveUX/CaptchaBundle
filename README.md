@@ -330,7 +330,7 @@ Place `<twig:LiveUX:CaptchaWidget />` inside any `<form>` tag:
 | `class` | `string` | `''` | Extra CSS classes added to the outer wrapper element. |
 | `tokenName` | `string\|null` | `null` | Overrides the hidden token `<input name="...">` (used by `CaptchaType`). |
 | `formAttr` | `string\|null` | `null` | Associates the hidden token and honeypot inputs with an external `<form id="...">` (set automatically when Symfony Form `form_attr` is used). |
-| `renderHoneypot` | `bool` | `true` | Renders the hidden honeypot input when `honeypot_enabled` is `true`. |
+| `renderHoneypot` | `bool` | `true` | Renders the hidden honeypot input when `honeypot_enabled` is `true` (omitted when `liveModel` is set without `honeypotLiveModel`). |
 | `liveModel` | `string\|null` | `null` | Symfony UX LiveComponent property name for the CAPTCHA token. |
 | `honeypotLiveModel` | `string\|null` | `null` | Symfony UX LiveComponent property name for the honeypot value. |
 | `resetToken` | `bool` | `false` | Emits a fresh `resetNonce` so the Stimulus controller resets a spent token. |

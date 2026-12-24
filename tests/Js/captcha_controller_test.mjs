@@ -5723,6 +5723,126 @@ test('Interactive playground index.html cancels in-flight ALTCHA worker solves o
         pgSandbox.window.turnstile = prevTsPg;
     }
 
+    // (l2) Runtime tests for index.html loadTurnstile(): sync/async onload clears promise & reloads after window.turnstile removal, onerror/missing-api/throw cleanup
+    {
+        const loaderMatch = playgroundHtml.match(/(let turnstilePromise = null;[\s\S]*?function loadTurnstile\(\) \{[\s\S]*?\n      \})/);
+        assert.ok(loaderMatch, 'loadTurnstile() block must exist in index.html');
+        let appendedScripts = [];
+        let clearedWatchdogs = 0;
+        let nextAppendBehavior = null;
+        let loadScriptCount = 0;
+        const loaderTimers = new Set();
+        const loaderCtx = {
+            window: {},
+            Promise,
+            Error,
+            document: {
+                createElement: () => {
+                    const s = {
+                        src: '',
+                        async: false,
+                        defer: false,
+                        removed: false,
+                        onload: null,
+                        onerror: null,
+                        remove() {
+                            this.removed = true;
+                        },
+                    };
+                    return s;
+                },
+                head: {
+                    appendChild: (s) => {
+                        loadScriptCount += 1;
+                        appendedScripts.push(s);
+                        nextAppendBehavior?.(s);
+                    },
+                },
+            },
+            setTimeout: (fn) => {
+                const handle = { fn, cleared: false };
+                loaderTimers.add(handle);
+                return handle;
+            },
+            clearTimeout: (h) => {
+                if (h && typeof h === 'object' && !h.cleared) {
+                    h.cleared = true;
+                    clearedWatchdogs += 1;
+                    loaderTimers.delete(h);
+                }
+            },
+        };
+        vm.runInNewContext(loaderMatch[1], loaderCtx);
+
+        // 1. Synchronous onload clears promise so removing window.turnstile reloads api.js
+        nextAppendBehavior = (s) => {
+            loaderCtx.window.turnstile = { id: 'sync-1' };
+            s.onload();
+        };
+        const apiSync1 = await loaderCtx.loadTurnstile();
+        assert.equal(apiSync1.id, 'sync-1');
+        assert.equal(loadScriptCount, 1);
+        assert.equal(vm.runInNewContext('turnstilePromise', loaderCtx), null, 'Sync onload must not leave turnstilePromise cached');
+
+        // 2. Async onload keeps promise while pending, clears it on resolve, and reloads after window.turnstile removal
+        loaderCtx.window.turnstile = undefined;
+        let pendingScript = null;
+        nextAppendBehavior = (s) => {
+            pendingScript = s;
+        };
+        const pAsync = loaderCtx.loadTurnstile();
+        assert.equal(loadScriptCount, 2);
+        assert.ok(vm.runInNewContext('turnstilePromise', loaderCtx) !== null, 'Async load must cache turnstilePromise while pending');
+        loaderCtx.window.turnstile = { id: 'async-2' };
+        pendingScript.onload();
+        assert.equal((await pAsync).id, 'async-2');
+        assert.equal(vm.runInNewContext('turnstilePromise', loaderCtx), null, 'Async onload must clear turnstilePromise');
+
+        // 3. onload without window.turnstile rejects, removes script, and clears promise/watchdog
+        loaderCtx.window.turnstile = undefined;
+        const prevClearedMissing = clearedWatchdogs;
+        nextAppendBehavior = (s) => {
+            s.onload();
+        };
+        await assert.rejects(() => loaderCtx.loadTurnstile(), /No turnstile/);
+        assert.equal(appendedScripts.at(-1).removed, true);
+        assert.equal(vm.runInNewContext('turnstilePromise', loaderCtx), null);
+        assert.equal(clearedWatchdogs, prevClearedMissing + 1);
+
+        // 4. onerror rejects, removes script, and clears promise
+        nextAppendBehavior = (s) => {
+            s.onerror();
+        };
+        await assert.rejects(() => loaderCtx.loadTurnstile(), /Load error/);
+        assert.equal(appendedScripts.at(-1).removed, true);
+        assert.equal(vm.runInNewContext('turnstilePromise', loaderCtx), null);
+
+        // 5. Watchdog timeout rejects, removes script, and clears promise
+        nextAppendBehavior = () => {};
+        const pTimeout = loaderCtx.loadTurnstile();
+        const timerHandle = [...loaderTimers][0];
+        assert.ok(timerHandle, 'Watchdog timer must be scheduled');
+        timerHandle.fn();
+        await assert.rejects(() => pTimeout, /Load timeout/);
+        assert.equal(appendedScripts.at(-1).removed, true);
+        assert.equal(vm.runInNewContext('turnstilePromise', loaderCtx), null);
+
+        // 6. Throwing s.src setter rejects cleanly without leaking promise or watchdog
+        const prevClearedThrow = clearedWatchdogs;
+        loaderCtx.document.createElement = () => ({
+            removed: false,
+            remove() {
+                this.removed = true;
+            },
+            set src(_v) {
+                throw new Error('Trusted Types blocked');
+            },
+        });
+        await assert.rejects(() => loaderCtx.loadTurnstile(), /Trusted Types blocked/);
+        assert.equal(vm.runInNewContext('turnstilePromise', loaderCtx), null);
+        assert.equal(clearedWatchdogs, prevClearedThrow + 1);
+    }
+
     // (m) Double-submitting #demoForm while an ALTCHA PoW solve is in-flight must NOT trigger a false replay_blocked error
     {
         const beforePass = Number(byId.get('metricPass').textContent || '0');
@@ -9770,6 +9890,46 @@ test('Isolated regression tests for dataset throws, prototype chains, and CSP bl
         sandbox.document.createElement = prevCreateClear;
         sandbox.document.head = prevHeadClear;
         sandbox.document.querySelector = prevQsClear;
+    }
+
+    // 2n. Clearing a spent or expired inline-only ALTCHA challenge preserves _inlineChallengeExpired so _onTurboResume() does not throw immediately
+    const prevDocAddExp = sandbox.document.addEventListener;
+    const prevDocRemExp = sandbox.document.removeEventListener;
+    const expDocListeners = new Map();
+    sandbox.document.addEventListener = (t, fn) => expDocListeners.set(t, fn);
+    sandbox.document.removeEventListener = (t) => expDocListeners.delete(t);
+    const expEl = createEl(['liveux-captcha']);
+    const expMsg = createEl();
+    const expCtrl = new sandbox.CaptchaController(expEl);
+    try {
+        expCtrl.providerValue = 'altcha';
+        expCtrl.modeValue = 'auto';
+        expCtrl.hasChallengeUrlValue = false;
+        expCtrl.hasChallengeValue = true;
+        expCtrl.challengeValue = '{"salt":"spent"}';
+        expCtrl.hasMessageTarget = true;
+        expCtrl.messageTarget = expMsg;
+        expCtrl.connect();
+        // Case A: spent inline-only challenge cleared by turbo:before-cache must stay expired across challengeValueChanged('') and turbo:render
+        expCtrl._inlineChallengeSubmitted = true;
+        expDocListeners.get('turbo:before-cache')?.();
+        assert.equal(expCtrl.challengeValue, '');
+        assert.equal(expCtrl._inlineChallengeExpired, true, '#resetForCache() must mark spent inline-only challenge as expired');
+        expCtrl.challengeValueChanged();
+        assert.equal(expCtrl._inlineChallengeExpired, true, 'challengeValueChanged("") must preserve _inlineChallengeExpired');
+        expDocListeners.get('turbo:render')?.();
+        await new Promise((r) => setTimeout(r, 15));
+        assert.equal(expCtrl._altchaError, false, '_onTurboResume() must not auto-solve a cleared spent inline challenge into an error state');
+        assert.equal(expMsg.textContent, '');
+
+        // Case B: a fresh non-empty inline challenge clears _inlineChallengeExpired back to false
+        expCtrl.challengeValue = '{"salt":"fresh"}';
+        expCtrl.challengeValueChanged();
+        assert.equal(expCtrl._inlineChallengeExpired, false, 'Fresh non-empty inline challenge must clear _inlineChallengeExpired');
+    } finally {
+        expCtrl.disconnect();
+        sandbox.document.addEventListener = prevDocAddExp;
+        sandbox.document.removeEventListener = prevDocRemExp;
     }
 
     // 2c. resetNonceValueChanged() preserves serverErrorValue even when reset() triggers #mountTurnstile() on Turnstile

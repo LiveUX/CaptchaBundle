@@ -1073,7 +1073,7 @@ export default class extends Controller {
             this._lastInlineChallenge = nextChallenge;
             this._inlineChallengeUsed = false;
             this._inlineChallengeSubmitted = false;
-            this._inlineChallengeExpired = false;
+            this._inlineChallengeExpired = nextChallenge === '' ? wasInlineExpired : false;
             if (this._disconnected === false && (this.formValue || '').trim() === this._activeFormScope) {
                 this._boundInlineChallenge = nextChallenge;
             }
@@ -2907,10 +2907,14 @@ export default class extends Controller {
             }
         }
 
+        const shouldExpireInline = this._inlineChallengeSubmitted && !this.#hasChallengeEndpoint();
         if (this._inlineChallengeSubmitted || (provider === 'altcha' && this.#hasChallengeEndpoint())) {
             // Prevent Turbo Drive back-button snapshots from re-solving an already-spent inline challenge.
             this.challengeValue = '';
             elRemoveAttr(this.element, 'data-liveux--captcha-challenge-value');
+            if (shouldExpireInline) {
+                this._inlineChallengeExpired = true;
+            }
         }
         if (provider === 'altcha' || this.#hasAltchaTargets()) {
             this.#setAltchaState('idle', this.labelIdleValue, this.statusIdleValue);

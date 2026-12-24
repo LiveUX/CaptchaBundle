@@ -8,6 +8,8 @@ use LiveUX\CaptchaBundle\EventSubscriber\LiveComponentRenderSubscriber;
 use LiveUX\CaptchaBundle\Form\CaptchaType;
 use LiveUX\CaptchaBundle\Service\CaptchaVerifier;
 use Symfony\Component\Form\AbstractTypeExtension;
+use Symfony\Component\Form\Extension\Core\EventListener\ResizeFormListener;
+use Symfony\Component\Form\Extension\Core\EventListener\TrimListener;
 use Symfony\Component\Form\Extension\Core\Type\CollectionType;
 use Symfony\Component\Form\Extension\Core\Type\FormType;
 use Symfony\Component\Form\Form;
@@ -48,6 +50,8 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
      *     wipedCaptchaNodes: array<int, \WeakReference<FormInterface>>,
      *     hasSentinels: bool,
      *     maxSentinelDepth: int,
+     *     cleanTreeAt256: bool,
+     *     hadForeignPreSubmit: bool,
      * }>
      */
     private static ?\WeakMap $capturedRootState = null;
@@ -55,6 +59,10 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
      * @var ?\WeakMap<FormBuilderInterface, true>
      */
     private static ?\WeakMap $initializedBuilders = null;
+    /**
+     * @var ?\WeakMap<object, true>
+     */
+    private static ?\WeakMap $ownPreSubmitListeners = null;
     /**
      * @var ?\WeakMap<FormInterface, array{request: \WeakReference<object>, fields: array<string, array{verifier: \WeakReference<CaptchaVerifier>, value: array{token: string, honeypot: string}}>}>
      */
@@ -108,7 +116,7 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
         if (isset(self::$initializedBuilders[$builder])) {
             // Second pass runs in the CollectionType / PolymorphicCollectionType slot right after ResizeFormListener (priority 0),
             // stripping internal PATCH preservation sentinels recursively before priority (PHP_INT_MIN, 0) listeners and subsequent priority-0 listeners on allow_delete: true collections see them.
-            $builder->addEventListener(FormEvents::PRE_SUBMIT, static function (FormEvent $event): void {
+            $stripSentinelListener = static function (FormEvent $event): void {
                 if (self::$preserveSentinel === null) {
                     return;
                 }
@@ -133,10 +141,12 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
                 if ($patched) {
                     $event->setData($data);
                 }
-            }, 0);
+            };
+            self::registerOwnPreSubmitListener($stripSentinelListener);
+            $builder->addEventListener(FormEvents::PRE_SUBMIT, $stripSentinelListener, 0);
 
             // Re-insert stripped nested sentinels just before child forms submit so inner ResizeFormListener keeps non-CAPTCHA siblings.
-            $builder->addEventListener(FormEvents::PRE_SUBMIT, static function (FormEvent $event): void {
+            $restoreSentinelListener = static function (FormEvent $event): void {
                 $form = $event->getForm();
                 if (self::$preserveSentinel === null || self::$deferredNestedSentinels === null || !isset(self::$deferredNestedSentinels[$form])) {
                     return;
@@ -150,7 +160,9 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
                 if (self::restoreDeferredNestedSentinels($form, $data, $nestedPaths, self::$preserveSentinel)) {
                     $event->setData($data);
                 }
-            }, \PHP_INT_MIN);
+            };
+            self::registerOwnPreSubmitListener($restoreSentinelListener);
+            $builder->addEventListener(FormEvents::PRE_SUBMIT, $restoreSentinelListener, \PHP_INT_MIN);
 
             return;
         }
@@ -163,13 +175,21 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
         $rawHoneypotField = $this->rawHoneypotField;
 
         // Record initial CaptchaType presence before priority-0 user PRE_SUBMIT listeners run (e.g. a draft button removing CaptchaType).
-        $builder->addEventListener(FormEvents::PRE_SUBMIT, static function (FormEvent $event): void {
+        $preSubmit256 = static function (FormEvent $event): void {
             $form = $event->getForm();
             $root = self::resolveSubmitRoot($form);
             if ($root !== $form) {
+                $map = self::rootStateMap();
+                $entry = $map[$root] ?? null;
+                if ($entry !== null && !$entry['hadForeignPreSubmit'] && self::hasForeignPreSubmitListener($form)) {
+                    $entry['hadForeignPreSubmit'] = true;
+                    $map[$root] = $entry;
+                }
+                if ($entry !== null && $entry['cleanTreeAt256'] && !$entry['hadForeignPreSubmit']) {
+                    return;
+                }
                 // Record regardless of priority-256 data so later PRE_SUBMIT listeners wiping the collection still fail closed.
                 if (self::isResizableCollectionWithDelete($form) && self::hasEnabledCaptchaDescendant($form, false)) {
-                    $map = self::rootStateMap();
                     $entry = $map[$root] ?? self::defaultRootStateEntry();
                     $entry['wipedCaptchaNodes'][spl_object_id($form)] = \WeakReference::create($form);
                     $map[$root] = $entry;
@@ -199,20 +219,29 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
             $discardCache = $hitProbeBudget || $hitTypeLimit;
             $entry['probedTypes'] = $discardCache ? [] : $probedTypes;
             $entry['probedObjects'] = $discardCache ? [] : $probedObjects;
-            if (self::isResizableCollectionWithDelete($form) && self::hasEnabledCaptchaDescendant($form, false)) {
+            $cleanTree = !$hadCaptcha && !$hitDepthLimit && !$hitProbeBudget && !$hitTypeLimit;
+            $entry['cleanTreeAt256'] = $cleanTree;
+            $entry['hadForeignPreSubmit'] = self::hasForeignPreSubmitListener($form);
+            if (!$cleanTree && self::isResizableCollectionWithDelete($form) && self::hasEnabledCaptchaDescendant($form, false)) {
                 $entry['wipedCaptchaNodes'][spl_object_id($form)] = \WeakReference::create($form);
             }
             $map[$form] = $entry;
-        }, 256);
+        };
+        self::registerOwnPreSubmitListener($preSubmit256);
+        $builder->addEventListener(FormEvents::PRE_SUBMIT, $preSubmit256, 256);
 
         // Also record resizable collections at priority 0 (registered in FormType extension before CollectionType's ResizeFormListener and after all priority 1..255 listeners).
-        $builder->addEventListener(FormEvents::PRE_SUBMIT, static function (FormEvent $event) use ($serverParams): void {
+        $preSubmit0 = static function (FormEvent $event) use ($serverParams): void {
             $form = $event->getForm();
             if (!self::isResizableCollectionWithDelete($form)) {
                 return;
             }
             $root = self::resolveSubmitRoot($form);
             $map = self::rootStateMap();
+            $existing = $map[$root] ?? null;
+            if ($existing !== null && $existing['cleanTreeAt256'] && !$existing['hadForeignPreSubmit']) {
+                return;
+            }
             $nodeId = spl_object_id($form);
             $hasEnabledCaptcha = null;
             if (!isset($map[$root]['wipedCaptchaNodes'][$nodeId]) || $map[$root]['wipedCaptchaNodes'][$nodeId]->get() !== $form) {
@@ -250,10 +279,12 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
                 $map[$root] = $entry;
             }
             $event->setData($placeholder);
-        }, 0);
+        };
+        self::registerOwnPreSubmitListener($preSubmit0);
+        $builder->addEventListener(FormEvents::PRE_SUBMIT, $preSubmit0, 0);
 
         // Run at priority -256 so dynamic CaptchaType fields added by user PRE_SUBMIT listeners (priority 0) are also enforced on PATCH.
-        $builder->addEventListener(FormEvents::PRE_SUBMIT, static function (FormEvent $event) use ($serverParams, $tokenField, $honeypotField): void {
+        $preSubmitNeg256 = static function (FormEvent $event) use ($serverParams, $tokenField, $honeypotField): void {
             $form = $event->getForm();
             $data = $event->getData();
             $submitRoot = self::resolveSubmitRoot($form);
@@ -311,7 +342,11 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
                 $hitTypeLimit = false;
                 $cycleDeps = [];
                 $hitDepthLimit = false;
-                $hasCaptchaNow = $hadInitially || self::isCaptchaOrHasDescendant($form, true, $probedTypes, $hitDepthLimit, 0, $probedObjects, $activeKeys, $cycleDeps, $probedCycleDeps, $activeTypeCounts, $probeCount, $hitProbeBudget, $hitTypeLimit);
+                $knownCleanTree = $existingEntry !== null && $existingEntry['cleanTreeAt256'] && !$existingEntry['hadForeignPreSubmit'];
+                $hasCaptchaNow = $hadInitially || (
+                    !$knownCleanTree
+                    && self::isCaptchaOrHasDescendant($form, true, $probedTypes, $hitDepthLimit, 0, $probedObjects, $activeKeys, $cycleDeps, $probedCycleDeps, $activeTypeCounts, $probeCount, $hitProbeBudget, $hitTypeLimit)
+                );
                 $capturedHoneypot = '';
                 $hasPrimaryAux = false;
                 $primaryAux = '';
@@ -378,7 +413,7 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
                 }
                 $keepProbeMemo = $hasCompoundChild && !$hitProbeBudget && !$hitTypeLimit;
 
-                if ($hasCaptchaNow || $capturedHoneypot !== '' || $hasAuxToken || $foundAuxKey || $wipedCaptchaNodes !== [] || ($existingEntry['hasSentinels'] ?? false) || $keepProbeMemo) {
+                if ($hasCaptchaNow || $capturedHoneypot !== '' || $hasAuxToken || $foundAuxKey || $wipedCaptchaNodes !== [] || ($existingEntry['hasSentinels'] ?? false) || $keepProbeMemo || $knownCleanTree) {
                     $map[$form] = [
                         'honeypot' => $capturedHoneypot,
                         'honeypotField' => $honeypotField,
@@ -397,6 +432,8 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
                         'wipedCaptchaNodes' => $wipedCaptchaNodes,
                         'hasSentinels' => $existingEntry['hasSentinels'] ?? false,
                         'maxSentinelDepth' => $existingEntry['maxSentinelDepth'] ?? 0,
+                        'cleanTreeAt256' => $knownCleanTree && !$hasCaptchaNow,
+                        'hadForeignPreSubmit' => $existingEntry['hadForeignPreSubmit'] ?? false,
                     ];
                 } else {
                     unset($map[$form]);
@@ -404,6 +441,9 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
             } elseif (!$isSubmitRoot) {
                 $map = self::rootStateMap();
                 $rootEntry = $map[$submitRoot] ?? null;
+                if ($rootEntry !== null && $rootEntry['cleanTreeAt256'] && !$rootEntry['hadForeignPreSubmit']) {
+                    return;
+                }
                 if ($rootEntry === null || (!$rootEntry['hadCaptchaAtPreSubmit'] && !$rootEntry['hadCaptchaMounted'])) {
                     $probedTypes = $rootEntry['probedTypes'] ?? [];
                     $probedObjects = $rootEntry['probedObjects'] ?? [];
@@ -484,7 +524,9 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
             if ($patched) {
                 $event->setData($data);
             }
-        }, -256);
+        };
+        self::registerOwnPreSubmitListener($preSubmitNeg256);
+        $builder->addEventListener(FormEvents::PRE_SUBMIT, $preSubmitNeg256, -256);
 
         // Run before ValidationListener (priority 0) and POST_VALIDATE so deferred extraData cleanup and orphan honeypot errors
         // take effect before FormValidator and PasswordHasherListener inspect root form validity.
@@ -507,7 +549,10 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
                 || $state['spentTokens'] !== []
                 || $state['childErrors'] !== []
                 || $state['wipedCaptchaNodes'] !== []
-            )) || self::hasEnabledCaptchaDescendant($form, false);
+            )) || (
+                !($state !== null && $state['cleanTreeAt256'] && !$state['hadForeignPreSubmit'])
+                && self::hasEnabledCaptchaDescendant($form, false)
+            );
             if (!$hasCaptcha) {
                 unset($map[$form]);
 
@@ -620,6 +665,8 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
      *     wipedCaptchaNodes: array<int, \WeakReference<FormInterface>>,
      *     hasSentinels: bool,
      *     maxSentinelDepth: int,
+     *     cleanTreeAt256: bool,
+     *     hadForeignPreSubmit: bool,
      * } $state
      */
     private static function enforceUnhandledRootHoneypot(
@@ -909,6 +956,8 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
      *     wipedCaptchaNodes: array<int, \WeakReference<FormInterface>>,
      *     hasSentinels: bool,
      *     maxSentinelDepth: int,
+     *     cleanTreeAt256: bool,
+     *     hadForeignPreSubmit: bool,
      * }
      */
     private static function defaultRootStateEntry(): array
@@ -931,6 +980,8 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
             'wipedCaptchaNodes' => [],
             'hasSentinels' => false,
             'maxSentinelDepth' => 0,
+            'cleanTreeAt256' => false,
+            'hadForeignPreSubmit' => false,
         ];
     }
 
@@ -953,6 +1004,8 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
      *     wipedCaptchaNodes: array<int, \WeakReference<FormInterface>>,
      *     hasSentinels: bool,
      *     maxSentinelDepth: int,
+     *     cleanTreeAt256: bool,
+     *     hadForeignPreSubmit: bool,
      * }>
      */
     private static function rootStateMap(): \WeakMap
@@ -977,6 +1030,8 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
              *     wipedCaptchaNodes: array<int, \WeakReference<FormInterface>>,
              *     hasSentinels: bool,
              *     maxSentinelDepth: int,
+             *     cleanTreeAt256: bool,
+             *     hadForeignPreSubmit: bool,
              * }> $map
              */
             $map = new \WeakMap();
@@ -984,6 +1039,37 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
         }
 
         return self::$capturedRootState;
+    }
+
+    private static function registerOwnPreSubmitListener(\Closure $listener): void
+    {
+        if (self::$ownPreSubmitListeners === null) {
+            /** @var \WeakMap<object, true> $listeners */
+            $listeners = new \WeakMap();
+            self::$ownPreSubmitListeners = $listeners;
+        }
+        self::$ownPreSubmitListeners[$listener] = true;
+    }
+
+    private static function hasForeignPreSubmitListener(FormInterface $form): bool
+    {
+        foreach ($form->getConfig()->getEventDispatcher()->getListeners(FormEvents::PRE_SUBMIT) as $listener) {
+            if (is_object($listener) && self::$ownPreSubmitListeners !== null && self::$ownPreSubmitListeners->offsetExists($listener)) {
+                continue;
+            }
+            if (
+                is_array($listener)
+                && $listener[1] === 'preSubmit'
+                && is_object($listener[0])
+                && ($listener[0]::class === ResizeFormListener::class || $listener[0]::class === TrimListener::class)
+            ) {
+                continue;
+            }
+
+            return true;
+        }
+
+        return false;
     }
 
     private static function preserveEntrySentinel(): object
