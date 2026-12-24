@@ -339,10 +339,6 @@ function loadTurnstileScript() {
                 const rawTargetNonce = (typeof targetScript.nonce === 'string' && targetScript.nonce !== '')
                     ? targetScript.nonce
                     : (getUnclobberedMethod(targetScript, 'getAttribute', elemProto)?.call(targetScript, 'nonce') || '');
-                if (typeof rawTargetNonce === 'string' && rawTargetNonce !== '') {
-                    inheritedNonce = rawTargetNonce;
-                    lastTurnstileNonce = rawTargetNonce;
-                }
                 let targetState;
                 try {
                     targetState = getSafeDataset(targetScript)?.liveuxTurnstile;
@@ -357,6 +353,12 @@ function loadTurnstileScript() {
                 if (targetState !== 'loading' && !stillLoadingServerScript) {
                     staleScript = targetScript;
                     targetScript = null;
+                    if (targetState !== 'error' && typeof rawTargetNonce === 'string' && rawTargetNonce !== '') {
+                        inheritedNonce = rawTargetNonce;
+                    }
+                } else if (typeof rawTargetNonce === 'string' && rawTargetNonce !== '') {
+                    inheritedNonce = rawTargetNonce;
+                    lastTurnstileNonce = rawTargetNonce;
                 }
             }
 
@@ -409,12 +411,26 @@ function loadTurnstileScript() {
                 // ignore dataset errors so script loading still proceeds
             }
             let cspNonce = inheritedNonce;
+            const isErroredTurnstileScript = (candidate) => {
+                if (!candidate || candidate === staleScript) {
+                    return true;
+                }
+                try {
+                    return getSafeDataset(candidate)?.liveuxTurnstile === 'error';
+                } catch {
+                    return false;
+                }
+            };
             if (!cspNonce) {
-                const rawScripts = docCall('querySelectorAll', docProto, 'script') || getDocProp('scripts');
+                const queriedScripts = docCall('querySelectorAll', docProto, 'script');
+                const rawScripts = (queriedScripts && (typeof queriedScripts.length !== 'number' || queriedScripts.length > 0))
+                    ? queriedScripts
+                    : getDocProp('scripts');
                 if (rawScripts && typeof rawScripts[Symbol.iterator] === 'function') {
                     for (const existingScript of rawScripts) {
                         if (
                             existingScript
+                            && !isErroredTurnstileScript(existingScript)
                             && (!existingScript.tagName || String(existingScript.tagName).toUpperCase() === 'SCRIPT')
                             && typeof existingScript.nonce === 'string'
                             && existingScript.nonce !== ''
@@ -426,10 +442,29 @@ function loadTurnstileScript() {
                 }
             }
             if (!cspNonce) {
-                const nonceScript = docCall('querySelector', docProto, 'script[nonce]');
-                const scriptNonce = (nonceScript && typeof nonceScript.nonce === 'string' && nonceScript.nonce !== '')
-                    ? nonceScript.nonce
-                    : (getUnclobberedMethod(nonceScript, 'getAttribute', elemProto)?.call(nonceScript, 'nonce') || '');
+                let scriptNonce = '';
+                const nonceScripts = docCall('querySelectorAll', docProto, 'script[nonce]');
+                if (nonceScripts && typeof nonceScripts[Symbol.iterator] === 'function' && (typeof nonceScripts.length !== 'number' || nonceScripts.length > 0)) {
+                    for (const candidate of nonceScripts) {
+                        if (isErroredTurnstileScript(candidate)) {
+                            continue;
+                        }
+                        const val = (typeof candidate.nonce === 'string' && candidate.nonce !== '')
+                            ? candidate.nonce
+                            : (getUnclobberedMethod(candidate, 'getAttribute', elemProto)?.call(candidate, 'nonce') || '');
+                        if (typeof val === 'string' && val !== '') {
+                            scriptNonce = val;
+                            break;
+                        }
+                    }
+                } else {
+                    const nonceScript = docCall('querySelector', docProto, 'script[nonce]');
+                    if (nonceScript && !isErroredTurnstileScript(nonceScript)) {
+                        scriptNonce = (typeof nonceScript.nonce === 'string' && nonceScript.nonce !== '')
+                            ? nonceScript.nonce
+                            : (getUnclobberedMethod(nonceScript, 'getAttribute', elemProto)?.call(nonceScript, 'nonce') || '');
+                    }
+                }
                 const metaEl = !scriptNonce ? docCall('querySelector', docProto, 'meta[name="csp-nonce"], meta[property="csp-nonce"]') : null;
                 const metaNonce = getUnclobberedMethod(metaEl, 'getAttribute', elemProto)?.call(metaEl, 'content') || '';
                 cspNonce = (typeof scriptNonce === 'string' && scriptNonce !== '')
@@ -849,9 +884,9 @@ export default class extends Controller {
             }
             if (!this._hasActiveServerError && !this._preserveResetError) {
                 this.#showMessage('');
-                this.element.classList.remove('liveux-captcha--error');
+                elRemoveClass(this.element, 'liveux-captcha--error');
             }
-            this.element.classList.remove(
+            elRemoveClass(this.element, 
                 'liveux-captcha--loading',
                 'liveux-captcha--verified'
             );
@@ -859,7 +894,7 @@ export default class extends Controller {
                 const preserveError = this._hasActiveServerError || this._preserveResetError;
                 this.#setAltchaState('idle', this.labelIdleValue, this.statusIdleValue);
                 if (preserveError) {
-                    this.element.classList.add('liveux-captcha--error');
+                    elAddClass(this.element, 'liveux-captcha--error');
                 }
             }
             this.#setToken('');
@@ -972,6 +1007,9 @@ export default class extends Controller {
                     || this._formChangeSeq !== seq
                     || this._mountGen !== mountGen
                     || (this._resetSeq || 0) !== resetSeq
+                    || this._solvePromise !== null
+                    || this._preserveResetError
+                    || this._altchaError
                 ) {
                     return;
                 }
@@ -981,9 +1019,9 @@ export default class extends Controller {
             }
             if (!this._hasActiveServerError && !this._preserveResetError) {
                 this.#showMessage('');
-                this.element.classList.remove('liveux-captcha--error');
+                elRemoveClass(this.element, 'liveux-captcha--error');
             }
-            this.element.classList.remove(
+            elRemoveClass(this.element, 
                 'liveux-captcha--loading',
                 'liveux-captcha--verified'
             );
@@ -992,7 +1030,7 @@ export default class extends Controller {
                 const preserveErr = this._hasActiveServerError || this._preserveResetError;
                 this.#setAltchaState('idle', this.labelIdleValue, this.statusIdleValue);
                 if (preserveErr) {
-                    this.element.classList.add('liveux-captcha--error');
+                    elAddClass(this.element, 'liveux-captcha--error');
                 }
             }
             this.#setToken('', true);
@@ -1218,19 +1256,19 @@ export default class extends Controller {
             this._hasActiveServerError = Boolean(value);
             if (value) {
                 this._turnstileMissingError = false;
-                this.element.classList.add('liveux-captcha--error');
+                elAddClass(this.element, 'liveux-captcha--error');
                 this.#showMessage(value);
             } else if (!this._preserveResetError) {
                 if (this._turnstileFailed) {
-                    this.element.classList.add('liveux-captcha--error');
+                    elAddClass(this.element, 'liveux-captcha--error');
                     this.#showMessage(this._widgetId !== null ? this.turnstileErrorValue : '');
                 } else if (this._turnstileMissingError) {
-                    this.element.classList.add('liveux-captcha--error');
+                    elAddClass(this.element, 'liveux-captcha--error');
                     this.#showMessage(this.errorMissingValue);
                 } else {
                     this.#showMessage('');
                     if (!this._altchaError) {
-                        this.element.classList.remove('liveux-captcha--error');
+                        elRemoveClass(this.element, 'liveux-captcha--error');
                     }
                 }
             }
@@ -1266,11 +1304,8 @@ export default class extends Controller {
             return resolvedMode;
         }
         if (elementHasClass(this.element, 'liveux-captcha')) {
-            const cl = getUnclobberedProp(this.element, 'classList', typeof Element !== 'undefined' ? Element : null);
-            if (cl && typeof cl.toggle === 'function') {
-                for (const m of ['checkbox', 'compact', 'auto', 'invisible']) {
-                    cl.toggle(`liveux-captcha--mode-${m}`, m === resolvedMode);
-                }
+            for (const m of ['checkbox', 'compact', 'auto', 'invisible']) {
+                elToggleClass(this.element, `liveux-captcha--mode-${m}`, m === resolvedMode);
             }
         }
         return resolvedMode;
@@ -1280,8 +1315,12 @@ export default class extends Controller {
         if (this._disconnected !== false || this._altchaTextRefreshQueued) {
             return;
         }
+        const lifecycleGen = this._lifecycleGen || 0;
         this._altchaTextRefreshQueued = true;
         queueMicrotask(() => {
+            if ((this._lifecycleGen || 0) !== lifecycleGen) {
+                return;
+            }
             this._altchaTextRefreshQueued = false;
             if (this._disconnected || this._cachedForTurbo) {
                 return;
@@ -1634,8 +1673,20 @@ export default class extends Controller {
             if (this._disconnected || this._cachedForTurbo) {
                 return;
             }
+            const liveLifecycleGen = this._lifecycleGen || 0;
+            const liveResetSeq = this._resetSeq || 0;
+            const liveProviderChangeSeq = this._providerChangeSeq || 0;
+            const liveFormChangeSeq = this._formChangeSeq || 0;
+            const isLiveRenderStale = () => (
+                this._disconnected
+                || this._cachedForTurbo
+                || (this._lifecycleGen || 0) !== liveLifecycleGen
+                || (this._resetSeq || 0) !== liveResetSeq
+                || (this._providerChangeSeq || 0) !== liveProviderChangeSeq
+                || (this._formChangeSeq || 0) !== liveFormChangeSeq
+            );
             queueMicrotask(() => {
-                if (this._disconnected || this._cachedForTurbo) {
+                if (isLiveRenderStale()) {
                     return;
                 }
                 this.#revealBody();
@@ -1644,7 +1695,7 @@ export default class extends Controller {
                 this.#syncSkinThemeOverride();
                 this.#syncThemeObserver();
                 this.#tryRebindExternalForm(false);
-                if (this._disconnected || this._cachedForTurbo) {
+                if (isLiveRenderStale()) {
                     return;
                 }
                 this.#syncLiveModelBinding();
@@ -1658,7 +1709,7 @@ export default class extends Controller {
                         && (this.hasServerErrorValue ? (this.serverErrorValue || '') : '') === serverMessage
                     ) {
                         this._hasActiveServerError = true;
-                        this.element.classList.add('liveux-captcha--error');
+                        elAddClass(this.element, 'liveux-captcha--error');
                         this.#showMessage(serverMessage);
                         return true;
                     }
@@ -1698,7 +1749,7 @@ export default class extends Controller {
                             const preserveErr = this._hasActiveServerError || this._preserveResetError;
                             this.#setAltchaState('verified', this.labelVerifiedValue, this.statusVerifiedValue);
                             if (preserveErr) {
-                                this.element.classList.add('liveux-captcha--error');
+                                elAddClass(this.element, 'liveux-captcha--error');
                             }
                         }
                         if (this._tokenExpiresAt === null) {
@@ -1727,7 +1778,7 @@ export default class extends Controller {
                         }
                     }
                     this._lastSolvedToken = candidateToken;
-                    this.element.classList.add('liveux-captcha--verified');
+                    elAddClass(this.element, 'liveux-captcha--verified');
                     return true;
                 };
                 if (this.#isSolvedTokenExpired()) {
@@ -1779,7 +1830,7 @@ export default class extends Controller {
                             if (this._solvePromise !== null || this._mountingTurnstile) {
                                 if (staleCandidateExpired) {
                                     this.#setToken('', true);
-                                    if (this._disconnected || this._cachedForTurbo) {
+                                    if (isLiveRenderStale()) {
                                         return;
                                     }
                                 }
@@ -1788,6 +1839,7 @@ export default class extends Controller {
                                 }
                                 restoreServerErrorIfNeeded();
                             } else {
+                                const expectedReset = liveResetSeq + 1;
                                 const prevSkip = this._skipResetAutoSolve;
                                 this._skipResetAutoSolve = prevSkip || Boolean(serverMessage);
                                 try {
@@ -1795,11 +1847,21 @@ export default class extends Controller {
                                 } finally {
                                     this._skipResetAutoSolve = prevSkip;
                                 }
+                                if (
+                                    this._disconnected
+                                    || this._cachedForTurbo
+                                    || (this._lifecycleGen || 0) !== liveLifecycleGen
+                                    || (this._resetSeq || 0) !== expectedReset
+                                    || (this._providerChangeSeq || 0) !== liveProviderChangeSeq
+                                    || (this._formChangeSeq || 0) !== liveFormChangeSeq
+                                ) {
+                                    return;
+                                }
                                 restoreServerErrorIfNeeded();
                             }
                         } else {
                             if (this._solvePromise !== null) {
-                                this.element.classList.add('liveux-captcha--loading');
+                                elAddClass(this.element, 'liveux-captcha--loading');
                             } else if (
                                 restoreServerErrorIfNeeded()
                                 || this._preserveResetError
@@ -1808,7 +1870,7 @@ export default class extends Controller {
                                 || this._turnstileMissingError
                                 || this._altchaError
                             ) {
-                                this.element.classList.add('liveux-captcha--error');
+                                elAddClass(this.element, 'liveux-captcha--error');
                                 if (!this._hasActiveServerError && !this._preserveResetError && this.#resolvedProvider() === 'turnstile') {
                                     if (this._turnstileFailed) {
                                         this.#showMessage(this._widgetId !== null ? this.turnstileErrorValue : '');
@@ -1832,6 +1894,7 @@ export default class extends Controller {
                             restoreServerErrorIfNeeded();
                         }
                     } else {
+                        const expectedReset = liveResetSeq + 1;
                         const prevSkip = this._skipResetAutoSolve;
                         this._skipResetAutoSolve = prevSkip || Boolean(serverMessage);
                         try {
@@ -1839,10 +1902,20 @@ export default class extends Controller {
                         } finally {
                             this._skipResetAutoSolve = prevSkip;
                         }
+                        if (
+                            this._disconnected
+                            || this._cachedForTurbo
+                            || (this._lifecycleGen || 0) !== liveLifecycleGen
+                            || (this._resetSeq || 0) !== expectedReset
+                            || (this._providerChangeSeq || 0) !== liveProviderChangeSeq
+                            || (this._formChangeSeq || 0) !== liveFormChangeSeq
+                        ) {
+                            return;
+                        }
                         restoreServerErrorIfNeeded();
                     }
                 } else if (this._solvePromise !== null) {
-                    this.element.classList.add('liveux-captcha--loading');
+                    elAddClass(this.element, 'liveux-captcha--loading');
                 } else if (
                     restoreServerErrorIfNeeded()
                     || this._preserveResetError
@@ -1851,7 +1924,7 @@ export default class extends Controller {
                     || this._turnstileMissingError
                     || this._altchaError
                 ) {
-                    this.element.classList.add('liveux-captcha--error');
+                    elAddClass(this.element, 'liveux-captcha--error');
                     if (!this._hasActiveServerError && !this._preserveResetError && this.#resolvedProvider() === 'turnstile') {
                         if (this._turnstileFailed) {
                             this.#showMessage(this._widgetId !== null ? this.turnstileErrorValue : '');
@@ -2074,19 +2147,19 @@ export default class extends Controller {
                             && this.tokenInputTarget.value === this._lastSolvedToken
                             && !this._turnstileFailed
                         ) {
-                            this.element.classList.add('liveux-captcha--verified');
+                            elAddClass(this.element, 'liveux-captcha--verified');
                         } else {
                             let clearedForeignToken = false;
                             if (this.hasTokenInputTarget && this.tokenInputTarget.value !== '') {
                                 clearedForeignToken = true;
-                                this.element.classList.remove('liveux-captcha--verified');
+                                elRemoveClass(this.element, 'liveux-captcha--verified');
                                 this.#setToken('');
-                                if (this._disconnected || this._cachedForTurbo || this.#resolvedProvider() !== 'turnstile') {
+                                if (isMorphStale() || this.#resolvedProvider() !== 'turnstile') {
                                     return;
                                 }
                             }
                             if (((!this.hasTokenInputTarget || this.tokenInputTarget.value === '') && needsSolvedTurnstileReset) || clearedForeignToken) {
-                                this.element.classList.remove('liveux-captcha--verified');
+                                elRemoveClass(this.element, 'liveux-captcha--verified');
                                 const turnstile = getTurnstileApi();
                                 const prevWidgetId = this._widgetId;
                                 if (turnstile && typeof turnstile.reset === 'function') {
@@ -2094,7 +2167,7 @@ export default class extends Controller {
                                     try {
                                         turnstile.reset(prevWidgetId);
                                     } catch {
-                                        if (!this._disconnected && !this._cachedForTurbo && this._mountGen === mountGen && this.#resolvedProvider() === 'turnstile') {
+                                        if (!isMorphStale() && this._mountGen === mountGen && this.#resolvedProvider() === 'turnstile') {
                                             if (this._widgetId === prevWidgetId) {
                                                 this._widgetId = null;
                                                 if (typeof turnstile.remove === 'function') {
@@ -2105,7 +2178,7 @@ export default class extends Controller {
                                                     }
                                                 }
                                             }
-                                            if (!this._disconnected && !this._cachedForTurbo && this._mountGen === mountGen && this.#resolvedProvider() === 'turnstile') {
+                                            if (!isMorphStale() && this._mountGen === mountGen && this.#resolvedProvider() === 'turnstile') {
                                                 void this.#mountTurnstile();
                                             }
                                         }
@@ -2142,7 +2215,7 @@ export default class extends Controller {
                         this.#setAltchaState('idle', this.labelIdleValue, this.statusIdleValue);
                         if (preservedError) {
                             this._hasActiveServerError = true;
-                            this.element.classList.add('liveux-captcha--error');
+                            elAddClass(this.element, 'liveux-captcha--error');
                             this.#showMessage(preservedError);
                         }
                     }
@@ -2169,7 +2242,7 @@ export default class extends Controller {
                             const preserveErr = this._hasActiveServerError;
                             this.#setAltchaState('verified', this.labelVerifiedValue, this.statusVerifiedValue);
                             if (preserveErr) {
-                                this.element.classList.add('liveux-captcha--error');
+                                elAddClass(this.element, 'liveux-captcha--error');
                             }
                         }
                         if (this._tokenExpiresAt === null) {
@@ -2182,10 +2255,10 @@ export default class extends Controller {
                         const preserveErr = this._hasActiveServerError;
                         this.#setAltchaState('idle', this.labelIdleValue, this.statusIdleValue);
                         if (preserveErr) {
-                            this.element.classList.add('liveux-captcha--error');
+                            elAddClass(this.element, 'liveux-captcha--error');
                         }
                         this.#setToken('');
-                        if (this._disconnected || this._cachedForTurbo || this.#resolvedProvider() !== 'altcha') {
+                        if (isMorphStale() || this.#resolvedProvider() !== 'altcha') {
                             return;
                         }
                         if (this._onDomReady === null) {
@@ -2292,7 +2365,7 @@ export default class extends Controller {
             this._turnstileMissingError = false;
             this.#showMessage('');
             if (!this._altchaError && !this._turnstileFailed) {
-                this.element.classList.remove('liveux-captcha--error');
+                elRemoveClass(this.element, 'liveux-captcha--error');
             }
             let mode = this.#resolvedMode();
             if (
@@ -2409,7 +2482,7 @@ export default class extends Controller {
                 }
             } else if (provider === 'turnstile') {
                 this.#forceRevealBody();
-                this.element.classList.add('liveux-captcha--error');
+                elAddClass(this.element, 'liveux-captcha--error');
                 if (this._turnstileFailed) {
                     this._turnstileMissingError = false;
                     this.#showMessage(this._widgetId !== null ? this.turnstileErrorValue : '');
@@ -2491,8 +2564,25 @@ export default class extends Controller {
                     }
                     this.#scheduleTokenExpiry(existingSalt);
                 } else {
+                    const connectLifecycleGen = this._lifecycleGen || 0;
+                    const connectMountGen = this._mountGen || 0;
+                    const connectResetSeq = this._resetSeq || 0;
+                    const connectProviderSeq = this._providerChangeSeq || 0;
+                    const connectFormSeq = this._formChangeSeq || 0;
                     this.#setAltchaState('idle', this.labelIdleValue, this.statusIdleValue);
                     this.#setToken('');
+                    if (
+                        this._disconnected
+                        || this._cachedForTurbo
+                        || (this._lifecycleGen || 0) !== connectLifecycleGen
+                        || (this._mountGen || 0) !== connectMountGen
+                        || (this._resetSeq || 0) !== connectResetSeq
+                        || (this._providerChangeSeq || 0) !== connectProviderSeq
+                        || (this._formChangeSeq || 0) !== connectFormSeq
+                        || this.#resolvedProvider() !== 'altcha'
+                    ) {
+                        return;
+                    }
                 }
             } else if (
                 elementHasClass(this.element, 'liveux-captcha--loading')
@@ -2507,7 +2597,7 @@ export default class extends Controller {
 
         if (!this._disconnected && !this._cachedForTurbo && this.#resolvedProvider() === provider && this.hasServerErrorValue && this.serverErrorValue) {
             this._hasActiveServerError = true;
-            this.element.classList.add('liveux-captcha--error');
+            elAddClass(this.element, 'liveux-captcha--error');
             this.#showMessage(this.serverErrorValue);
         }
     }
@@ -2636,7 +2726,7 @@ export default class extends Controller {
         const initialMountGen = this._mountGen;
         const initialProviderChangeSeq = this._providerChangeSeq || 0;
         this.#showMessage('');
-        this.element.classList.remove(
+        elRemoveClass(this.element, 
             'liveux-captcha--loading',
             'liveux-captcha--verified',
             'liveux-captcha--error'
@@ -2960,7 +3050,7 @@ export default class extends Controller {
             const preserveErr = this._hasActiveServerError || this._preserveResetError;
             this.#setAltchaState('idle', this.labelIdleValue, this.statusIdleValue);
             if (preserveErr) {
-                this.element.classList.add('liveux-captcha--error');
+                elAddClass(this.element, 'liveux-captcha--error');
             }
             this.#setToken('', true);
             if (this._disconnected || this._cachedForTurbo || this.#isDisabled() || this.#resolvedProvider() !== 'altcha') {
@@ -2992,7 +3082,7 @@ export default class extends Controller {
                     const preserveErr = this._hasActiveServerError || this._preserveResetError;
                     this.#setAltchaState('idle', this.labelIdleValue, this.statusIdleValue);
                     if (preserveErr) {
-                        this.element.classList.add('liveux-captcha--error');
+                        elAddClass(this.element, 'liveux-captcha--error');
                     }
                     return false;
                 }
@@ -3028,7 +3118,7 @@ export default class extends Controller {
                     const preserveErr = this._hasActiveServerError || this._preserveResetError;
                     this.#setAltchaState('idle', this.labelIdleValue, this.statusIdleValue);
                     if (preserveErr) {
-                        this.element.classList.add('liveux-captcha--error');
+                        elAddClass(this.element, 'liveux-captcha--error');
                     }
                     return false;
                 }
@@ -3605,7 +3695,11 @@ export default class extends Controller {
             rmAttr?.call(this.element, 'data-liveux-theme-override');
             return;
         }
-        const hostTheme = this.#detectRootComputedTheme() ?? this.#resolveNearestAncestorTheme() ?? 'light';
+        const prefersDark = Boolean(
+            typeof window.matchMedia === 'function'
+            && window.matchMedia('(prefers-color-scheme: dark)')?.matches
+        );
+        const hostTheme = this.#detectRootComputedTheme() ?? this.#resolveNearestAncestorTheme() ?? (prefersDark ? 'dark' : 'light');
         if (hostTheme !== configured) {
             setAttr?.call(this.element, 'data-liveux-theme-override', configured);
         } else {
@@ -3992,7 +4086,7 @@ export default class extends Controller {
                 }
             }
             this._lastSolvedToken = '';
-            this.element.classList.remove('liveux-captcha--verified');
+            elRemoveClass(this.element, 'liveux-captcha--verified');
             if (this.hasTurnstileBoxTarget) {
                 this.turnstileBoxTarget.replaceChildren();
             }
@@ -4221,29 +4315,37 @@ export default class extends Controller {
         // Hidden token inputs do not match :disabled inside <fieldset disabled> (HTML Living Standard),
         // so Turnstile widgets (which lack altchaButtonTarget) must walk ancestor fieldsets explicitly.
         if (!this.hasAltchaButtonTarget) {
+            const elemProto = typeof Element !== 'undefined' ? Element : null;
             let child = this.element;
             let parent = getParentElement(child);
             let depth = 0;
             while (parent && depth < 64) {
-                if (typeof parent.tagName === 'string' && parent.tagName.toUpperCase() === 'FIELDSET') {
+                const parentTag = getUnclobberedProp(parent, 'tagName', elemProto);
+                if (typeof parentTag === 'string' && parentTag.toUpperCase() === 'FIELDSET') {
+                    const hasAttrFn = getUnclobberedMethod(parent, 'hasAttribute', elemProto);
                     const hasDisabledAttr = Boolean(
                         parent.disabled === true
-                        || (typeof parent.hasAttribute === 'function' && parent.hasAttribute('disabled'))
+                        || (hasAttrFn && hasAttrFn.call(parent, 'disabled'))
                     );
                     if (hasDisabledAttr) {
-                        const elemProto = typeof Element !== 'undefined' ? Element : null;
                         let firstLegend = null;
                         const children = getUnclobberedProp(parent, 'children', elemProto);
                         if (children && typeof children[Symbol.iterator] === 'function') {
                             for (const fsChild of children) {
-                                if (fsChild && typeof fsChild.tagName === 'string' && fsChild.tagName.toUpperCase() === 'LEGEND') {
+                                const childTag = getUnclobberedProp(fsChild, 'tagName', elemProto);
+                                if (fsChild && typeof childTag === 'string' && childTag.toUpperCase() === 'LEGEND') {
                                     firstLegend = fsChild;
                                     break;
                                 }
                             }
                         } else {
-                            for (let fsChild = parent.firstElementChild; fsChild; fsChild = fsChild.nextElementSibling) {
-                                if (typeof fsChild.tagName === 'string' && fsChild.tagName.toUpperCase() === 'LEGEND') {
+                            for (
+                                let fsChild = getUnclobberedProp(parent, 'firstElementChild', elemProto);
+                                fsChild;
+                                fsChild = getUnclobberedProp(fsChild, 'nextElementSibling', elemProto)
+                            ) {
+                                const childTag = getUnclobberedProp(fsChild, 'tagName', elemProto);
+                                if (typeof childTag === 'string' && childTag.toUpperCase() === 'LEGEND') {
                                     firstLegend = fsChild;
                                     break;
                                 }
@@ -4283,8 +4385,8 @@ export default class extends Controller {
         }
         this._turnstileFailed = true;
         this._turnstileMissingError = false;
-        this.element.classList.remove('liveux-captcha--verified');
-        this.element.classList.add('liveux-captcha--error');
+        elRemoveClass(this.element, 'liveux-captcha--verified');
+        elAddClass(this.element, 'liveux-captcha--error');
         this.#showMessage('');
         this.#setToken('');
         if (this._disconnected || this._cachedForTurbo || this._mountGen !== gen || this.#resolvedProvider() !== 'turnstile' || !this.hasTurnstileBoxTarget) {
@@ -4310,10 +4412,18 @@ export default class extends Controller {
         this._pendingMorphTurnstileReset = false;
         // Increment mount generation on every mount/remount so stale callbacks from replaced or removed widgets are ignored.
         const gen = (this._mountGen = (this._mountGen || 0) + 1);
+        const resetSeq = this._resetSeq || 0;
         // Clear any browser-restored or pre-reparent token immediately so forms cannot submit a stale token while api.js loads.
-        this.element.classList.remove('liveux-captcha--verified');
+        elRemoveClass(this.element, 'liveux-captcha--verified');
         this.#setToken('');
-        if (this._disconnected || this._cachedForTurbo || this._mountGen !== gen || this.#resolvedProvider() !== 'turnstile' || !this.hasTurnstileBoxTarget) {
+        if (
+            this._disconnected
+            || this._cachedForTurbo
+            || this._mountGen !== gen
+            || (this._resetSeq || 0) !== resetSeq
+            || this.#resolvedProvider() !== 'turnstile'
+            || !this.hasTurnstileBoxTarget
+        ) {
             return;
         }
 
@@ -4327,7 +4437,7 @@ export default class extends Controller {
         this._turnstileFailed = false;
         this._turnstileMissingError = false;
         if (!this._preserveResetError && !this._hasActiveServerError) {
-            this.element.classList.remove('liveux-captcha--error');
+            elRemoveClass(this.element, 'liveux-captcha--error');
             this.#showMessage('');
         }
         const elemProto = typeof Element !== 'undefined' ? Element : null;
@@ -4371,9 +4481,9 @@ export default class extends Controller {
 
             this._turnstileFailed = false;
             this._turnstileMissingError = false;
-            this.element.classList.remove('liveux-captcha--verified');
+            elRemoveClass(this.element, 'liveux-captcha--verified');
             if (!this._preserveResetError && !this._hasActiveServerError) {
-                this.element.classList.remove('liveux-captcha--error');
+                elRemoveClass(this.element, 'liveux-captcha--error');
                 this.#showMessage('');
             }
             this.#setToken('');
@@ -4394,21 +4504,21 @@ export default class extends Controller {
                     if (token) {
                         this._turnstileFailed = false;
                     }
-                    this.element.classList.toggle('liveux-captcha--verified', Boolean(token));
+                    elToggleClass(this.element, 'liveux-captcha--verified', Boolean(token));
                     this.#setToken(token || '');
                 },
                 'expired-callback': () => {
                     if (this._disconnected || this._mountGen !== gen) {
                         return;
                     }
-                    this.element.classList.remove('liveux-captcha--verified');
+                    elRemoveClass(this.element, 'liveux-captcha--verified');
                     this.#setToken('');
                 },
                 'timeout-callback': () => {
                     if (this._disconnected || this._mountGen !== gen) {
                         return;
                     }
-                    this.element.classList.remove('liveux-captcha--verified');
+                    elRemoveClass(this.element, 'liveux-captcha--verified');
                     this.#setToken('');
                 },
                 'error-callback': () => {
@@ -4417,8 +4527,8 @@ export default class extends Controller {
                     }
                     this._turnstileFailed = true;
                     this._turnstileMissingError = false;
-                    this.element.classList.remove('liveux-captcha--verified');
-                    this.element.classList.add('liveux-captcha--error');
+                    elRemoveClass(this.element, 'liveux-captcha--verified');
+                    elAddClass(this.element, 'liveux-captcha--error');
                     this.#showMessage(this.turnstileErrorValue);
                     this.#setToken('');
                 },
@@ -4702,7 +4812,7 @@ export default class extends Controller {
             this._preserveResetError = false;
             this._hasActiveServerError = false;
             this._turnstileMissingError = false;
-            this.element.classList.remove('liveux-captcha--error');
+            elRemoveClass(this.element, 'liveux-captcha--error');
             this.#showMessage('');
         }
         if (

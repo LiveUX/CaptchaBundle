@@ -36,7 +36,7 @@ final class CaptchaExtension extends AbstractExtension
     public static function extractLabelClass(string $html): string
     {
         $trimmed = ltrim($html, " \t\r\n\f");
-        if (preg_match('/^<[a-zA-Z][\w:-]*((?:[ \t\r\n\f]+[^ \t\r\n\f>"\'\/=]+(?:[ \t\r\n\f]*=[ \t\r\n\f]*(?:"[^"]*"|\'[^\']*\'|[^ \t\r\n\f"\'=<>`]+))?)*)[ \t\r\n\f]*\/?>/s', $trimmed, $tagMatch) !== 1) {
+        if (preg_match('/^<[a-zA-Z][\w:-]*((?:[ \t\r\n\f]+[^ \t\r\n\f>"\'\/=]+(?:[ \t\r\n\f]*=[ \t\r\n\f]*(?:"[^"]*"|\'[^\']*\'|[^ \t\r\n\f"\'=<>`]+))?)*+)[ \t\r\n\f]*\/?>/s', $trimmed, $tagMatch) !== 1) {
             return '';
         }
         $attrs = $tagMatch[1];

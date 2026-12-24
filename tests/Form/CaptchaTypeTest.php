@@ -4521,6 +4521,7 @@ final class CaptchaTypeTest extends TestCase
         self::assertSame('my-sq-class', \LiveUX\CaptchaBundle\Twig\CaptchaExtension::extractLabelClass("<label\n data-x=\"a>b\"\n class='my-sq-class\nmy-sq-class'> </label>"));
         self::assertSame('form-label required', \LiveUX\CaptchaBundle\Twig\CaptchaExtension::extractLabelClass('<label data-note="my class=fake" class="form-label required"> </label>'));
         self::assertSame('', \LiveUX\CaptchaBundle\Twig\CaptchaExtension::extractLabelClass('<label title="CSS class=foo"> </label>'));
+        self::assertSame('foo', \LiveUX\CaptchaBundle\Twig\CaptchaExtension::extractLabelClass('<label ' . str_repeat('a="b" ', 4500) . 'class="foo">Hi</label>'), 'Possessive outer regex must handle 4500+ attributes without PCRE2 JIT stack limit failure.');
         self::assertStringContainsString('class="block text-gray-800 required"', $renderThemeLabel('tailwind_2_layout.html.twig', ['required' => true]));
         self::assertStringContainsString('class="font-bold required"', $renderThemeLabel('tailwind_2_layout.html.twig', ['required' => true, 'label_class' => 'font-bold']));
         $twig->render('render_widget_model.html.twig', [

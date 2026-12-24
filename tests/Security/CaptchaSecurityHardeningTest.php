@@ -2879,7 +2879,10 @@ final class CaptchaSecurityHardeningTest extends TestCase
         $envContainer->getCompilerPassConfig()->setOptimizationPasses([]);
         $envContainer->getCompilerPassConfig()->setRemovingPasses([]);
         $envContainer->compile();
-        $this->addToAssertionCount(1);
+        $envRouteMap = $envContainer->getDefinition(LoginCaptchaSubscriber::class)->getArgument('$routeFormMap');
+        self::assertIsArray($envRouteMap);
+        self::assertSame(['/login', '/login/'], array_keys($envRouteMap), 'Distinct raw login_routes keys with %env(...)% value must both be retained.');
+        self::assertSame('login', $envRouteMap['/login']);
 
         // 12. TurnstileService uses non-transitional UTS #46 IDNA mapping (preserving ß and ZWJ)
         if (\function_exists('idn_to_ascii')) {

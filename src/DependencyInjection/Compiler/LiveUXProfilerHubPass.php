@@ -836,7 +836,7 @@ final class LiveUXProfilerHubPass implements CompilerPassInterface
         }
         if (\is_array($spec)) {
             if (isset($spec[0]) && is_string($spec[0])) {
-                return ltrim($spec[0], '?') === 'clearCache';
+                return $spec[0] === 'clearCache';
             }
             $firstKey = array_key_first($spec);
             if (is_string($firstKey)) {

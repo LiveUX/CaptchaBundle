@@ -793,6 +793,7 @@ test('Stimulus controller executes solveAltcha, #setToken, reset, and disconnect
             assert.equal(shCtrl._form, null, 'Shadow DOM form="checkout" must not bind to an unrelated light-DOM <form id="checkout">');
             let shRenderedTheme = null;
             const prevTsSh = sandbox.window.turnstile;
+            try {
             sandbox.window.turnstile = {
                 render: (_b, opts) => {
                     shRenderedTheme = opts.theme;
@@ -810,8 +811,10 @@ test('Stimulus controller executes solveAltcha, #setToken, reset, and disconnect
             shCtrl.themeValueChanged();
             await new Promise((r) => setTimeout(r, 0));
             assert.equal(shRenderedTheme, 'dark', '#resolveTurnstileTheme() must cross ShadowRoot.host to detect enclosing light-DOM dark theme');
-            sandbox.window.turnstile = prevTsSh;
-            shCtrl.disconnect();
+            } finally {
+                sandbox.window.turnstile = prevTsSh;
+                shCtrl.disconnect();
+            }
 
             // Retargeted liveux:captcha:reset inside Shadow DOM: event.target is shadowHost, composedPath()[0] is innerForm
             const innerForm = {
@@ -1876,12 +1879,15 @@ test('Stimulus controller executes solveAltcha, #setToken, reset, and disconnect
 
         // providerValueChanged() must clear stale _widgetId even if window.turnstile is unavailable
         const prevTurnstile = sandbox.window.turnstile;
-        sandbox.window.turnstile = undefined;
-        errCtrl._widgetId = 'stale-widget-id';
-        errCtrl.providerValue = 'disabled';
-        errCtrl.providerValueChanged();
-        assert.equal(errCtrl._widgetId, null, 'providerValueChanged() must clear _widgetId even when window.turnstile is unavailable');
-        sandbox.window.turnstile = prevTurnstile;
+        try {
+            sandbox.window.turnstile = undefined;
+            errCtrl._widgetId = 'stale-widget-id';
+            errCtrl.providerValue = 'disabled';
+            errCtrl.providerValueChanged();
+            assert.equal(errCtrl._widgetId, null, 'providerValueChanged() must clear _widgetId even when window.turnstile is unavailable');
+        } finally {
+            sandbox.window.turnstile = prevTurnstile;
+        }
 
         // #disarmAutoFocusListeners() must clear _focusRoot reference
         const fakeShadowRoot = { addEventListener() {}, removeEventListener() {} };
@@ -4060,6 +4066,8 @@ test('Stimulus controller executes solveAltcha, #setToken, reset, and disconnect
         const origCreateEl = sandbox.document.createElement;
         const origDocHead = sandbox.document.head;
         const origReadyState = sandbox.document.readyState;
+        const origTurnstile = sandbox.window.turnstile;
+        const origTurnstilePromise = sandbox.window.__liveuxCaptchaTurnstilePromise;
         try {
             // (a) Stale pre-existing <script nonce="rAnd0m123"> replaced after readyState="complete" must preserve nonce="rAnd0m123" on replacement <script>
             sandbox.window.turnstile = undefined;
@@ -4206,6 +4214,8 @@ test('Stimulus controller executes solveAltcha, #setToken, reset, and disconnect
             sandbox.document.createElement = origCreateEl;
             sandbox.document.head = origDocHead;
             sandbox.document.readyState = origReadyState;
+            sandbox.window.turnstile = origTurnstile;
+            sandbox.window.__liveuxCaptchaTurnstilePromise = origTurnstilePromise;
         }
     }
 
@@ -6354,32 +6364,35 @@ test('External form_attr rebinds after DOMContentLoaded, theme observer tracks h
 
     // Explicit theme="light" on shadcn subscribes to matchMedia('(prefers-color-scheme: dark)') changes and cleans up on disconnect
     const prevMatchMedia = sandbox.matchMedia;
-    const mqListeners = new Set();
-    sandbox.matchMedia = () => ({
-        matches: false,
-        addEventListener: (_t, fn) => mqListeners.add(fn),
-        removeEventListener: (_t, fn) => mqListeners.delete(fn),
-    });
     const prevComputedBg = computedBg;
-    computedBg = '#ffffff';
+    const mqListeners = new Set();
     const mqWidget = createEl(['liveux-captcha', 'liveux-captcha--skin-shadcn']);
     const mqCtrl = new sandbox.CaptchaController(mqWidget);
-    mqCtrl.providerValue = 'altcha';
-    mqCtrl.hasThemeValue = true;
-    mqCtrl.themeValue = 'light';
-    mqCtrl.modeValue = 'checkbox';
-    mqCtrl.connect();
-    assert.equal(mqWidget.getAttribute('data-liveux-theme-override'), null);
-    assert.equal(mqListeners.size, 1, 'Must subscribe to prefers-color-scheme change events');
-    computedBg = '#09090b';
-    for (const fn of mqListeners) {
-        fn();
+    try {
+        sandbox.matchMedia = () => ({
+            matches: false,
+            addEventListener: (_t, fn) => mqListeners.add(fn),
+            removeEventListener: (_t, fn) => mqListeners.delete(fn),
+        });
+        computedBg = '#ffffff';
+        mqCtrl.providerValue = 'altcha';
+        mqCtrl.hasThemeValue = true;
+        mqCtrl.themeValue = 'light';
+        mqCtrl.modeValue = 'checkbox';
+        mqCtrl.connect();
+        assert.equal(mqWidget.getAttribute('data-liveux-theme-override'), null);
+        assert.equal(mqListeners.size, 1, 'Must subscribe to prefers-color-scheme change events');
+        computedBg = '#09090b';
+        for (const fn of mqListeners) {
+            fn();
+        }
+        assert.equal(mqWidget.getAttribute('data-liveux-theme-override'), 'light', 'OS dark mode toggle must add data-liveux-theme-override="light"');
+    } finally {
+        mqCtrl.disconnect();
+        computedBg = prevComputedBg;
+        sandbox.matchMedia = prevMatchMedia;
     }
-    assert.equal(mqWidget.getAttribute('data-liveux-theme-override'), 'light', 'OS dark mode toggle must add data-liveux-theme-override="light"');
-    mqCtrl.disconnect();
     assert.equal(mqListeners.size, 0, 'disconnect() must unsubscribe matchMedia listener');
-    computedBg = prevComputedBg;
-    sandbox.matchMedia = prevMatchMedia;
 
     // Pending _resetCheckTimer must be cancelled by explicit reset() and providerValueChanged()
     const timerWidget = createEl(['liveux-captcha']);
@@ -9183,71 +9196,153 @@ test('Isolated regression tests for dataset throws, prototype chains, and CSP bl
             throw new Error('dataset denied');
         },
     });
-    sandbox.document.querySelector = () => null;
-    sandbox.document.createElement = () => throwingScript;
-    sandbox.document.head = {
-        appendChild: (s) => {
-            sandbox.window.turnstile = {
-                render: () => 'ts-throwing-ds',
-                remove: () => {},
-            };
-            s.onload?.();
-        },
-    };
+    const prevQsDs = sandbox.document.querySelector;
+    const prevCreateDs = sandbox.document.createElement;
+    const prevHeadDs = sandbox.document.head;
+    const prevReadyDs = sandbox.document.readyState;
+    const prevTsDs = sandbox.window.turnstile;
+    const prevPromDs = sandbox.window.__liveuxCaptchaTurnstilePromise;
     const dsEl = createEl(['liveux-captcha']);
     const dsBox = createEl();
     const dsCtrl = new sandbox.CaptchaController(dsEl);
-    dsCtrl.providerValue = 'turnstile';
-    dsCtrl.hasSiteKeyValue = true;
-    dsCtrl.siteKeyValue = '1x00000000000000000000AA';
-    dsCtrl.hasTurnstileBoxTarget = true;
-    dsCtrl.turnstileBoxTarget = dsBox;
-    dsCtrl.connect();
-    await new Promise((r) => setTimeout(r, 10));
-    assert.equal(dsCtrl._widgetId, 'ts-throwing-ds', 'Throwing script.dataset must not prevent loadTurnstileScript() from resolving');
-    dsCtrl.disconnect();
-
-    // 2b. loadTurnstileScript() reuses a pre-existing <script> with a throwing dataset getter without removing it
-    sandbox.window.turnstile = undefined;
-    sandbox.window.__liveuxCaptchaTurnstilePromise = null;
-    sandbox.document.readyState = 'loading';
-    let removedExisting = false;
-    const preLoadListeners = new Map();
-    const existingThrowScript = createEl();
-    existingThrowScript.tagName = 'SCRIPT';
-    existingThrowScript.src = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit';
-    existingThrowScript.parentNode = {
-        removeChild: () => { removedExisting = true; },
-    };
-    existingThrowScript.addEventListener = (type, fn) => preLoadListeners.set(type, fn);
-    Object.defineProperty(existingThrowScript, 'dataset', {
-        get() {
-            throw new Error('dataset getter blocked');
-        },
-    });
-    sandbox.document.querySelector = (sel) => (sel.includes('challenges.cloudflare.com/turnstile') ? existingThrowScript : null);
     const preEl = createEl(['liveux-captcha']);
     const preBox = createEl();
     const preCtrl = new sandbox.CaptchaController(preEl);
-    preCtrl.providerValue = 'turnstile';
-    preCtrl.hasSiteKeyValue = true;
-    preCtrl.siteKeyValue = '1x00000000000000000000AA';
-    preCtrl.hasTurnstileBoxTarget = true;
-    preCtrl.turnstileBoxTarget = preBox;
-    preCtrl.connect();
-    sandbox.window.turnstile = {
-        render: () => 'ts-existing-throw-ds',
-        remove: () => {},
-    };
-    preLoadListeners.get('load')?.();
-    await new Promise((r) => setTimeout(r, 10));
-    assert.equal(removedExisting, false, 'Pre-existing script with throwing dataset getter must not be removed');
-    assert.equal(preCtrl._widgetId, 'ts-existing-throw-ds', 'Pre-existing script with throwing dataset getter must still resolve');
-    preCtrl.disconnect();
-    sandbox.document.readyState = 'complete';
-    sandbox.document.querySelector = () => null;
-    sandbox.window.turnstile = undefined;
-    sandbox.window.__liveuxCaptchaTurnstilePromise = null;
+    try {
+        sandbox.document.querySelector = () => null;
+        sandbox.document.createElement = () => throwingScript;
+        sandbox.document.head = {
+            appendChild: (s) => {
+                sandbox.window.turnstile = {
+                    render: () => 'ts-throwing-ds',
+                    remove: () => {},
+                };
+                s.onload?.();
+            },
+        };
+        dsCtrl.providerValue = 'turnstile';
+        dsCtrl.hasSiteKeyValue = true;
+        dsCtrl.siteKeyValue = '1x00000000000000000000AA';
+        dsCtrl.hasTurnstileBoxTarget = true;
+        dsCtrl.turnstileBoxTarget = dsBox;
+        dsCtrl.connect();
+        await new Promise((r) => setTimeout(r, 10));
+        assert.equal(dsCtrl._widgetId, 'ts-throwing-ds', 'Throwing script.dataset must not prevent loadTurnstileScript() from resolving');
+
+        // 2b. loadTurnstileScript() reuses a pre-existing <script> with a throwing dataset getter without removing it
+        sandbox.window.turnstile = undefined;
+        sandbox.window.__liveuxCaptchaTurnstilePromise = null;
+        sandbox.document.readyState = 'loading';
+        let removedExisting = false;
+        const preLoadListeners = new Map();
+        const existingThrowScript = createEl();
+        existingThrowScript.tagName = 'SCRIPT';
+        existingThrowScript.src = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit';
+        existingThrowScript.parentNode = {
+            removeChild: () => { removedExisting = true; },
+        };
+        existingThrowScript.addEventListener = (type, fn) => preLoadListeners.set(type, fn);
+        Object.defineProperty(existingThrowScript, 'dataset', {
+            get() {
+                throw new Error('dataset getter blocked');
+            },
+        });
+        sandbox.document.querySelector = (sel) => (sel.includes('challenges.cloudflare.com/turnstile') ? existingThrowScript : null);
+        preCtrl.providerValue = 'turnstile';
+        preCtrl.hasSiteKeyValue = true;
+        preCtrl.siteKeyValue = '1x00000000000000000000AA';
+        preCtrl.hasTurnstileBoxTarget = true;
+        preCtrl.turnstileBoxTarget = preBox;
+        preCtrl.connect();
+        sandbox.window.turnstile = {
+            render: () => 'ts-existing-throw-ds',
+            remove: () => {},
+        };
+        preLoadListeners.get('load')?.();
+        await new Promise((r) => setTimeout(r, 10));
+        assert.equal(removedExisting, false, 'Pre-existing script with throwing dataset getter must not be removed');
+        assert.equal(preCtrl._widgetId, 'ts-existing-throw-ds', 'Pre-existing script with throwing dataset getter must still resolve');
+    } finally {
+        dsCtrl.disconnect();
+        preCtrl.disconnect();
+        sandbox.document.readyState = prevReadyDs;
+        sandbox.document.querySelector = prevQsDs;
+        sandbox.document.createElement = prevCreateDs;
+        sandbox.document.head = prevHeadDs;
+        sandbox.window.turnstile = prevTsDs;
+        sandbox.window.__liveuxCaptchaTurnstilePromise = prevPromDs;
+    }
+
+    // 2g. Stale/errored Turnstile <script> carrying an outdated nonce must NOT poison live-DOM nonce lookup or cache
+    const prevReadySt = sandbox.document.readyState;
+    const prevQsSt = sandbox.document.querySelector;
+    const prevCreateSt = sandbox.document.createElement;
+    const prevHeadSt = sandbox.document.head;
+    const prevTsSt = sandbox.window.turnstile;
+    const prevPromSt = sandbox.window.__liveuxCaptchaTurnstilePromise;
+    const stEl = createEl(['liveux-captcha']);
+    const stBox = createEl();
+    const stCtrl = new sandbox.CaptchaController(stEl);
+    try {
+        const staleBadScript = createEl();
+        staleBadScript.tagName = 'SCRIPT';
+        staleBadScript.nonce = 'stale-bad-nonce';
+        staleBadScript.dataset = { liveuxTurnstile: 'error' };
+        let usedNonce = '';
+        sandbox.document.readyState = 'complete';
+        sandbox.window.turnstile = undefined;
+        sandbox.window.__liveuxCaptchaTurnstilePromise = null;
+        sandbox.document.querySelector = (sel) => {
+            if (sel.includes('challenges.cloudflare.com/turnstile')) return staleBadScript;
+            if (sel.includes('meta[name="csp-nonce"]')) return { getAttribute: () => 'fresh-good-nonce' };
+            return null;
+        };
+        const freshEl = createEl();
+        freshEl.tagName = 'SCRIPT';
+        sandbox.document.createElement = () => freshEl;
+        sandbox.document.head = {
+            appendChild: (s) => {
+                usedNonce = s.nonce || '';
+                sandbox.window.turnstile = { render: () => 'ts-fresh-nonce', remove: () => {} };
+                s.onload?.();
+            },
+        };
+        stCtrl.providerValue = 'turnstile';
+        stCtrl.hasSiteKeyValue = true;
+        stCtrl.siteKeyValue = '1x00000000000000000000AA';
+        stCtrl.hasTurnstileBoxTarget = true;
+        stCtrl.turnstileBoxTarget = stBox;
+        stCtrl.connect();
+        await new Promise((r) => setTimeout(r, 10));
+        assert.equal(usedNonce, 'fresh-good-nonce', 'Stale Turnstile script nonce must not override live-DOM meta nonce');
+    } finally {
+        stCtrl.disconnect();
+        sandbox.document.readyState = prevReadySt;
+        sandbox.document.querySelector = prevQsSt;
+        sandbox.document.createElement = prevCreateSt;
+        sandbox.document.head = prevHeadSt;
+        sandbox.window.turnstile = prevTsSt;
+        sandbox.window.__liveuxCaptchaTurnstilePromise = prevPromSt;
+    }
+
+    // 2h. #syncSkinThemeOverride() falls back to prefers-color-scheme: dark when computed background is unparsed/transparent
+    const prevMmDark = sandbox.window.matchMedia;
+    const prevGetCs = sandbox.getComputedStyle;
+    const osEl = createEl(['liveux-captcha', 'liveux-captcha--skin-shadcn']);
+    const osCtrl = new sandbox.CaptchaController(osEl);
+    try {
+        sandbox.window.matchMedia = () => ({ matches: true, addEventListener: () => {}, removeEventListener: () => {} });
+        sandbox.getComputedStyle = () => ({ getPropertyValue: () => '' });
+        osCtrl.providerValue = 'altcha';
+        osCtrl.hasThemeValue = true;
+        osCtrl.themeValue = 'light';
+        osCtrl.connect();
+        assert.equal(osEl.getAttribute('data-liveux-theme-override'), 'light', 'theme="light" under OS dark mode with no computed root bg must set data-liveux-theme-override="light"');
+    } finally {
+        osCtrl.disconnect();
+        sandbox.window.matchMedia = prevMmDark;
+        sandbox.getComputedStyle = prevGetCs;
+    }
 
     // 2c. resetNonceValueChanged() preserves serverErrorValue even when reset() triggers #mountTurnstile() on Turnstile
     const prevTsRn = sandbox.window.turnstile;

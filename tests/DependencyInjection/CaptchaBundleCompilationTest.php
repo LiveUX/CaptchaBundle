@@ -1457,6 +1457,14 @@ final class CaptchaBundleCompilationTest extends TestCase
         $parentContainer->setAlias(CaptchaSettingsProviderInterface::class, 'app.parent_stack');
         (new LiveUXProfilerHubPass())->process($parentContainer);
         self::assertSame([], $parentContainer->getDefinition('app.concrete_parent')->getTag('kernel.reset'), 'Concrete non-stack parent of ChildDefinition stack entry must not be tagged with kernel.reset.');
+
+        // 5. isClearCacheResetSpec() must not strip leading ? from tuple reset specs (matching Symfony ServicesResetter).
+        $isClearSpec = new \ReflectionMethod($pass, 'isClearCacheResetSpec');
+        self::assertTrue($isClearSpec->invoke(null, ['clearCache', true, 'flag']));
+        self::assertFalse($isClearSpec->invoke(null, ['?clearCache', true, 'flag']));
+        self::assertFalse($isClearSpec->invoke(null, ['??clearCache', false, 'flag']));
+        self::assertTrue($isClearSpec->invoke(null, '?clearCache'));
+        self::assertFalse($isClearSpec->invoke(null, '??clearCache'));
     }
 
     private function createBaseContainer(): ContainerBuilder
