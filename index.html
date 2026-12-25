@@ -1393,6 +1393,21 @@
       async function verifyAltchaPayload(payloadBase64, expectedScope) {
         try {
           const decoded = JSON.parse(atob(payloadBase64));
+          if (
+            !decoded
+            || typeof decoded !== 'object'
+            || decoded.algorithm !== 'SHA-256'
+            || typeof decoded.challenge !== 'string'
+            || !/^[0-9a-f]{64}$/.test(decoded.challenge)
+            || typeof decoded.signature !== 'string'
+            || !/^[0-9a-f]{64}$/.test(decoded.signature)
+            || typeof decoded.number !== 'number'
+            || !Number.isInteger(decoded.number)
+            || decoded.number < 0
+            || decoded.number > 200000
+          ) {
+            return { ok: false, reason: 'token_invalid' };
+          }
           const saltMatch = /^[0-9a-f]{24}\?expires=(\d{1,12})(&s=1)?&$/.exec(String(decoded.salt || ''));
           if (!saltMatch) {
             return { ok: false, reason: 'token_invalid' };

@@ -26,7 +26,7 @@ final class CaptchaWidget
     public ?string $tokenName = null;
 
     /**
-     * Associates the hidden token and honeypot inputs with an external <form id="..."> element (for example via Symfony Form form_attr).
+     * Associates the hidden token and honeypot inputs with an external <form id="..."> element (for example via Symfony Form attr['form']).
      */
     public ?string $formAttr = null;
 

@@ -64,6 +64,18 @@ final readonly class AltchaService
         return $this->lockFactory !== null;
     }
 
+    /**
+     * @return array<string, mixed>
+     */
+    public function __debugInfo(): array
+    {
+        /** @var array<string, mixed> $info */
+        $info = get_object_vars($this);
+        $info['derivedHmacKey'] = $this->hasValidSecret ? '[REDACTED]' : '';
+
+        return $info;
+    }
+
     public function hasValidSecret(): bool
     {
         return $this->hasValidSecret;

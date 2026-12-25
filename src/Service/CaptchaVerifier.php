@@ -455,16 +455,25 @@ final readonly class CaptchaVerifier
             if (!is_resource($stream)) {
                 return ['payload' => $jsonForm, 'unreadableJson' => true, 'scannedBag' => $jsonFormBag];
             }
-            $content = stream_get_contents($stream, self::MAX_JSON_BYTES + 1);
+            $peek = stream_get_contents($stream, 4096);
+            if (!is_string($peek)) {
+                return ['payload' => $jsonForm, 'unreadableJson' => true, 'scannedBag' => $jsonFormBag];
+            }
+            if ($peek === '') {
+                return ['payload' => $jsonForm, 'unreadableJson' => false, 'scannedBag' => $jsonFormBag];
+            }
+            $trimmedPeek = ltrim($peek, " \t\r\n");
+            if ($trimmedPeek !== '' && $trimmedPeek[0] !== '{' && $trimmedPeek[0] !== '[') {
+                return ['payload' => $jsonForm, 'unreadableJson' => false, 'scannedBag' => $jsonFormBag];
+            }
+            $remainingBudget = (self::MAX_JSON_BYTES + 1) - strlen($peek);
+            $rest = $remainingBudget > 0 ? stream_get_contents($stream, $remainingBudget) : '';
+            if (!is_string($rest)) {
+                return ['payload' => $jsonForm, 'unreadableJson' => true, 'scannedBag' => $jsonFormBag];
+            }
+            $content = $peek . $rest;
         } catch (\Throwable) {
             return ['payload' => $jsonForm, 'unreadableJson' => true, 'scannedBag' => $jsonFormBag];
-        }
-
-        if (!is_string($content)) {
-            return ['payload' => $jsonForm, 'unreadableJson' => true, 'scannedBag' => $jsonFormBag];
-        }
-        if ($content === '') {
-            return ['payload' => $jsonForm, 'unreadableJson' => false, 'scannedBag' => $jsonFormBag];
         }
 
         $trimmed = ltrim($content, " \t\r\n");

@@ -2,6 +2,14 @@
 
 All notable changes to `liveux/captcha-bundle` will be documented in this file.
 
+## [Unreleased]
+
+### Bug Fixes
+- Preserve explicit non-optional `clearCache` reset specs on `__call()` proxy classes without auto-tagging them, remove unused `$serviceId` in `LiveUXProfilerHubPass::collectPanels()`, redact `$derivedHmacKey` in `AltchaService::__debugInfo()`, and peek the first 4 KB before reading up to 64 KB in `CaptchaVerifier::inspectPotentialJsonBody()`.
+- Re-inject missing enabled-CAPTCHA entries in `CaptchaFormTypeExtension` `PRE_SUBMIT 0` when a priority `> 0` listener rewrites an omitted `allow_delete: true` collection's `null` value during `PATCH`, remove unused probe arrays in `missingCompoundPlaceholder()`, hoist `getSettings()` out of the loop in `hasUnsubmittedEnabledCaptchaDescendant()`, and drop redundant checks/doc wording in `templates/form/captcha_widget.html.twig` and `CaptchaWidget`.
+- Enforce same-origin `http:`/`https:` URLs (rejecting `//`, `/\`, and authority-less schemes) in `#acquireAltchaChallenge()`, validate Turnstile callback tokens strictly (`1..4096` printable ASCII without whitespace), require strict canonical base64 in `#extractSaltFromPayload()`, check for a LiveComponent ancestor before honoring `<form data-model>` in `#hasInheritedDataModel()`, disable Blob Workers after 2 consecutive silent startup timeouts, reuse `TEXT_ENCODER` in `response.text()`, add `position: relative` to `.liveux-captcha__altcha`, and harden `index.html`, `demo/banner.html`, and `demo/index.html`.
+- Add `permissions: contents: read` and `persist-credentials: false` to `.github/workflows/ci.yml`, fix `attr['form']`, `provider: disabled (default)`, and Composer dist-archive GitHub URLs in EN/TR READMEs, fix millisecond `_tokenExpiresAt` values and `Date.now` `try/finally` scoping in `tests/Js/captcha_controller_test.mjs`, and add regression tests across PHP and JS suites.
+
 ## [0.1.2] - 2026-12-24
 
 ### Bug Fixes

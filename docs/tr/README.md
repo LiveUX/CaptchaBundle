@@ -156,7 +156,7 @@ Ardından `config/packages/liveux_captcha.yaml` içinde `rate_limiter: limiter.c
 
 ```yaml
 liveux_captcha:
-    # Aktif sağlayıcı: disabled | altcha | turnstile
+    # Aktif sağlayıcı: disabled (varsayılan) | altcha | turnstile
     provider: altcha
 
     # Opsiyonel: Veritabanından ayar okumak için CaptchaSettingsProviderInterface servis kimliği
@@ -330,7 +330,7 @@ Herhangi bir `<form>` etiketinin içine `<twig:LiveUX:CaptchaWidget />` eklemeni
 | `locale` | `string\|null` | Mevcut istek dili | Widget çevirileri ve Cloudflare Turnstile için kullanılacak dil kodu (ör. `tr`, `en` veya Turnstile için `auto`). |
 | `class` | `string` | `''` | En dıştaki kapsayıcı `<div>` elemanına eklenecek ek CSS sınıfları. |
 | `tokenName` | `string\|null` | `null` | Gizli token `<input name="...">` adını geçersiz kılar (`CaptchaType` tarafından kullanılır). |
-| `formAttr` | `string\|null` | `null` | Gizli token ve honeypot alanlarını form dışındaki bir `<form id="...">` elemanına bağlar (Symfony Form `form_attr` kullanıldığında otomatik atanır). |
+| `formAttr` | `string\|null` | `null` | Gizli token ve honeypot alanlarını form dışındaki bir `<form id="...">` elemanına bağlar (Symfony Form `attr['form']` kullanıldığında otomatik atanır). |
 | `renderHoneypot` | `bool` | `true` | `honeypot_enabled` aktifken gizli honeypot alanını basar (`liveModel` verilip `honeypotLiveModel` verilmediğinde gizlenir). |
 | `liveModel` | `string\|null` | `null` | LiveComponent içindeki token `LiveProp` adı. |
 | `honeypotLiveModel` | `string\|null` | `null` | LiveComponent içindeki honeypot `LiveProp` adı. |

@@ -1596,7 +1596,8 @@ test('Stimulus controller executes solveAltcha, #setToken, reset, and disconnect
     const formListeners = new Map();
     let requestSubmitCount = 0;
     const mockForm = {
-        dataset: { model: 'on(change)|*' },
+        dataset: { controller: 'live', model: 'on(change)|*' },
+        getAttribute: (k) => (k === 'data-controller' ? 'live' : (k === 'data-model' ? 'on(change)|*' : null)),
         addEventListener: (type, fn) => formListeners.set(type, fn),
         removeEventListener: (type) => formListeners.delete(type),
         contains: () => false,
@@ -1605,6 +1606,7 @@ test('Stimulus controller executes solveAltcha, #setToken, reset, and disconnect
         },
     };
     const fastRoot = createElementMock();
+    fastRoot.closest = (sel) => (sel.includes('data-controller') ? mockForm : null);
     const fastToken = createElementMock();
     fastToken.name = 'contact[captcha]';
     fastToken.dataset = {};
@@ -2928,6 +2930,7 @@ test('Stimulus controller executes solveAltcha, #setToken, reset, and disconnect
     const docClobberRoot = createElementMock();
     docClobberRoot.setAttribute('data-liveux-theme', 'auto');
     docClobberRoot.parentElement = innerLiveuxDark;
+    docClobberRoot.closest = (sel) => (sel.includes('data-controller') ? clobberedForm : null);
     const docClobberBox = createElementMock();
     docClobberBox.replaceChildren = () => {};
     const docClobberToken = createElementMock();
@@ -4773,32 +4776,32 @@ test('Stimulus controller executes solveAltcha, #setToken, reset, and disconnect
         const origNow = Date.now;
         const fixedExpires = 1700000010;
         let nowStep = 0;
-        Date.now = () => {
-            nowStep += 1;
-            return nowStep <= 2 ? 1700000009999 : 1700000010000;
-        };
         const boundSalt = `1234567890abcdef12345678?expires=${fixedExpires}&s=1&`;
         const boundCtrl = new sandbox.CaptchaController(createElementMock());
-        boundCtrl.providerValue = 'altcha';
-        boundCtrl.modeValue = 'checkbox';
-        boundCtrl.hasChallengeUrlValue = true;
-        boundCtrl.challengeUrlValue = '/_captcha/altcha-challenge?form=login';
-        boundCtrl.hasTokenInputTarget = true;
-        boundCtrl.tokenInputTarget = createElementMock();
         const prevFetchBound = sandbox.fetch;
-        sandbox.fetch = async () => ({
-            ok: true,
-            headers: { get: (h) => (h.toLowerCase() === 'content-type' ? 'application/json' : null) },
-            text: async () => JSON.stringify({
-                algorithm: 'SHA-256',
-                challenge: crypto.createHash('sha256').update(boundSalt + 2).digest('hex'),
-                maxnumber: 50,
-                salt: boundSalt,
-                signature: signatureHex,
-            }),
-        });
-        boundCtrl.connect();
         try {
+            Date.now = () => {
+                nowStep += 1;
+                return nowStep <= 2 ? 1700000009999 : 1700000010000;
+            };
+            boundCtrl.providerValue = 'altcha';
+            boundCtrl.modeValue = 'checkbox';
+            boundCtrl.hasChallengeUrlValue = true;
+            boundCtrl.challengeUrlValue = '/_captcha/altcha-challenge?form=login';
+            boundCtrl.hasTokenInputTarget = true;
+            boundCtrl.tokenInputTarget = createElementMock();
+            sandbox.fetch = async () => ({
+                ok: true,
+                headers: { get: (h) => (h.toLowerCase() === 'content-type' ? 'application/json' : null) },
+                text: async () => JSON.stringify({
+                    algorithm: 'SHA-256',
+                    challenge: crypto.createHash('sha256').update(boundSalt + 2).digest('hex'),
+                    maxnumber: 50,
+                    salt: boundSalt,
+                    signature: signatureHex,
+                }),
+            });
+            boundCtrl.connect();
             assert.equal(await boundCtrl.solveAltcha(), true);
             assert.equal(boundCtrl._tokenExpiresAt, fixedExpires, 'solveAltcha() and #scheduleTokenExpiry() must share one nowSeconds snapshot');
         } finally {
@@ -6131,6 +6134,7 @@ test('External form_attr rebinds after DOMContentLoaded, theme observer tracks h
     const liveContainer = createEl();
     liveContainer.setAttribute('data-controller', 'live');
     morphWidget.parentElement = liveContainer;
+    morphWidget.closest = (sel) => (sel.includes('data-controller') ? liveContainer : null);
     anonForm.setAttribute('data-model', '*');
     morphToken.name = 'contact[captcha]';
     const dispatchedOnToken = [];
@@ -6289,7 +6293,7 @@ test('External form_attr rebinds after DOMContentLoaded, theme observer tracks h
         signature: 'b'.repeat(64),
     })).toString('base64');
     altSyncCtrl._lastSolvedToken = validPresolvedAltcha;
-    altSyncCtrl._tokenExpiresAt = Date.now() + 300000;
+    altSyncCtrl._tokenExpiresAt = Math.floor(Date.now() / 1000) + 300;
     altSyncToken.setAttribute('value', validPresolvedAltcha);
     const altSyncForm = createEl();
     altSyncForm.tagName = 'FORM';
@@ -6333,7 +6337,9 @@ test('External form_attr rebinds after DOMContentLoaded, theme observer tracks h
     tsInhForm.tagName = 'FORM';
     tsInhForm.id = 'ts_inh_form';
     tsInhForm.setAttribute('id', 'ts_inh_form');
+    tsInhForm.setAttribute('data-controller', 'live');
     tsInhForm.setAttribute('data-model', '*');
+    tsInhWidget.closest = (sel) => (sel.includes('data-controller') ? tsInhForm : null);
     formsById.set('ts_inh_form', tsInhForm);
     tsInhWidget.listeners.get('turbo:morph-element')({ target: tsInhWidget });
     assert.equal(removedInheritedWid, 'wid-old-inh', 'Inherited <form data-model="*"> without dataset.model must still tear down Turnstile');
@@ -10291,7 +10297,7 @@ test('Isolated regression tests for dataset throws, prototype chains, and CSP bl
             lcCtrl.connect();
             lcCtrl._cachedForTurbo = true;
             lcCtrl._lastSolvedToken = 'stale-cached-tok';
-            lcCtrl._tokenExpiresAt = Date.now() + 60000;
+            lcCtrl._tokenExpiresAt = Math.floor(Date.now() / 1000) + 60;
             lcDispatched = 0;
             lcListeners.get('live:connect')?.({ target: lcRoot, detail: { component: { on: () => {}, off: () => {} } } });
             assert.equal(lcDispatched, 0, '_onLiveConnect must return early while _cachedForTurbo is true');
@@ -10340,6 +10346,12 @@ test('Isolated regression tests for dataset throws, prototype chains, and CSP bl
             capturedTsCallback(true);
             assert.equal(cbTok.value, '', 'Non-string truthy Turnstile token must be rejected');
             assert.equal(cbEl.classList.contains('liveux-captcha--verified'), false);
+            capturedTsCallback('  tok\r\n  ');
+            assert.equal(cbTok.value, '', 'Turnstile token with whitespace/control chars must be rejected');
+            assert.equal(cbEl.classList.contains('liveux-captcha--verified'), false);
+            capturedTsCallback('a'.repeat(4097));
+            assert.equal(cbTok.value, '', 'Oversized Turnstile token (>4096) must be rejected');
+            assert.equal(cbEl.classList.contains('liveux-captcha--verified'), false);
             capturedTsCallback('valid-ts-token');
             assert.equal(cbTok.value, 'valid-ts-token');
             assert.equal(cbEl.classList.contains('liveux-captcha--verified'), true);
@@ -10360,5 +10372,85 @@ test('Isolated regression tests for dataset throws, prototype chains, and CSP bl
         assert.match(pgHtml, /callback:\s*\(token\)\s*=>\s*\{[\s\S]{0,180}typeof token !== 'string' \|\| token\.trim\(\) === ''/);
         assert.match(pgHtml, /p\.className = 'liveux-captcha__turnstile-error';\s*p\.setAttribute\('role', 'alert'\);/);
         assert.match(demoHtml, /msg\.className = 'liveux-captcha__turnstile-error';\s*msg\.setAttribute\('role', 'alert'\);/);
+
+        // (e) #acquireAltchaChallenge rejects protocol-relative, backslash-relative, authority-less, and cross-origin challenge URLs
+        const urlEl = createEl(['liveux-captcha']);
+        const urlCtrl = new sandbox.CaptchaController(urlEl);
+        const prevFetchUrl = sandbox.fetch;
+        const prevUrlCtor = sandbox.URL;
+        try {
+            const TestUrl = class extends URL {};
+            TestUrl.createObjectURL = () => 'blob:test';
+            TestUrl.revokeObjectURL = () => {};
+            sandbox.URL = TestUrl;
+            let fetchHit = false;
+            sandbox.fetch = async () => {
+                fetchHit = true;
+                return { ok: true, json: async () => ({}) };
+            };
+            urlCtrl.providerValue = 'altcha';
+            urlCtrl.modeValue = 'checkbox';
+            urlCtrl.hasChallengeUrlValue = true;
+            urlCtrl.connect();
+            for (const badUrl of [
+                '//attacker.example/challenge',
+                '/\\attacker.example/challenge',
+                'https:attacker.example/challenge',
+                'https://attacker.example/challenge',
+            ]) {
+                urlCtrl.reset();
+                urlCtrl.challengeUrlValue = badUrl;
+                assert.equal(await urlCtrl.solveAltcha(), false, `Must reject unsafe challengeUrl: ${badUrl}`);
+            }
+            assert.equal(fetchHit, false);
+        } finally {
+            urlCtrl.disconnect();
+            sandbox.fetch = prevFetchUrl;
+            sandbox.URL = prevUrlCtor;
+        }
+
+        // (f) Non-LiveComponent <form data-model="..."> must not be mutated into a LiveComponent token binding
+        const nonLiveForm = createEl();
+        nonLiveForm.tagName = 'FORM';
+        nonLiveForm.setAttribute('data-model', 'vueModel');
+        const nonLiveEl = createEl(['liveux-captcha']);
+        const nonLiveTok = createEl();
+        nonLiveTok.name = 'contact[captcha]';
+        nonLiveEl.closest = (sel) => (sel === 'form' ? nonLiveForm : null);
+        const nonLiveCtrl = new sandbox.CaptchaController(nonLiveEl);
+        try {
+            nonLiveCtrl.providerValue = 'altcha';
+            nonLiveCtrl.modeValue = 'checkbox';
+            nonLiveCtrl.hasTokenInputTarget = true;
+            nonLiveCtrl.tokenInputTarget = nonLiveTok;
+            nonLiveCtrl.connect();
+            assert.equal(nonLiveTok.hasAttribute('data-model'), false, 'Non-LiveComponent form with data-model must not receive LiveComponent data-model mutation');
+        } finally {
+            nonLiveCtrl.disconnect();
+        }
+
+        // (g) Strict base64 check rejects whitespace-padded / unpadded ALTCHA tokens on connect()
+        const b64Salt = `aabbccddeeff001122334455?expires=${Math.floor(Date.now() / 1000) + 300}&s=1&`;
+        const validB64 = Buffer.from(JSON.stringify({
+            algorithm: 'SHA-256',
+            challenge: 'a'.repeat(64),
+            number: 1,
+            salt: b64Salt,
+            signature: 'b'.repeat(64),
+        })).toString('base64');
+        const b64El = createEl(['liveux-captcha', 'liveux-captcha--verified']);
+        const b64Tok = createEl();
+        b64Tok.value = `  ${validB64}\n`;
+        const b64Ctrl = new sandbox.CaptchaController(b64El);
+        try {
+            b64Ctrl.providerValue = 'altcha';
+            b64Ctrl.modeValue = 'checkbox';
+            b64Ctrl.hasTokenInputTarget = true;
+            b64Ctrl.tokenInputTarget = b64Tok;
+            b64Ctrl.connect();
+            assert.equal(b64Ctrl._lastSolvedToken, '', 'Whitespace-padded non-canonical base64 ALTCHA token must not be accepted on connect()');
+        } finally {
+            b64Ctrl.disconnect();
+        }
     }
 });

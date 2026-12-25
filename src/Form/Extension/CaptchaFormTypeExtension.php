@@ -72,6 +72,10 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
      * @var ?\WeakMap<FormInterface, list<list<int|string>>>
      */
     private static ?\WeakMap $deferredNestedSentinels = null;
+    /**
+     * @var ?\WeakMap<FormInterface, true>
+     */
+    private static ?\WeakMap $nullPatchedCollections = null;
     private static ?object $preserveSentinel = null;
 
     private readonly ServerParams $serverParams;
@@ -190,6 +194,10 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
                     $entry = $map[$root] ?? self::defaultRootStateEntry();
                     $entry['wipedCaptchaNodes'][spl_object_id($form)] = \WeakReference::create($form);
                     $map[$root] = $entry;
+                    if ($event->getData() === null && self::isClearMissingFalse($form)) {
+                        self::$nullPatchedCollections ??= new \WeakMap();
+                        self::$nullPatchedCollections[$form] = true;
+                    }
                 }
 
                 return;
@@ -249,7 +257,12 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
                     $map[$root] = $rootEntry;
                 }
             }
-            if ($event->getData() !== null) {
+            $wasNullPatched = self::$nullPatchedCollections !== null && isset(self::$nullPatchedCollections[$form]);
+            if ($wasNullPatched) {
+                unset(self::$nullPatchedCollections[$form]);
+            }
+            $data = $event->getData();
+            if ($data !== null && !($wasNullPatched && is_array($data))) {
                 return;
             }
             if (
@@ -269,6 +282,19 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
             $emittedSentinel = false;
             $maxSentinelDepth = 0;
             $placeholder = self::missingCompoundPlaceholder($form, $emittedSentinel, $maxSentinelDepth);
+            if ($wasNullPatched && is_array($data)) {
+                $reinjected = false;
+                foreach ($placeholder as $entryKey => $entryPlaceholder) {
+                    if (!array_key_exists($entryKey, $data)) {
+                        $data[$entryKey] = $entryPlaceholder;
+                        $reinjected = true;
+                    }
+                }
+                if (!$reinjected) {
+                    return;
+                }
+                $placeholder = $data;
+            }
             if ($emittedSentinel) {
                 $entry = $map[$root] ?? self::defaultRootStateEntry();
                 $entry['hasSentinels'] = true;
@@ -1119,11 +1145,14 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
         }
 
         $placeholder = [];
-        $probedTypes = [];
-        $probedObjects = [];
-        $hitDepthLimit = false;
         foreach ($child->all() as $entryKey => $entryChild) {
-            if ($entryChild->isDisabled() || !self::isCaptchaOrHasDescendant($entryChild, false, $probedTypes, $hitDepthLimit, 0, $probedObjects)) {
+            if (
+                $entryChild->isDisabled()
+                || (
+                    !self::isCaptchaForm($entryChild)
+                    && (!$entryChild->getConfig()->getCompound() || !self::hasEnabledCaptchaDescendant($entryChild, false))
+                )
+            ) {
                 $placeholder[$entryKey] = self::preserveEntrySentinel();
                 $emittedSentinel = true;
                 $maxSentinelDepth = max($maxSentinelDepth, $depth + 1);
@@ -1472,8 +1501,9 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
         return false;
     }
 
-    private static function hasUnsubmittedEnabledCaptchaDescendant(FormInterface $form, ?CaptchaVerifier $captchaVerifier): bool
+    private static function hasUnsubmittedEnabledCaptchaDescendant(FormInterface $form, ?CaptchaVerifier $captchaVerifier, ?\LiveUX\CaptchaBundle\Model\CaptchaSettings $settings = null): bool
     {
+        $settingsLoaded = $settings !== null;
         foreach ($form->all() as $child) {
             if ($child->isDisabled()) {
                 continue;
@@ -1489,18 +1519,22 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
                     if ($formCode === '') {
                         $formCode = 'default';
                     }
-                    try {
-                        if (!$captchaVerifier->getSettings()->isFormEnabled($formCode)) {
-                            continue;
+                    if (!$settingsLoaded) {
+                        try {
+                            $settings = $captchaVerifier->getSettings();
+                            $settingsLoaded = true;
+                        } catch (\Throwable) {
+                            return true;
                         }
-                    } catch (\Throwable) {
-                        return true;
+                    }
+                    if (!$settings->isFormEnabled($formCode)) {
+                        continue;
                     }
                 }
 
                 return true;
             }
-            if ($child->getConfig()->getCompound() && $child->isSynchronized() && self::hasUnsubmittedEnabledCaptchaDescendant($child, $captchaVerifier)) {
+            if ($child->getConfig()->getCompound() && $child->isSynchronized() && self::hasUnsubmittedEnabledCaptchaDescendant($child, $captchaVerifier, $settings)) {
                 return true;
             }
         }

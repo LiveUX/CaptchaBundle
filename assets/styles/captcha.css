@@ -249,6 +249,7 @@
 
 /* ALTCHA Button / Card (scoped under :where(.liveux-captcha) so skin="unstyled" receives zero visual interference) */
 :where(.liveux-captcha) .liveux-captcha__altcha {
+    position: relative;
     display: flex;
     width: 100%;
     align-items: center;

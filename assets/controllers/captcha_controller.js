@@ -6,6 +6,7 @@ const TEXT_ENCODER = typeof TextEncoder !== 'undefined' ? new TextEncoder() : nu
 const BLOCKED_SUBMIT_EVENTS = new WeakSet();
 const BATCH_SIZE = 64;
 let blobWorkerBlocked = false;
+let silentWorkerTimeouts = 0;
 let lastTurnstileNonce = '';
 
 // Precomputed SHA-256 initial hash values and round constants (avoids recomputing primes per iteration).
@@ -3221,6 +3222,11 @@ export default class extends Controller {
                     settled = true;
                     if (isWorkerError && value === null && !workerAcked && !signal?.aborted) {
                         blobWorkerBlocked = true;
+                    } else if (!isWorkerError && value === null && !workerAcked && !signal?.aborted) {
+                        silentWorkerTimeouts += 1;
+                        if (silentWorkerTimeouts >= 2) {
+                            blobWorkerBlocked = true;
+                        }
                     }
                     if (watchdog !== null) {
                         clearTimeout(watchdog);
@@ -3261,6 +3267,7 @@ export default class extends Controller {
                         const msg = e.data || {};
                         if (msg.ready || msg.progress) {
                             workerAcked = true;
+                            silentWorkerTimeouts = 0;
                             if (watchdog !== null) {
                                 clearTimeout(watchdog);
                             }
@@ -3330,9 +3337,22 @@ export default class extends Controller {
         if (
             endpointUrl === ''
             || /[\x00-\x1f\x7f]/.test(endpointUrl)
-            || (/^[a-z][a-z0-9+.-]*:/i.test(strippedForScheme) && !/^https?:/i.test(strippedForScheme))
+            || strippedForScheme.startsWith('//')
+            || strippedForScheme.startsWith('/\\')
+            || (/^[a-z][a-z0-9+.-]*:/i.test(strippedForScheme) && !/^https?:\/\//i.test(strippedForScheme))
         ) {
             throw new Error('Invalid ALTCHA challenge URL scheme.');
+        }
+        if (typeof URL === 'function' && typeof window !== 'undefined' && window.location && window.location.origin) {
+            let parsedUrl;
+            try {
+                parsedUrl = new URL(endpointUrl, window.location.href || window.location.origin);
+            } catch {
+                throw new Error('Invalid ALTCHA challenge URL.');
+            }
+            if ((parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') || parsedUrl.origin !== window.location.origin) {
+                throw new Error('Invalid ALTCHA challenge URL origin.');
+            }
         }
 
         let fetchUrl = endpointUrl;
@@ -3458,8 +3478,8 @@ export default class extends Controller {
 
             if (typeof response.text === 'function') {
                 const rawText = await response.text();
-                const byteLength = typeof TextEncoder === 'function'
-                    ? new TextEncoder().encode(rawText).byteLength
+                const byteLength = TEXT_ENCODER
+                    ? TEXT_ENCODER.encode(rawText).byteLength
                     : rawText.length;
                 if (byteLength > 16384) {
                     throw new Error('Challenge response exceeded maximum allowed size.');
@@ -3505,7 +3525,14 @@ export default class extends Controller {
     }
 
     #extractSaltFromPayload(payloadBase64) {
-        if (typeof atob !== 'function' || typeof payloadBase64 !== 'string' || payloadBase64 === '' || payloadBase64.length > 4096) {
+        if (
+            typeof atob !== 'function'
+            || typeof payloadBase64 !== 'string'
+            || payloadBase64 === ''
+            || payloadBase64.length > 4096
+            || payloadBase64.length % 4 !== 0
+            || !/^[A-Za-z0-9+/]+={0,2}$/.test(payloadBase64)
+        ) {
             return null;
         }
         try {
@@ -4533,7 +4560,9 @@ export default class extends Controller {
                     if (this._disconnected || this._mountGen !== gen) {
                         return;
                     }
-                    const cleanToken = typeof token === 'string' && token.trim() !== '' ? token : '';
+                    const cleanToken = (typeof token === 'string' && token.length > 0 && token.length <= 4096 && /^[\x21-\x7e]+$/.test(token))
+                        ? token
+                        : '';
                     if (cleanToken !== '') {
                         this._turnstileFailed = false;
                     }
@@ -4669,14 +4698,11 @@ export default class extends Controller {
     }
 
     #hasInheritedDataModel() {
-        if (elementHasDataModel(this._form)) {
-            return true;
-        }
         const liveEl = this.#findLiveElement();
         if (!liveEl) {
             return false;
         }
-        if (elementHasDataModel(liveEl)) {
+        if (elementHasDataModel(this._form) || elementHasDataModel(liveEl)) {
             return true;
         }
         const seen = new Set();

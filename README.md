@@ -10,7 +10,7 @@
   <a href="https://liveux.github.io/CaptchaBundle/"><img src="https://img.shields.io/badge/Playground-Live_Demo-2563EB?style=for-the-badge&logo=googlechrome&logoColor=white" alt="Interactive Live Playground"></a>
   <a href="https://packagist.org/packages/liveux/captcha-bundle"><img src="https://img.shields.io/packagist/v/liveux/captcha-bundle?style=for-the-badge&logo=packagist&logoColor=white&label=Packagist&color=F28D1A" alt="Packagist Version"></a>
   <a href="https://github.com/LiveUX/CaptchaBundle/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/LiveUX/CaptchaBundle/ci.yml?style=for-the-badge&logo=githubactions&logoColor=white&label=CI" alt="CI Status"></a>
-  <a href="docs/tr/README.md"><img src="https://img.shields.io/badge/Docs-T%C3%BCrk%C3%A7e-0EA5E9?style=for-the-badge&logo=readthedocs&logoColor=white" alt="Türkçe Dokümantasyon"></a>
+  <a href="https://github.com/LiveUX/CaptchaBundle/blob/main/docs/tr/README.md"><img src="https://img.shields.io/badge/Docs-T%C3%BCrk%C3%A7e-0EA5E9?style=for-the-badge&logo=readthedocs&logoColor=white" alt="Türkçe Dokümantasyon"></a>
   <a href="https://symfony.com"><img src="https://img.shields.io/badge/Symfony-6.4%20|%207.x%20|%208.x-000000?style=for-the-badge&logo=symfony" alt="Symfony 6.4 | 7.x | 8.x"></a>
   <a href="https://www.php.net"><img src="https://img.shields.io/badge/PHP-8.3%2B-777BB4?style=for-the-badge&logo=php&logoColor=white" alt="PHP 8.3+"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-10B981?style=for-the-badge" alt="MIT License"></a>
@@ -18,15 +18,15 @@
 
 # LiveUX CaptchaBundle
 
-**Languages:** English | [Türkçe](docs/tr/README.md)
+**Languages:** English | [Türkçe](https://github.com/LiveUX/CaptchaBundle/blob/main/docs/tr/README.md)
 
 `LiveUX\CaptchaBundle` adds bot protection to Symfony 6.4, 7.x, and 8.x applications. It combines three protection methods behind one Twig component, one Symfony FormType (`CaptchaType`), one Stimulus controller, and one PHP verifier service.
 
-![LiveUX CaptchaBundle Light Mode Showcase](docs/images/showcase-light.png)
+![LiveUX CaptchaBundle Light Mode Showcase](https://raw.githubusercontent.com/LiveUX/CaptchaBundle/main/docs/images/showcase-light.png)
 
-![LiveUX CaptchaBundle Dark Mode Showcase](docs/images/showcase-dark.png)
+![LiveUX CaptchaBundle Dark Mode Showcase](https://raw.githubusercontent.com/LiveUX/CaptchaBundle/main/docs/images/showcase-dark.png)
 
-![LiveUX CaptchaBundle Cloudflare Turnstile Showcase](docs/images/showcase-turnstile.png)
+![LiveUX CaptchaBundle Cloudflare Turnstile Showcase](https://raw.githubusercontent.com/LiveUX/CaptchaBundle/main/docs/images/showcase-turnstile.png)
 
 ---
 
@@ -156,7 +156,7 @@ Create `config/packages/liveux_captcha.yaml`:
 
 ```yaml
 liveux_captcha:
-    # Active provider: disabled | altcha | turnstile
+    # Active provider: disabled (default) | altcha | turnstile
     provider: altcha
 
     # Optional service ID implementing CaptchaSettingsProviderInterface (for DB settings)
@@ -330,7 +330,7 @@ Place `<twig:LiveUX:CaptchaWidget />` inside any `<form>` tag:
 | `locale` | `string\|null` | Current request locale | Language code used for widget translations and Cloudflare Turnstile (e.g. `en`, `tr`, or `auto` for Turnstile). |
 | `class` | `string` | `''` | Extra CSS classes added to the outer wrapper element. |
 | `tokenName` | `string\|null` | `null` | Overrides the hidden token `<input name="...">` (used by `CaptchaType`). |
-| `formAttr` | `string\|null` | `null` | Associates the hidden token and honeypot inputs with an external `<form id="...">` (set automatically when Symfony Form `form_attr` is used). |
+| `formAttr` | `string\|null` | `null` | Associates the hidden token and honeypot inputs with an external `<form id="...">` (set automatically when Symfony Form `attr['form']` is used). |
 | `renderHoneypot` | `bool` | `true` | Renders the hidden honeypot input when `honeypot_enabled` is `true` (omitted when `liveModel` is set without `honeypotLiveModel`). |
 | `liveModel` | `string\|null` | `null` | Symfony UX LiveComponent property name for the CAPTCHA token. |
 | `honeypotLiveModel` | `string\|null` | `null` | Symfony UX LiveComponent property name for the honeypot value. |

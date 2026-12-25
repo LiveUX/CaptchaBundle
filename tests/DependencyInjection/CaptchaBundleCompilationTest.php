@@ -1563,4 +1563,59 @@ final class CaptchaBundleCompilationTest extends TestCase
         $pass->process($container2);
         self::assertSame([], $container2->getDefinition('app.required_arg_clear')->getTag('kernel.reset'));
     }
+
+    public function testMagicCallProxyPreservesExplicitRequiredClearCacheTagWithoutAutoTagging(): void
+    {
+        $magicProxy = new class {
+            public function getSettings(): CaptchaSettings
+            {
+                return new CaptchaSettings();
+            }
+
+            /**
+             * @param array<mixed> $args
+             */
+            public function __call(string $name, array $args): mixed
+            {
+                return null;
+            }
+        };
+
+        $resetterClass = new class([]) {
+            /**
+             * @param iterable<string, object>                 $services
+             * @param array<string, list<string|array<mixed>>> $methods
+             */
+            public function __construct(
+                public iterable $services,
+                public array $methods = [],
+            ) {
+            }
+        }::class;
+
+        $container = $this->createBaseContainer();
+        $container->register('app.magic_explicit', $magicProxy::class)
+            ->setPublic(true)
+            ->addTag('kernel.reset', ['method' => 'clearCache']);
+        $container->setAlias(CaptchaSettingsProviderInterface::class, 'app.magic_explicit');
+        $container->register('services_resetter', $resetterClass)
+            ->setArguments([
+                new \Symfony\Component\DependencyInjection\Argument\IteratorArgument([
+                    'app.magic_explicit' => new \Symfony\Component\DependencyInjection\Reference('app.magic_explicit'),
+                ]),
+                ['app.magic_explicit' => ['clearCache']],
+            ]);
+
+        (new LiveUXProfilerHubPass())->process($container);
+        $methods = $container->getDefinition('services_resetter')->getArgument(1);
+        self::assertIsArray($methods);
+        self::assertSame(['clearCache'], $methods['app.magic_explicit'] ?? null);
+
+        // Without an explicit tag, __call() proxies must NOT be auto-tagged
+        $container2 = $this->createBaseContainer();
+        $container2->register('app.magic_untagged', $magicProxy::class)->setPublic(true);
+        $container2->setAlias(CaptchaSettingsProviderInterface::class, 'app.magic_untagged');
+        (new LiveUXProfilerHubPass())->process($container2);
+        self::assertSame([], $container2->getDefinition('app.magic_untagged')->getTag('kernel.reset'));
+    }
 }

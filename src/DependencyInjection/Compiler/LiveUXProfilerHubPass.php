@@ -181,7 +181,7 @@ final class LiveUXProfilerHubPass implements CompilerPassInterface
             return;
         }
         $support = $this->classifyClearCacheSupport($container, $serviceId, $definition);
-        if ($support === 'unsupported') {
+        if ($support === 'unsupported' || $support === 'magic') {
             return;
         }
         foreach ($definition->getTag('kernel.reset') as $attrs) {
@@ -423,7 +423,7 @@ final class LiveUXProfilerHubPass implements CompilerPassInterface
             $support = $this->classifyClearCacheSupport($container, $chainId, $chainDef);
             $ownTags = self::lookupSnapshottedResetTags($chainId, $chainDef, $reverseOriginMap, $snapshot);
             $ownNonClearSpecs = $ownTags !== null ? self::convertNonClearResetTagsToSpecs($ownTags, $supportsShutdownSpecs) : null;
-            $clearSpec = $support !== 'unsupported'
+            $clearSpec = ($support !== 'unsupported' && $support !== 'magic')
                 ? self::resolveOwnClearCacheSpec($ownTags, $support, $supportsShutdownSpecs)
                 : null;
 
@@ -435,6 +435,14 @@ final class LiveUXProfilerHubPass implements CompilerPassInterface
                 }
                 if ($clearSpec !== null) {
                     $existingList = self::reconcileClearCacheSpecs($existingList, $clearSpec, $support === 'verified', $ownTags !== null);
+                } elseif ($support === 'magic' && self::hasExplicitRequiredClearCacheTag($ownTags)) {
+                    // Preserve explicit non-optional clearCache specs declared on __call() proxies without keeping collapsed stack specs or auto-tagging them.
+                    $existingList = array_values(array_filter(
+                        $existingList,
+                        static fn (mixed $spec): bool => !self::isClearCacheResetSpec($spec)
+                            || $spec === 'clearCache'
+                            || (\is_array($spec) && ($spec[0] ?? null) === 'clearCache' && ($spec[1] ?? null) === false),
+                    ));
                 } else {
                     $existingList = array_values(array_filter(
                         $existingList,
@@ -685,6 +693,23 @@ final class LiveUXProfilerHubPass implements CompilerPassInterface
 
     /**
      * @param list<array<mixed>>|null $ownTags
+     */
+    private static function hasExplicitRequiredClearCacheTag(?array $ownTags): bool
+    {
+        if ($ownTags === null) {
+            return false;
+        }
+        foreach ($ownTags as $attrs) {
+            if (($attrs['method'] ?? null) === 'clearCache' && ($attrs['on_invalid'] ?? null) !== 'ignore') {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * @param list<array<mixed>>|null $ownTags
      * @param 'verified'|'optional'   $support
      *
      * @return string|array{string, bool, string|null}
@@ -862,7 +887,7 @@ final class LiveUXProfilerHubPass implements CompilerPassInterface
     }
 
     /**
-     * @return 'verified'|'optional'|'unsupported'
+     * @return 'verified'|'optional'|'magic'|'unsupported'
      */
     private function classifyClearCacheSupport(ContainerBuilder $container, string $serviceId, Definition $definition): string
     {
@@ -921,6 +946,10 @@ final class LiveUXProfilerHubPass implements CompilerPassInterface
         }
 
         if (!method_exists($resolvedClass, 'clearCache')) {
+            if (method_exists($resolvedClass, '__call') && (new \ReflectionMethod($resolvedClass, '__call'))->isPublic()) {
+                return 'magic';
+            }
+
             return 'unsupported';
         }
         $method = new \ReflectionMethod($resolvedClass, 'clearCache');
@@ -936,7 +965,7 @@ final class LiveUXProfilerHubPass implements CompilerPassInterface
     private function collectPanels(ContainerBuilder $container, array $envPlaceholders = []): array
     {
         $byId = [];
-        foreach ($container->findTaggedServiceIds(self::PANEL_TAG, true) as $serviceId => $tags) {
+        foreach ($container->findTaggedServiceIds(self::PANEL_TAG, true) as $tags) {
             foreach ($tags as $attrs) {
                 if (!\is_array($attrs)) {
                     continue;

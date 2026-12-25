@@ -4882,6 +4882,49 @@ final class CaptchaTypeTest extends TestCase
         self::assertFalse($form->isValid(), 'Omitted CAPTCHA inside preserved CollectionType entry must still fail closed on PATCH.');
     }
 
+    public function testPriorityPositivePreSubmitRewritingNullCannotBypassPatchOnCollection(): void
+    {
+        $altcha = new AltchaService('null-rewrite-secret', new ArrayAdapter(), 600);
+        $settings = new CaptchaSettings(
+            provider: CaptchaProvider::ALTCHA,
+            altchaDifficulty: 5000,
+            enabledForms: ['contact'],
+            honeypotEnabled: true,
+        );
+        $verifier = new CaptchaVerifier(
+            new StaticCaptchaSettingsProvider($settings),
+            $altcha,
+            new TurnstileService(new MockHttpClient()),
+        );
+        $captchaType = new CaptchaType($verifier, new RequestStack());
+        $factory = Forms::createFormFactoryBuilder()
+            ->addExtension(new PreloadedExtension([$captchaType], []))
+            ->addTypeExtension(new CaptchaFormTypeExtension(captchaVerifier: $verifier))
+            ->getFormFactory();
+
+        $itemsBuilder = $factory->createNamedBuilder('items', \Symfony\Component\Form\Extension\Core\Type\CollectionType::class, null, [
+            'entry_type' => TextType::class,
+            'allow_add' => true,
+            'allow_delete' => true,
+        ]);
+        $itemsBuilder->addEventListener(\Symfony\Component\Form\FormEvents::PRE_SUBMIT, static function (\Symfony\Component\Form\FormEvent $event): void {
+            if ($event->getData() === null) {
+                $event->setData(['keep' => 'hello']);
+            }
+        }, 10);
+
+        $form = $factory->createBuilder(FormType::class, null, ['method' => 'PATCH'])
+            ->add('name', TextType::class)
+            ->add($itemsBuilder)
+            ->getForm();
+        $form->get('items')->add('keep', TextType::class);
+        $form->get('items')->add('cap', CaptchaType::class, ['form_code' => 'contact', 'mapped' => false]);
+
+        $form->submit(['name' => 'updated'], false);
+        self::assertTrue($form->get('items')->has('cap'), 'CAPTCHA entry deleted by priority-10 null->array rewrite must be preserved on PATCH.');
+        self::assertFalse($form->isValid(), 'Priority-10 null->array rewrite must not bypass CAPTCHA verification on PATCH.');
+    }
+
     /**
      * @param array{algorithm: string, challenge: string, maxnumber: int, salt: string, signature: string} $challenge
      */
