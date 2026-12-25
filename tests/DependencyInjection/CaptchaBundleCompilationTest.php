@@ -1594,6 +1594,7 @@ final class CaptchaBundleCompilationTest extends TestCase
         })::class;
 
         $container = $this->createBaseContainer();
+        $container->register('profiler', \stdClass::class);
         $container->register('app.magic_explicit', $magicProxy::class)
             ->setPublic(true)
             ->addTag('kernel.reset', ['method' => 'clearCache']);
@@ -1603,19 +1604,74 @@ final class CaptchaBundleCompilationTest extends TestCase
                 new \Symfony\Component\DependencyInjection\Argument\IteratorArgument([
                     'app.magic_explicit' => new \Symfony\Component\DependencyInjection\Reference('app.magic_explicit'),
                 ]),
-                ['app.magic_explicit' => ['clearCache']],
+                ['app.magic_explicit' => ['?clearCache']],
             ]);
 
-        (new LiveUXProfilerHubPass())->process($container);
+        $pass = new LiveUXProfilerHubPass();
+        $pass->snapshotSettingsProviderResetTags($container);
+        $pass->process($container);
+        $pass->reconcileSettingsProviderResetter($container);
         $methods = $container->getDefinition('services_resetter')->getArgument(1);
         self::assertIsArray($methods);
         self::assertSame(['clearCache'], $methods['app.magic_explicit'] ?? null);
 
-        // Without an explicit tag, __call() proxies must NOT be auto-tagged
+        // Shared __call() proxy starting with empty resetter methods (e.g. stack collapse) restores snapshotted explicit clearCache
+        $stackContainer = $this->createBaseContainer();
+        $stackContainer->register('app.magic_stacked', $magicProxy::class)
+            ->setPublic(true)
+            ->addTag('kernel.reset', ['method' => 'clearCache', 'on_shutdown' => 'flag']);
+        $stackContainer->setAlias(CaptchaSettingsProviderInterface::class, 'app.magic_stacked');
+        $stackPass = new LiveUXProfilerHubPass();
+        $stackPass->snapshotSettingsProviderResetTags($stackContainer);
+        $stackContainer->register('services_resetter', $resetterClass)
+            ->setArguments([
+                new \Symfony\Component\DependencyInjection\Argument\IteratorArgument([]),
+                [],
+            ]);
+        $stackPass->reconcileSettingsProviderResetter($stackContainer);
+        $stackMethods = $stackContainer->getDefinition('services_resetter')->getArgument(1);
+        self::assertIsArray($stackMethods);
+        self::assertNotEmpty($stackMethods['app.magic_stacked'] ?? []);
+
+        // Non-shared __call() proxy with explicit required clearCache keeps container.tracked_for_reset
+        $nonSharedContainer = $this->createBaseContainer();
+        $nonSharedContainer->register('app.magic_non_shared', $magicProxy::class)
+            ->setPublic(true)
+            ->setShared(false)
+            ->addTag('kernel.reset', ['method' => 'clearCache']);
+        $nonSharedContainer->setAlias(CaptchaSettingsProviderInterface::class, 'app.magic_non_shared');
+        $nsPass = new LiveUXProfilerHubPass();
+        $nsPass->snapshotSettingsProviderResetTags($nonSharedContainer);
+        $nonSharedContainer->register('services_resetter', $resetterClass)
+            ->setArguments([
+                new \Symfony\Component\DependencyInjection\Argument\IteratorArgument([]),
+                [],
+            ]);
+        $nsPass->reconcileSettingsProviderResetter($nonSharedContainer);
+        self::assertSame(
+            [['method' => 'clearCache']],
+            $nonSharedContainer->getDefinition('app.magic_non_shared')->getTag('container.tracked_for_reset'),
+        );
+
+        // Without an explicit tag, __call() proxies must NOT be auto-tagged and must drop collapsed ?clearCache specs
         $container2 = $this->createBaseContainer();
+        $container2->register('profiler', \stdClass::class);
         $container2->register('app.magic_untagged', $magicProxy::class)->setPublic(true);
         $container2->setAlias(CaptchaSettingsProviderInterface::class, 'app.magic_untagged');
-        (new LiveUXProfilerHubPass())->process($container2);
+        $pass2 = new LiveUXProfilerHubPass();
+        $pass2->snapshotSettingsProviderResetTags($container2);
+        $pass2->process($container2);
+        $container2->register('services_resetter', $resetterClass)
+            ->setArguments([
+                new \Symfony\Component\DependencyInjection\Argument\IteratorArgument([
+                    'app.magic_untagged' => new \Symfony\Component\DependencyInjection\Reference('app.magic_untagged'),
+                ]),
+                ['app.magic_untagged' => ['?clearCache']],
+            ]);
+        $pass2->reconcileSettingsProviderResetter($container2);
         self::assertSame([], $container2->getDefinition('app.magic_untagged')->getTag('kernel.reset'));
+        $methods2 = $container2->getDefinition('services_resetter')->getArgument(1);
+        self::assertIsArray($methods2);
+        self::assertArrayNotHasKey('app.magic_untagged', $methods2);
     }
 }

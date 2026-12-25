@@ -8,6 +8,10 @@ use LiveUX\CaptchaBundle\Service\CaptchaVerifier;
 use Symfony\Component\EventDispatcher\EventSubscriberInterface;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\RequestStack;
+use Symfony\Component\Routing\Exception\MethodNotAllowedException;
+use Symfony\Component\Routing\Exception\ResourceNotFoundException;
+use Symfony\Component\Routing\Matcher\RequestMatcherInterface;
+use Symfony\Component\Routing\Matcher\UrlMatcherInterface;
 use Symfony\Component\Security\Core\Exception\CustomUserMessageAuthenticationException;
 use Symfony\Component\Security\Http\Authenticator\AbstractLoginFormAuthenticator;
 use Symfony\Component\Security\Http\Authenticator\AbstractPreAuthenticatedAuthenticator;
@@ -31,8 +35,15 @@ final readonly class LoginCaptchaSubscriber implements EventSubscriberInterface
      */
     private array $routeFormMap;
 
+    /**
+     * @var array<string, string>
+     */
+    private array $namedRouteFormMap;
+
     private ?string $tokenField;
     private ?string $honeypotField;
+    private UrlMatcherInterface|RequestMatcherInterface|null $resolvedUrlMatcher;
+    private UrlMatcherInterface|RequestMatcherInterface|null $httpUtilsMatcher;
 
     /**
      * @param array<int|string, mixed> $routeFormMap maps Symfony route names or check_path URLs to CAPTCHA form codes
@@ -44,6 +55,7 @@ final readonly class LoginCaptchaSubscriber implements EventSubscriberInterface
         ?string $tokenField = null,
         ?string $honeypotField = null,
         private ?HttpUtils $httpUtils = null,
+        UrlMatcherInterface|RequestMatcherInterface|null $urlMatcher = null,
     ) {
         $cleanToken = trim((string) $tokenField);
         $cleanHoneypot = trim((string) $honeypotField);
@@ -51,6 +63,7 @@ final readonly class LoginCaptchaSubscriber implements EventSubscriberInterface
         $this->honeypotField = $cleanHoneypot !== '' ? $cleanHoneypot : null;
 
         $normalized = [];
+        $namedRoutes = [];
         foreach ($routeFormMap as $routeOrPath => $formCode) {
             if (!is_string($routeOrPath)) {
                 throw new \InvalidArgumentException('login_routes must map non-empty route names or URL paths to form codes, not numeric keys.');
@@ -62,7 +75,8 @@ final readonly class LoginCaptchaSubscriber implements EventSubscriberInterface
             if (ctype_digit($key)) {
                 throw new \InvalidArgumentException('login_routes must map non-empty route names or URL paths to form codes, not numeric keys.');
             }
-            if (str_starts_with($key, '/')) {
+            $isPath = str_starts_with($key, '/');
+            if ($isPath) {
                 $key = self::normalizePath($key);
             }
             $cleanFormCode = is_string($formCode) ? trim($formCode) : '';
@@ -70,8 +84,26 @@ final readonly class LoginCaptchaSubscriber implements EventSubscriberInterface
                 throw new \InvalidArgumentException(sprintf('Duplicate normalized login_routes entry "%s" maps to conflicting form codes ("%s" and "%s").', $key, $normalized[$key], $cleanFormCode));
             }
             $normalized[$key] = $cleanFormCode;
+            if (!$isPath) {
+                $namedRoutes[$key] = $cleanFormCode;
+            }
         }
         $this->routeFormMap = $normalized;
+        $this->namedRouteFormMap = $namedRoutes;
+
+        $extractedMatcher = null;
+        if ($httpUtils !== null) {
+            try {
+                $prop = new \ReflectionProperty(HttpUtils::class, 'urlMatcher');
+                $candidate = $prop->isInitialized($httpUtils) ? $prop->getValue($httpUtils) : null;
+                if ($candidate instanceof RequestMatcherInterface || $candidate instanceof UrlMatcherInterface) {
+                    $extractedMatcher = $candidate;
+                }
+            } catch (\Throwable) {
+            }
+        }
+        $this->httpUtilsMatcher = $extractedMatcher;
+        $this->resolvedUrlMatcher = $urlMatcher ?? $extractedMatcher;
     }
 
     public static function getSubscribedEvents(): array
@@ -136,9 +168,67 @@ final readonly class LoginCaptchaSubscriber implements EventSubscriberInterface
 
     private function resolveFormCode(string $route, Request $request): ?string
     {
+        $matchedNamed = $this->matchNamedOrLocalizedRoute($route, $request);
+        if ($matchedNamed !== null) {
+            return $matchedNamed;
+        }
+
+        $matchedByPath = $this->routeFormMap[self::normalizePath($request->getPathInfo())] ?? null;
+        if ($matchedByPath !== null) {
+            return $matchedByPath;
+        }
+
+        if ($this->namedRouteFormMap === []) {
+            return null;
+        }
+
+        $effectiveRequest = $request;
+        if (!$request->attributes->has('_route') && $this->resolvedUrlMatcher !== null) {
+            try {
+                $parameters = $this->resolvedUrlMatcher instanceof RequestMatcherInterface
+                    ? $this->resolvedUrlMatcher->matchRequest($request)
+                    : $this->resolvedUrlMatcher->match($request->getPathInfo());
+                if (is_string($parameters['_route'] ?? null) && $parameters['_route'] !== '') {
+                    $effectiveRequest = clone $request;
+                    $effectiveRequest->attributes->add($parameters);
+                    $routeParams = $parameters;
+                    unset($routeParams['_route'], $routeParams['_controller']);
+                    $effectiveRequest->attributes->set('_route_params', $routeParams);
+
+                    $matchedPreRoute = $this->matchNamedOrLocalizedRoute($parameters['_route'], $effectiveRequest);
+                    if ($matchedPreRoute !== null) {
+                        return $matchedPreRoute;
+                    }
+                }
+            } catch (MethodNotAllowedException|ResourceNotFoundException) {
+                if ($this->httpUtils === null || $this->httpUtilsMatcher === $this->resolvedUrlMatcher) {
+                    return null;
+                }
+            } catch (\Throwable) {
+            }
+        }
+
+        if ($this->httpUtils !== null) {
+            foreach ($this->namedRouteFormMap as $configuredRoute => $formCode) {
+                try {
+                    if ($this->httpUtils->checkRequestPath($effectiveRequest, $configuredRoute)) {
+                        return $formCode;
+                    }
+                } catch (\Throwable) {
+                    // Guard against RouteNotFoundException or MissingMandatoryParametersException on unrelated routes (Symfony 6.4).
+                    continue;
+                }
+            }
+        }
+
+        return null;
+    }
+
+    private function matchNamedOrLocalizedRoute(string $route, Request $request): ?string
+    {
         if ($route !== '') {
-            if (isset($this->routeFormMap[$route])) {
-                return $this->routeFormMap[$route];
+            if (isset($this->namedRouteFormMap[$route])) {
+                return $this->namedRouteFormMap[$route];
             }
 
             if (str_contains($route, '.')) {
@@ -171,8 +261,8 @@ final readonly class LoginCaptchaSubscriber implements EventSubscriberInterface
                     $localeSuffix = '.' . $locale;
                     if (str_ends_with($route, $localeSuffix)) {
                         $baseRoute = substr($route, 0, -strlen($localeSuffix));
-                        if ($baseRoute !== '' && isset($this->routeFormMap[$baseRoute])) {
-                            return $this->routeFormMap[$baseRoute];
+                        if ($baseRoute !== '' && isset($this->namedRouteFormMap[$baseRoute])) {
+                            return $this->namedRouteFormMap[$baseRoute];
                         }
                     }
                 }
@@ -180,29 +270,8 @@ final readonly class LoginCaptchaSubscriber implements EventSubscriberInterface
         }
 
         $canonicalRoute = $request->attributes->get('_canonical_route');
-        if (is_string($canonicalRoute) && $canonicalRoute !== '' && isset($this->routeFormMap[$canonicalRoute])) {
-            return $this->routeFormMap[$canonicalRoute];
-        }
-
-        $matchedByPath = $this->routeFormMap[self::normalizePath($request->getPathInfo())] ?? null;
-        if ($matchedByPath !== null) {
-            return $matchedByPath;
-        }
-
-        if ($this->httpUtils !== null) {
-            foreach ($this->routeFormMap as $configuredRouteOrPath => $formCode) {
-                if (str_starts_with($configuredRouteOrPath, '/')) {
-                    continue;
-                }
-                try {
-                    if ($this->httpUtils->checkRequestPath($request, $configuredRouteOrPath)) {
-                        return $formCode;
-                    }
-                } catch (\Throwable) {
-                    // Guard against RouteNotFoundException or MissingMandatoryParametersException on unrelated routes (Symfony 6.4).
-                    continue;
-                }
-            }
+        if (is_string($canonicalRoute) && $canonicalRoute !== '' && isset($this->namedRouteFormMap[$canonicalRoute])) {
+            return $this->namedRouteFormMap[$canonicalRoute];
         }
 
         return null;

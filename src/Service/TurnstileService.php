@@ -238,7 +238,7 @@ final readonly class TurnstileService
         } catch (\Throwable $e) {
             $this->logger?->warning('Cloudflare Turnstile verification request failed.', [
                 'exception_class' => $e::class,
-                'error' => $e->getMessage(),
+                'error' => self::sanitizeExceptionMessage($e->getMessage(), $cleanSecret, $cleanToken),
             ]);
 
             return false;
@@ -256,8 +256,22 @@ final readonly class TurnstileService
             return null;
         }
 
+        $deadlineNs = hrtime(true) + (int) round($timeout * 1_000_000_000);
+
         for ($attempt = 1;; ++$attempt) {
-            $attemptTimeout = $attempt === 1 ? $timeout : min($timeout, 10.0);
+            if ($attempt === 1) {
+                $attemptTimeout = $timeout;
+            } else {
+                $remaining = ($deadlineNs - hrtime(true)) / 1_000_000_000.0;
+                if ($remaining < 0.25) {
+                    $this->logger?->warning('Cloudflare Turnstile verification retry budget exhausted before completion.', [
+                        'attempts' => $attempt - 1,
+                    ]);
+
+                    return null;
+                }
+                $attemptTimeout = min($remaining, 10.0);
+            }
             $response = null;
             try {
                 $response = $this->httpClient->request('POST', self::VERIFY_URL, [
@@ -320,10 +334,15 @@ final readonly class TurnstileService
 
                     return null;
                 }
+                $sanitizedError = self::sanitizeExceptionMessage(
+                    $e->getMessage(),
+                    $body['secret'] ?? '',
+                    $body['response'] ?? '',
+                );
                 if ($attempt >= self::MAX_ATTEMPTS) {
                     $this->logger?->warning('Cloudflare Turnstile verification request failed.', [
                         'exception_class' => $e::class,
-                        'error' => $e->getMessage(),
+                        'error' => $sanitizedError,
                         'attempts' => $attempt,
                     ]);
 
@@ -331,7 +350,7 @@ final readonly class TurnstileService
                 }
 
                 $this->logger?->info('Cloudflare Turnstile verification request failed; retrying with the same idempotency key.', [
-                    'error' => $e->getMessage(),
+                    'error' => $sanitizedError,
                 ]);
             }
         }
@@ -367,6 +386,28 @@ final readonly class TurnstileService
         }
 
         return \function_exists('mb_substr') ? mb_substr($stripped, 0, 128, 'UTF-8') : substr($stripped, 0, 128);
+    }
+
+    private static function sanitizeExceptionMessage(
+        string $message,
+        #[\SensitiveParameter]
+        string $secret = '',
+        #[\SensitiveParameter]
+        string $token = '',
+    ): string {
+        $redacted = $message;
+        foreach ([$secret, $token] as $sensitive) {
+            if ($sensitive === '') {
+                continue;
+            }
+            foreach ([$sensitive, rawurlencode($sensitive), urlencode($sensitive)] as $variant) {
+                if (str_contains($redacted, $variant)) {
+                    $redacted = str_replace($variant, '[REDACTED]', $redacted);
+                }
+            }
+        }
+
+        return self::sanitizeForLog($redacted);
     }
 
     private static function uuidV4(): string

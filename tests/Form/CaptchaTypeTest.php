@@ -2454,9 +2454,10 @@ final class CaptchaTypeTest extends TestCase
             'probedCycleDeps' => ['x' => []],
             'probedObjects' => [spl_object_id($recForm) => $recForm],
             'wipedCaptchaNodes' => [],
+            'nullPatchedScalarNodes' => [],
             'childErrors' => [],
             'hasSentinels' => false,
-            'maxSentinelDepth' => 0,
+            'firstFormCode' => '',
             'requestExtractCache' => null,
             'rootHoneypotProcessed' => false,
             'rootHoneypotHandledByChild' => false,
@@ -4923,6 +4924,217 @@ final class CaptchaTypeTest extends TestCase
         $form->submit(['name' => 'updated'], false);
         self::assertTrue($form->get('items')->has('cap'), 'CAPTCHA entry deleted by priority-10 null->array rewrite must be preserved on PATCH.');
         self::assertFalse($form->isValid(), 'Priority-10 null->array rewrite must not bypass CAPTCHA verification on PATCH.');
+    }
+
+    public function testRootAndDynamicAndTwoStageNullRewritesNestedCleanSentinelsSiblingErrorsFormCodeHoneypotAndDeepLiveProbe(): void
+    {
+        $altcha = new AltchaService('deep-form-audit-secret-key', new ArrayAdapter(), 600);
+        $baseSettings = new CaptchaSettings(
+            provider: CaptchaProvider::ALTCHA,
+            altchaDifficulty: 5000,
+            enabledForms: ['contact', 'checkout_step'],
+            honeypotEnabled: true,
+        );
+        $recorder = new \LiveUX\CaptchaBundle\Profiler\CaptchaProfilerRecorder();
+        $requestStack = new RequestStack();
+        $verifier = new CaptchaVerifier(
+            new StaticCaptchaSettingsProvider($baseSettings),
+            $altcha,
+            new TurnstileService(new MockHttpClient()),
+            profilerRecorder: $recorder,
+        );
+        $captchaType = new CaptchaType($verifier, $requestStack);
+        $factory = Forms::createFormFactoryBuilder()
+            ->addExtension(new PreloadedExtension([$captchaType], []))
+            ->addTypeExtension(new CaptchaFormTypeExtension(requestStack: $requestStack, captchaVerifier: $verifier))
+            ->getFormFactory();
+
+        // 1. Direct root CollectionType (allow_delete: true) with priority-10 null -> array rewrite on PATCH fails closed
+        $rootColBuilder = $factory->createBuilder(\Symfony\Component\Form\Extension\Core\Type\CollectionType::class, null, [
+            'entry_type' => TextType::class,
+            'allow_add' => true,
+            'allow_delete' => true,
+            'method' => 'PATCH',
+        ]);
+        $rootColBuilder->addEventListener(\Symfony\Component\Form\FormEvents::PRE_SUBMIT, static function (\Symfony\Component\Form\FormEvent $e): void {
+            if ($e->getData() === null) {
+                $e->setData(['keep' => 'v']);
+            }
+        }, 10);
+        $rootCol = $rootColBuilder->getForm();
+        $rootCol->add('keep', TextType::class);
+        $rootCol->add('cap', CaptchaType::class, ['form_code' => 'contact', 'mapped' => false]);
+        $rootCol->submit(null, false);
+        self::assertTrue($rootCol->has('cap'));
+        self::assertFalse($rootCol->isValid(), 'Direct root CollectionType null->array rewrite at priority 10 must fail closed on PATCH.');
+
+        // 2. Dynamic priority-10 CaptchaType addition + null -> array rewrite on CollectionType fails closed on PATCH
+        $dynColBuilder = $factory->createNamedBuilder('items', \Symfony\Component\Form\Extension\Core\Type\CollectionType::class, null, [
+            'entry_type' => TextType::class,
+            'allow_add' => true,
+            'allow_delete' => true,
+        ]);
+        $dynColBuilder->addEventListener(\Symfony\Component\Form\FormEvents::PRE_SUBMIT, static function (\Symfony\Component\Form\FormEvent $e): void {
+            $e->getForm()->add('cap', CaptchaType::class, ['form_code' => 'contact', 'mapped' => false]);
+            if ($e->getData() === null) {
+                $e->setData(['keep' => 'ok']);
+            }
+        }, 10);
+        $dynForm = $factory->createBuilder(FormType::class, null, ['method' => 'PATCH'])
+            ->add('title', TextType::class)
+            ->add($dynColBuilder)
+            ->getForm();
+        $dynForm->get('items')->add('keep', TextType::class);
+        $dynForm->submit(['title' => 'edited', 'items' => null], false);
+        self::assertTrue($dynForm->get('items')->has('cap'));
+        self::assertFalse($dynForm->isValid(), 'Priority-10 dynamic CaptchaType + null->array rewrite must fail closed on PATCH.');
+
+        // 3. Two-stage null -> scalar (priority +10) -> [] + remove('cap') (priority -10) fails closed on PATCH
+        $twoStageBuilder = $factory->createNamedBuilder('items', \Symfony\Component\Form\Extension\Core\Type\CollectionType::class, null, [
+            'entry_type' => TextType::class,
+            'allow_add' => true,
+            'allow_delete' => true,
+        ]);
+        $twoStageBuilder->addEventListener(\Symfony\Component\Form\FormEvents::PRE_SUBMIT, static function (\Symfony\Component\Form\FormEvent $e): void {
+            if ($e->getData() === null) {
+                $e->setData('temp-scalar');
+            }
+        }, 10);
+        $twoStageBuilder->addEventListener(\Symfony\Component\Form\FormEvents::PRE_SUBMIT, static function (\Symfony\Component\Form\FormEvent $e): void {
+            $e->getForm()->remove('cap');
+            $e->setData([]);
+        }, -10);
+        $twoStageForm = $factory->createBuilder(FormType::class, null, ['method' => 'PATCH'])
+            ->add('title', TextType::class)
+            ->add($twoStageBuilder)
+            ->getForm();
+        $twoStageForm->get('items')->add('cap', CaptchaType::class, ['form_code' => 'contact', 'mapped' => false]);
+        $twoStageForm->submit(['title' => 'edited'], false);
+        self::assertFalse($twoStageForm->isValid(), 'Two-stage null->scalar->[] rewrite removing CAPTCHA child must fail closed.');
+
+        // 4. Nested CollectionType (allow_delete: true) never leaks stdClass to inner PRE_SUBMIT(+10) or corrupts data on stopPropagation()
+        $innerSawStdClass = false;
+        $innerColType = new class($innerSawStdClass) extends \Symfony\Component\Form\AbstractType {
+            public bool $sawStdClass;
+
+            public function __construct(bool &$sawStdClass)
+            {
+                $this->sawStdClass = &$sawStdClass;
+            }
+
+            public function buildForm(\Symfony\Component\Form\FormBuilderInterface $builder, array $options): void
+            {
+                $builder->addEventListener(\Symfony\Component\Form\FormEvents::PRE_SUBMIT, function (\Symfony\Component\Form\FormEvent $e): void {
+                    $d = $e->getData();
+                    if (is_array($d)) {
+                        array_walk_recursive($d, function (mixed $v): void {
+                            if ($v instanceof \stdClass) {
+                                $this->sawStdClass = true;
+                            }
+                        });
+                    }
+                    $e->stopPropagation();
+                }, 10);
+            }
+
+            public function configureOptions(\Symfony\Component\OptionsResolver\OptionsResolver $resolver): void
+            {
+                $resolver->setDefaults([
+                    'entry_type' => TextType::class,
+                    'allow_add' => true,
+                    'allow_delete' => true,
+                ]);
+            }
+
+            public function getParent(): string
+            {
+                return \Symfony\Component\Form\Extension\Core\Type\CollectionType::class;
+            }
+        };
+        $nestedFactory = Forms::createFormFactoryBuilder()
+            ->addExtension(new PreloadedExtension([$captchaType, $innerColType], []))
+            ->addTypeExtension(new CaptchaFormTypeExtension(requestStack: $requestStack, captchaVerifier: $verifier))
+            ->getFormFactory();
+        $outerNestedForm = $nestedFactory->createBuilder(FormType::class, null, ['method' => 'PATCH'])
+            ->add('name', TextType::class)
+            ->add('matrix', \Symfony\Component\Form\Extension\Core\Type\CollectionType::class, [
+                'entry_type' => $innerColType::class,
+                'allow_add' => true,
+                'allow_delete' => true,
+            ])
+            ->getForm();
+        $outerNestedForm->get('matrix')->add('0', $innerColType::class);
+        $outerNestedForm->get('matrix')->get('0')->add('keep', TextType::class, ['data' => 'preserved-text']);
+        $outerNestedForm->get('matrix')->get('0')->add('cap', CaptchaType::class, ['form_code' => 'contact', 'mapped' => false]);
+        $outerNestedForm->submit(['name' => 'patched'], false);
+        self::assertFalse($innerSawStdClass, 'Inner CollectionType PRE_SUBMIT(+10) must never see stdClass sentinels.');
+        self::assertSame('preserved-text', $outerNestedForm->get('matrix')->get('0')->get('keep')->getData(), 'Inner stopPropagation() must not corrupt sibling data with stdClass.');
+        self::assertFalse($outerNestedForm->isValid(), 'Inner stopPropagation() leaving CaptchaType unsubmitted must fail closed.');
+
+        // 5. Sibling error ('age') must not mask unsubmitted CaptchaType or unsynchronized CAPTCHA sub-form errors
+        $subBuilder = $factory->createNamedBuilder('secureSub', FormType::class, null, [
+            'error_bubbling' => false,
+        ])
+            ->add('field', TextType::class)
+            ->add('captcha', CaptchaType::class, ['form_code' => 'contact', 'mapped' => false])
+            ->addEventListener(\Symfony\Component\Form\FormEvents::PRE_SUBMIT, static function (\Symfony\Component\Form\FormEvent $e): void {
+                $e->stopPropagation();
+            }, 10);
+        $siblingErrForm = $factory->createBuilder(FormType::class)
+            ->add('age', \Symfony\Component\Form\Extension\Core\Type\IntegerType::class)
+            ->add($subBuilder)
+            ->getForm();
+        $siblingErrForm->submit(['age' => 'not-an-integer', 'secureSub' => ['field' => 'x']]);
+        self::assertFalse($siblingErrForm->get('secureSub')->isValid(), 'secureSub with unsubmitted CaptchaType must be invalid even when sibling age also has an error.');
+        $ageField = $siblingErrForm->get('age');
+        self::assertInstanceOf(\Symfony\Component\Form\ClearableErrorsInterface::class, $ageField);
+        $ageField->clearErrors(true);
+        self::assertFalse($siblingErrForm->isValid(), 'Clearing unrelated sibling errors must not make a form with unsubmitted CaptchaType valid.');
+
+        // 6. enforceUnhandledRootHoneypot forwards the form's actual CaptchaType form_code instead of hardcoding 'default'
+        $recorder->reset();
+        $hpReq = Request::create('/checkout', 'POST', [
+            'checkout' => ['email' => 'bot@example.com'],
+            '_hp_website' => 'http://spam.invalid',
+        ]);
+        $requestStack->push($hpReq);
+        try {
+            $hpCheckoutForm = $factory->createNamedBuilder('checkout', FormType::class)
+                ->add('email', TextType::class)
+                ->addEventListener(\Symfony\Component\Form\FormEvents::SUBMIT, static function (\Symfony\Component\Form\FormEvent $e): void {
+                    $e->getForm()->add('captcha', CaptchaType::class, ['form_code' => 'checkout_step', 'mapped' => false]);
+                })
+                ->getForm();
+            $hpCheckoutForm->submit(['email' => 'bot@example.com']);
+            self::assertFalse($hpCheckoutForm->isValid());
+            $verifications = $recorder->getVerifications();
+            self::assertNotEmpty($verifications);
+            self::assertSame('checkout_step', $verifications[0]['formCode'], 'Unhandled root honeypot enforcement must record the resolved CaptchaType form_code.');
+            self::assertSame('honeypot_triggered', $verifications[0]['reason']);
+        } finally {
+            $requestStack->pop();
+        }
+
+        // 7. CaptchaLiveFormProbe detects ancestor FormView attr['data-model'] added after buildView() even beyond depth 16
+        $deepBuilder = $factory->createBuilder(FormType::class);
+        $cursorBuilder = $deepBuilder;
+        for ($d = 1; $d <= 22; ++$d) {
+            $next = $factory->createNamedBuilder('lvl_' . $d, FormType::class);
+            $cursorBuilder->add($next);
+            $cursorBuilder = $next;
+        }
+        $cursorBuilder->add('captcha', CaptchaType::class, ['form_code' => 'contact', 'mapped' => false]);
+        $deepView = $deepBuilder->getForm()->createView();
+        // Simulate Twig form_start(form, { attr: { 'data-model': '*' } }) mutating rootView->vars['attr'] at render time
+        $deepView->vars['attr'] = ['data-model' => '*'];
+        $leafView = $deepView;
+        for ($d = 1; $d <= 22; ++$d) {
+            $leafView = $leafView->children['lvl_' . $d];
+        }
+        $captchaView = $leafView->children['captcha'];
+        /** @var \LiveUX\CaptchaBundle\Form\CaptchaLiveFormProbe $deepProbe */
+        $deepProbe = $captchaView->vars['captcha_live_form'];
+        self::assertTrue($deepProbe->isActive(), 'CaptchaLiveFormProbe must detect render-time root FormView data-model past 22 nesting levels.');
     }
 
     /**

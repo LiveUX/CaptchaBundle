@@ -28,6 +28,9 @@ final class CaptchaLiveFormProbe
     /** @var ?\WeakReference<FormView> */
     private ?\WeakReference $rootViewRef;
 
+    /** @var ?\WeakReference<FormView> */
+    private ?\WeakReference $leafViewRef;
+
     /** @var ?\WeakReference<CaptchaType> */
     private ?\WeakReference $typeRef;
 
@@ -36,10 +39,12 @@ final class CaptchaLiveFormProbe
         ?FormInterface $rootForm = null,
         ?CaptchaType $type = null,
         ?FormView $rootView = null,
+        ?FormView $leafView = null,
     ) {
         $this->resolved = $initiallyActive;
         $this->rootFormRef = !$initiallyActive && $rootForm !== null ? \WeakReference::create($rootForm) : null;
         $this->rootViewRef = !$initiallyActive && $rootView !== null ? \WeakReference::create($rootView) : null;
+        $this->leafViewRef = !$initiallyActive && $leafView !== null ? \WeakReference::create($leafView) : null;
         $this->typeRef = !$initiallyActive && $type !== null ? \WeakReference::create($type) : null;
     }
 
@@ -62,23 +67,39 @@ final class CaptchaLiveFormProbe
             return true;
         }
 
-        $rootForm = $this->rootFormRef?->get();
+        $leafView = $this->leafViewRef?->get();
         $rootView = $this->rootViewRef?->get();
+        for ($cursor = $leafView ?? $rootView; $cursor instanceof FormView; $cursor = $cursor->parent) {
+            $attr = $cursor->vars['attr'] ?? null;
+            if (\is_array($attr) && array_key_exists('data-model', $attr) && $attr['data-model'] !== false) {
+                $this->clearRefsAndResolve();
+
+                return true;
+            }
+        }
+
+        $rootForm = $this->rootFormRef?->get();
         $type = $this->typeRef?->get();
         if ($type === null || ($rootForm === null && $rootView === null)) {
             return false;
         }
 
         if ($type->isLiveComponentRootForm($rootForm, $rootView)) {
-            $this->resolved = true;
-            $this->rootFormRef = null;
-            $this->rootViewRef = null;
-            $this->typeRef = null;
+            $this->clearRefsAndResolve();
 
             return true;
         }
 
         return false;
+    }
+
+    private function clearRefsAndResolve(): void
+    {
+        $this->resolved = true;
+        $this->rootFormRef = null;
+        $this->rootViewRef = null;
+        $this->leafViewRef = null;
+        $this->typeRef = null;
     }
 
     /**
@@ -106,6 +127,7 @@ final class CaptchaLiveFormProbe
         $this->labelId = null;
         $this->rootFormRef = null;
         $this->rootViewRef = null;
+        $this->leafViewRef = null;
         $this->typeRef = null;
     }
 }

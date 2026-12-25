@@ -216,7 +216,13 @@ test('Stimulus controller executes solveAltcha, #setToken, reset, and disconnect
         crypto,
         btoa,
         atob,
-        setTimeout,
+        setTimeout: (fn, ms, ...args) => {
+            const h = setTimeout(fn, ms, ...args);
+            if (Number(ms) >= 1000 && typeof h?.unref === 'function') {
+                h.unref();
+            }
+            return h;
+        },
         clearTimeout,
         Date,
         Math,
@@ -303,6 +309,7 @@ test('Stimulus controller executes solveAltcha, #setToken, reset, and disconnect
     assert.equal(altchaButton.getAttribute('aria-pressed'), null);
 
     ctrl.connect();
+    try {
     const solved = await ctrl.solveAltcha();
     assert.equal(solved, true, 'solveAltcha() must succeed without throwing');
     assert.ok(tokenInput.value.length > 0, 'token input must receive solved base64 payload');
@@ -454,8 +461,9 @@ test('Stimulus controller executes solveAltcha, #setToken, reset, and disconnect
     const solvedWithSkew = await ctrl.solveAltcha();
     assert.equal(solvedWithSkew, true, 'Inline challenge must be used when the client clock looks ahead and no endpoint exists');
     assert.equal(ctrl._expiryTimer, null, 'No expiry timer may be scheduled for an already-past client-side expiry');
-
-    ctrl.disconnect();
+    } finally {
+        ctrl.disconnect();
+    }
     assert.equal(ctrl._expiryTimer, null);
     assert.equal(ctrl._tokenExpiresAt, null);
     assert.equal(windowListeners.has('pageshow'), false);
@@ -2884,76 +2892,77 @@ test('Stimulus controller executes solveAltcha, #setToken, reset, and disconnect
     const prevDocEl = sandbox.document.documentElement;
     const prevQuerySelector = sandbox.document.querySelector;
     const prevCreateElDocClobber = sandbox.document.createElement;
-    sandbox.window.turnstile = undefined;
-    sandbox.window.__liveuxCaptchaTurnstilePromise = null;
-    sandbox.document.createElement = (tag) => {
-        const el = createElementMock();
-        el.tagName = tag.toUpperCase();
-        el.dataset = {};
-        return el;
-    };
-    sandbox.document.scripts = [{ tagName: 'FORM', nonce: { nodeType: 1, tagName: 'INPUT' } }];
-    sandbox.document.head = { nodeType: 1, tagName: 'FORM', appendChild: { nodeType: 1, tagName: 'INPUT' } };
-    sandbox.document.querySelector = (sel) => {
-        if (sel.includes('meta[name="csp-nonce"]')) {
-            return { getAttribute: (k) => (k === 'content' ? 'safe-meta-nonce' : null) };
-        }
-        return null;
-    };
-    sandbox.document.documentElement = {
-        tagName: 'HTML',
-        classList: createClassList(),
-        dataset: {},
-        appendChild: (script) => {
-            docFallbackScript = script;
-            sandbox.window.turnstile = {
-                render: (_el, opts) => {
-                    renderedThemeOpts = opts;
-                    return 'doc-clobber-id';
-                },
-                remove: () => {},
-            };
-            if (typeof script.onload === 'function') {
-                script.onload();
-            }
-        },
-    };
-    const outerDark = createElementMock();
-    outerDark.classList.add('dark');
-    const midLight = createElementMock();
-    midLight.classList.add('light');
-    midLight.parentElement = outerDark;
-    const innerLiveuxDark = createElementMock();
-    innerLiveuxDark.setAttribute('data-bs-theme', 'auto');
-    innerLiveuxDark.setAttribute('data-liveux-theme', 'dark');
-    innerLiveuxDark.parentElement = midLight;
-    const docClobberRoot = createElementMock();
-    docClobberRoot.setAttribute('data-liveux-theme', 'auto');
-    docClobberRoot.parentElement = innerLiveuxDark;
-    docClobberRoot.closest = (sel) => (sel.includes('data-controller') ? clobberedForm : null);
-    const docClobberBox = createElementMock();
-    docClobberBox.replaceChildren = () => {};
-    const docClobberToken = createElementMock();
-    docClobberToken.dataset = {};
-    docClobberToken.form = clobberedForm;
-    const docClobberCtrl = new sandbox.CaptchaController(docClobberRoot);
-    docClobberCtrl.providerValue = 'turnstile';
-    docClobberCtrl.themeValue = 'auto';
-    docClobberCtrl.hasSiteKeyValue = true;
-    docClobberCtrl.siteKeyValue = '1x00000000000000000000AA';
-    docClobberCtrl.hasTurnstileBoxTarget = true;
-    docClobberCtrl.turnstileBoxTarget = docClobberBox;
-    docClobberCtrl.hasTokenInputTarget = true;
-    docClobberCtrl.tokenInputTarget = docClobberToken;
-    docClobberCtrl.connect();
+    let docClobberCtrl = null;
     try {
+        sandbox.window.turnstile = undefined;
+        sandbox.window.__liveuxCaptchaTurnstilePromise = null;
+        sandbox.document.createElement = (tag) => {
+            const el = createElementMock();
+            el.tagName = tag.toUpperCase();
+            el.dataset = {};
+            return el;
+        };
+        sandbox.document.scripts = [{ tagName: 'FORM', nonce: { nodeType: 1, tagName: 'INPUT' } }];
+        sandbox.document.head = { nodeType: 1, tagName: 'FORM', appendChild: { nodeType: 1, tagName: 'INPUT' } };
+        sandbox.document.querySelector = (sel) => {
+            if (sel.includes('meta[name="csp-nonce"]')) {
+                return { getAttribute: (k) => (k === 'content' ? 'safe-meta-nonce' : null) };
+            }
+            return null;
+        };
+        sandbox.document.documentElement = {
+            tagName: 'HTML',
+            classList: createClassList(),
+            dataset: {},
+            appendChild: (script) => {
+                docFallbackScript = script;
+                sandbox.window.turnstile = {
+                    render: (_el, opts) => {
+                        renderedThemeOpts = opts;
+                        return 'doc-clobber-id';
+                    },
+                    remove: () => {},
+                };
+                if (typeof script.onload === 'function') {
+                    script.onload();
+                }
+            },
+        };
+        const outerDark = createElementMock();
+        outerDark.classList.add('dark');
+        const midLight = createElementMock();
+        midLight.classList.add('light');
+        midLight.parentElement = outerDark;
+        const innerLiveuxDark = createElementMock();
+        innerLiveuxDark.setAttribute('data-bs-theme', 'auto');
+        innerLiveuxDark.setAttribute('data-liveux-theme', 'dark');
+        innerLiveuxDark.parentElement = midLight;
+        const docClobberRoot = createElementMock();
+        docClobberRoot.setAttribute('data-liveux-theme', 'auto');
+        docClobberRoot.parentElement = innerLiveuxDark;
+        docClobberRoot.closest = (sel) => (sel.includes('data-controller') ? clobberedForm : null);
+        const docClobberBox = createElementMock();
+        docClobberBox.replaceChildren = () => {};
+        const docClobberToken = createElementMock();
+        docClobberToken.dataset = {};
+        docClobberToken.form = clobberedForm;
+        docClobberCtrl = new sandbox.CaptchaController(docClobberRoot);
+        docClobberCtrl.providerValue = 'turnstile';
+        docClobberCtrl.themeValue = 'auto';
+        docClobberCtrl.hasSiteKeyValue = true;
+        docClobberCtrl.siteKeyValue = '1x00000000000000000000AA';
+        docClobberCtrl.hasTurnstileBoxTarget = true;
+        docClobberCtrl.turnstileBoxTarget = docClobberBox;
+        docClobberCtrl.hasTokenInputTarget = true;
+        docClobberCtrl.tokenInputTarget = docClobberToken;
+        docClobberCtrl.connect();
         await new Promise((r) => setTimeout(r, 0));
         assert.ok(docFallbackScript !== null, 'Turnstile loader must bypass clobbered document.head / document.scripts');
         assert.equal(docFallbackScript.nonce, 'safe-meta-nonce', 'Clobbered form.nonce must not poison CSP script.nonce');
         assert.equal(renderedThemeOpts?.theme, 'dark', 'Nested data-liveux-theme="dark" (with data-bs-theme="auto" on same element) inside .dark > .light must resolve to dark');
         assert.equal(renderedThemeOpts?.['response-field'], false, 'Turnstile must omit response-field inside LiveComponent form even when form.dataset is clobbered');
     } finally {
-        docClobberCtrl.disconnect();
+        docClobberCtrl?.disconnect();
         delete sandbox.document.scripts;
         sandbox.document.head = prevHead;
         sandbox.document.documentElement = prevDocEl;
@@ -6003,7 +6012,13 @@ test('External form_attr rebinds after DOMContentLoaded, theme observer tracks h
         crypto,
         btoa,
         atob,
-        setTimeout,
+        setTimeout: (fn, ms, ...args) => {
+            const h = setTimeout(fn, ms, ...args);
+            if (Number(ms) >= 1000 && typeof h?.unref === 'function') {
+                h.unref();
+            }
+            return h;
+        },
         clearTimeout,
         Date,
         Math,
@@ -7921,7 +7936,7 @@ test('External form_attr rebinds after DOMContentLoaded, theme observer tracks h
         starCtrl.labelVerifiedValue = 'Verified';
         starCtrl.statusVerifiedValue = 'Done';
         starCtrl.connect();
-
+        try {
         // Fresh ALTCHA token in valueStore under 'captchaToken' via data-model="norender|*" must restore verified UI & expiry timer when matching _lastSolvedToken
         const freshExp = Math.floor(Date.now() / 1000) + 120;
         const freshAltchaPayload = btoa(JSON.stringify({
@@ -7984,7 +7999,9 @@ test('External form_attr rebinds after DOMContentLoaded, theme observer tracks h
         await new Promise((r) => queueMicrotask(r));
         assert.equal(starTok.value, '', 'Expired valueStore ALTCHA token must not be resurrected');
         assert.equal(starWidget.classList.contains('liveux-captcha--verified'), false);
-        starCtrl.disconnect();
+        } finally {
+            starCtrl.disconnect();
+        }
 
         // 7. Clicking a formnovalidate or data-liveux-captcha-skip submit button cancels an in-flight _pendingAutoSubmit
         let autoSubRequests = 0;
@@ -9302,7 +9319,13 @@ test('Isolated regression tests for dataset throws, prototype chains, and CSP bl
             }
         },
         _workerAttempts: 0,
-        setTimeout,
+        setTimeout: (fn, ms, ...args) => {
+            const h = setTimeout(fn, ms, ...args);
+            if (Number(ms) >= 1000 && typeof h?.unref === 'function') {
+                h.unref();
+            }
+            return h;
+        },
         clearTimeout,
         queueMicrotask,
         console,
@@ -10425,6 +10448,7 @@ test('Isolated regression tests for dataset throws, prototype chains, and CSP bl
             nonLiveCtrl.tokenInputTarget = nonLiveTok;
             nonLiveCtrl.connect();
             assert.equal(nonLiveTok.hasAttribute('data-model'), false, 'Non-LiveComponent form with data-model must not receive LiveComponent data-model mutation');
+            assert.equal(nonLiveTok.dataset.model, undefined, 'Non-LiveComponent form must not set dataset.model');
         } finally {
             nonLiveCtrl.disconnect();
         }
@@ -10451,6 +10475,227 @@ test('Isolated regression tests for dataset throws, prototype chains, and CSP bl
             assert.equal(b64Ctrl._lastSolvedToken, '', 'Whitespace-padded non-canonical base64 ALTCHA token must not be accepted on connect()');
         } finally {
             b64Ctrl.disconnect();
+        }
+
+        // (h) #acquireAltchaChallenge ignores cross-origin <base href>, canonicalizes fetchUrl to absolute href after ?form= rewrite, rejects \\, and handles about:srcdoc
+        const baseTestEl = createEl(['liveux-captcha']);
+        const baseTestTok = createEl();
+        const baseTestCtrl = new sandbox.CaptchaController(baseTestEl);
+        const prevFetchBase = sandbox.fetch;
+        const prevUrlBase = sandbox.URL;
+        const prevLocBase = sandbox.window.location;
+        const prevWinOrigin = sandbox.window.origin;
+        const prevDocBaseUri = sandbox.document.baseURI;
+        try {
+            const TestUrl = class extends URL {};
+            TestUrl.createObjectURL = () => 'blob:https://example.test/1';
+            TestUrl.revokeObjectURL = () => {};
+            sandbox.URL = TestUrl;
+            const fetchedAbsoluteUrls = [];
+            const baseSalt = `0123456789abcdef01234567?expires=${Math.floor(Date.now() / 1000) + 120}&s=1&`;
+            const baseChal = {
+                algorithm: 'SHA-256',
+                challenge: crypto.createHash('sha256').update(baseSalt + '1').digest('hex'),
+                maxnumber: 10,
+                salt: baseSalt,
+                signature: 'd'.repeat(64),
+            };
+            sandbox.fetch = async (u) => {
+                fetchedAbsoluteUrls.push(String(u));
+                return {
+                    ok: true,
+                    headers: { get: (k) => (k === 'content-type' ? 'application/json' : null) },
+                    text: async () => JSON.stringify(baseChal),
+                };
+            };
+            sandbox.document.baseURI = 'https://attacker.example/hijack/';
+            baseTestCtrl.providerValue = 'altcha';
+            baseTestCtrl.modeValue = 'checkbox';
+            baseTestCtrl.formValue = 'login';
+            baseTestCtrl.hasChallengeUrlValue = true;
+            baseTestCtrl.challengeUrlValue = 'altcha-challenge';
+            baseTestCtrl.hasTokenInputTarget = true;
+            baseTestCtrl.tokenInputTarget = baseTestTok;
+            baseTestCtrl.connect();
+            baseTestCtrl.formValue = 'checkout';
+            baseTestCtrl.formValueChanged('checkout', 'login');
+            assert.equal(await baseTestCtrl.solveAltcha(), true);
+            assert.deepEqual(
+                fetchedAbsoluteUrls,
+                ['https://example.test/altcha-challenge?form=checkout'],
+                'Cross-origin <base href> must be ignored and fetch() must receive an absolute canonical same-origin URL',
+            );
+
+            // Rejects backslash-leading scheme-relative URL
+            baseTestCtrl.reset();
+            baseTestCtrl.challengeUrlValue = '\\\\attacker.example/challenge';
+            assert.equal(await baseTestCtrl.solveAltcha(), false, 'Must reject \\\\ scheme-relative challengeUrl');
+
+            // Supports about:srcdoc (window.location.origin === 'null', window.origin === 'https://example.test')
+            fetchedAbsoluteUrls.length = 0;
+            sandbox.window.location = { href: 'about:srcdoc', origin: 'null' };
+            sandbox.window.origin = 'https://example.test';
+            baseTestCtrl.reset();
+            baseTestCtrl.challengeUrlValue = '/_captcha/altcha-challenge';
+            assert.equal(await baseTestCtrl.solveAltcha(), true, 'Same-origin about:srcdoc iframe must resolve via window.origin');
+            assert.deepEqual(fetchedAbsoluteUrls, ['https://example.test/_captcha/altcha-challenge?form=checkout']);
+
+            // Fails closed in opaque sandboxed origin where both origins are 'null'
+            sandbox.window.origin = 'null';
+            baseTestCtrl.reset();
+            assert.equal(await baseTestCtrl.solveAltcha(), false, 'Opaque null origin must fail closed');
+        } finally {
+            baseTestCtrl.disconnect();
+            sandbox.fetch = prevFetchBase;
+            sandbox.URL = prevUrlBase;
+            sandbox.window.location = prevLocBase;
+            sandbox.window.origin = prevWinOrigin;
+            sandbox.document.baseURI = prevDocBaseUri;
+        }
+
+        // (i) Trusted Types policy 'liveux-captcha' wraps Turnstile <script> src, rejects untrusted URLs, and ignores DOM-clobbered trustedTypes
+        const prevTt = sandbox.window.trustedTypes;
+        const prevCreateTt = sandbox.document.createElement;
+        const prevHeadTt = sandbox.document.head;
+        const prevQsTt = sandbox.document.querySelector;
+        const prevTsTt = sandbox.window.turnstile;
+        const prevPromTt = sandbox.window.__liveuxCaptchaTurnstilePromise;
+        const ttEl = createEl(['liveux-captcha']);
+        const ttBox = createEl();
+        const ttCtrl = new sandbox.CaptchaController(ttEl);
+        try {
+            let createdPolicyDef = null;
+            let assignedRawSrc = null;
+            class MockTrustedScriptURL {
+                constructor(val) {
+                    this._val = val;
+                }
+                toString() {
+                    return this._val;
+                }
+            }
+            sandbox.window.trustedTypes = {
+                createPolicy: (name, rules) => {
+                    assert.equal(name, 'liveux-captcha');
+                    createdPolicyDef = rules;
+                    return {
+                        createScriptURL: (u) => new MockTrustedScriptURL(rules.createScriptURL(u)),
+                    };
+                },
+            };
+            sandbox.window.turnstile = undefined;
+            sandbox.window.__liveuxCaptchaTurnstilePromise = null;
+            sandbox.document.querySelector = () => null;
+            sandbox.document.createElement = () => {
+                const s = createEl();
+                s.tagName = 'SCRIPT';
+                Object.defineProperty(s, 'src', {
+                    get() {
+                        return assignedRawSrc ? String(assignedRawSrc) : '';
+                    },
+                    set(v) {
+                        if (!(v instanceof MockTrustedScriptURL)) {
+                            throw new TypeError('TrustedScriptURL required');
+                        }
+                        assignedRawSrc = v;
+                    },
+                });
+                return s;
+            };
+            sandbox.document.head = {
+                tagName: 'HEAD',
+                appendChild: (s) => {
+                    sandbox.window.turnstile = { render: () => 'tt-wid-1', remove: () => {} };
+                    s.onload?.();
+                },
+            };
+            ttCtrl.providerValue = 'turnstile';
+            ttCtrl.hasSiteKeyValue = true;
+            ttCtrl.siteKeyValue = '1x00000000000000000000AA';
+            ttCtrl.hasTurnstileBoxTarget = true;
+            ttCtrl.turnstileBoxTarget = ttBox;
+            ttCtrl.connect();
+            await new Promise((r) => setTimeout(r, 15));
+            assert.equal(ttCtrl._widgetId, 'tt-wid-1', 'Turnstile must mount cleanly when TrustedScriptURL is enforced');
+            assert.ok(assignedRawSrc instanceof MockTrustedScriptURL);
+            assert.throws(
+                () => createdPolicyDef.createScriptURL('https://evil.example/x.js'),
+                /Blocked script URL/,
+                'Trusted Types policy must block non-allowlisted script URLs',
+            );
+        } finally {
+            ttCtrl.disconnect();
+            sandbox.window.trustedTypes = prevTt;
+            sandbox.document.createElement = prevCreateTt;
+            sandbox.document.head = prevHeadTt;
+            sandbox.document.querySelector = prevQsTt;
+            sandbox.window.turnstile = prevTsTt;
+            sandbox.window.__liveuxCaptchaTurnstilePromise = prevPromTt;
+        }
+
+        // (j) DOM reparenting (disconnect -> connect) purges already-submitted inline ALTCHA tokens and preserves scope change flags
+        const repSubSalt = `0123456789abcdef01234567?expires=${Math.floor(Date.now() / 1000) + 300}&s=1&`;
+        const repSubChal = JSON.stringify({
+            algorithm: 'SHA-256',
+            challenge: crypto.createHash('sha256').update(repSubSalt + '3').digest('hex'),
+            maxnumber: 20,
+            salt: repSubSalt,
+            signature: 'e'.repeat(64),
+        });
+        const repSubEl = createEl(['liveux-captcha']);
+        const repSubTok = createEl();
+        const repSubCtrl = new sandbox.CaptchaController(repSubEl);
+        try {
+            repSubCtrl.providerValue = 'altcha';
+            repSubCtrl.modeValue = 'checkbox';
+            repSubCtrl.formValue = 'login';
+            repSubCtrl.hasChallengeValue = true;
+            repSubCtrl.challengeValue = repSubChal;
+            repSubCtrl.hasChallengeUrlValue = false;
+            repSubCtrl.hasTokenInputTarget = true;
+            repSubCtrl.tokenInputTarget = repSubTok;
+            repSubCtrl.connect();
+            assert.equal(await repSubCtrl.solveAltcha(), true);
+            assert.ok(repSubTok.value !== '');
+            repSubCtrl._inlineChallengeSubmitted = true;
+            repSubCtrl.disconnect();
+            repSubCtrl.connect();
+            assert.equal(repSubTok.value, '', 'Already-submitted single-use inline ALTCHA token must be purged on reconnect');
+            assert.equal(repSubCtrl._inlineChallengeSubmitted, true, '_inlineChallengeSubmitted must survive disconnect/connect for the same inline challenge');
+            assert.equal(await repSubCtrl.solveAltcha(), false, 'Submitted inline-only challenge must stay unsolvable after reconnect');
+        } finally {
+            repSubCtrl.disconnect();
+        }
+
+        // (k) Outer non-LiveComponent <form data-model="vueModel"> wrapping <div data-controller="live"> must not leak inherited data-model
+        const outerVueForm = createEl();
+        outerVueForm.tagName = 'FORM';
+        outerVueForm.setAttribute('data-model', 'vueOuter');
+        const innerLiveWrap = createEl();
+        innerLiveWrap.setAttribute('data-controller', 'live');
+        innerLiveWrap.parentElement = outerVueForm;
+        const innerWidgetEl = createEl(['liveux-captcha']);
+        innerWidgetEl.parentElement = innerLiveWrap;
+        innerWidgetEl.closest = (sel) => {
+            if (sel.includes('live')) return innerLiveWrap;
+            if (sel === 'form') return outerVueForm;
+            return null;
+        };
+        const innerTokEl = createEl();
+        innerTokEl.name = 'unmapped_field';
+        innerTokEl.parentElement = innerWidgetEl;
+        innerTokEl.form = outerVueForm;
+        const outerLeakCtrl = new sandbox.CaptchaController(innerWidgetEl);
+        try {
+            outerLeakCtrl.providerValue = 'altcha';
+            outerLeakCtrl.modeValue = 'checkbox';
+            outerLeakCtrl.hasTokenInputTarget = true;
+            outerLeakCtrl.tokenInputTarget = innerTokEl;
+            outerLeakCtrl.connect();
+            assert.equal(innerTokEl.hasAttribute('data-model'), false, 'Outer non-LiveComponent <form data-model> wrapping liveEl must not mutate inner token input');
+            assert.equal(innerTokEl.dataset.model, undefined);
+        } finally {
+            outerLeakCtrl.disconnect();
         }
     }
 });

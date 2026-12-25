@@ -52,20 +52,22 @@
 
 {% block liveux_captcha_widget -%}
     {%- if not disabled -%}
-        {%- set root_form = form -%}
         {%- set has_field_data_model = attr['data-model'] is defined and attr['data-model'] is not same as(false) -%}
         {%- set raw_field_model = (has_field_data_model and attr['data-model'] is not same as(true) and attr['data-model'] is not same as(null)) ? ((attr['data-model'] ~ '')|trim) : '' -%}
         {%- set field_model_target = (raw_field_model|split('|')|last)|trim -%}
         {%- set is_wildcard_field_model = field_model_target == '' or field_model_target == '*' or field_model_target == 'norender' or field_model_target == 'debounce' or (field_model_target matches '/^(?:on|debounce|min_length|max_length|min_value|max_value)\\([^)]*\\)\\z/') -%}
         {%- set is_live_form = (captcha_in_live_form|default(false)) or (captcha_live_form is defined and captcha_live_form.active) or has_field_data_model -%}
-        {%- for _ in 0..16 -%}
-            {%- if root_form.parent is not null -%}
-                {%- set root_form = root_form.parent -%}
-                {%- if not is_live_form and root_form.vars.attr['data-model'] is defined and root_form.vars.attr['data-model'] is not same as(false) -%}
-                    {%- set is_live_form = true -%}
+        {%- if not is_live_form and captcha_live_form is not defined -%}
+            {%- set cursor_form = form -%}
+            {%- for _ in 0..16 -%}
+                {%- if cursor_form.parent is not null -%}
+                    {%- set cursor_form = cursor_form.parent -%}
+                    {%- if not is_live_form and cursor_form.vars.attr['data-model'] is defined and cursor_form.vars.attr['data-model'] is not same as(false) -%}
+                        {%- set is_live_form = true -%}
+                    {%- endif -%}
                 {%- endif -%}
-            {%- endif -%}
-        {%- endfor -%}
+            {%- endfor -%}
+        {%- endif -%}
         {%- set resolved_live_model = (raw_field_model != '' and (not is_wildcard_field_model or full_name != '')) ? raw_field_model : (is_live_form and full_name != '' ? full_name : null) -%}
         {%- set attr_class = (attr.class is defined and attr.class is not same as(false) and attr.class is not same as(true)) ? attr.class : '' -%}
         {%- set resolved_form_attr = (attr.form is defined and attr.form is not same as(false) and attr.form is not same as(true) and attr.form != '') ? (attr.form ~ '') : null -%}

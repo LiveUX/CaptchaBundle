@@ -256,13 +256,21 @@ final class CaptchaType extends AbstractType
         while ($rootForm->getParent() !== null) {
             $rootForm = $rootForm->getParent();
         }
+        $hasAncestorDataModel = false;
         $rootView = $view;
-        while ($rootView->parent instanceof FormView) {
+        while (true) {
+            $viewAttr = $rootView->vars['attr'] ?? null;
+            if (\is_array($viewAttr) && array_key_exists('data-model', $viewAttr) && $viewAttr['data-model'] !== false) {
+                $hasAncestorDataModel = true;
+            }
+            if (!$rootView->parent instanceof FormView) {
+                break;
+            }
             $rootView = $rootView->parent;
         }
-        $inLiveForm = $this->isLiveComponentRootForm($rootForm, $rootView);
+        $inLiveForm = $hasAncestorDataModel || $this->isLiveComponentRootForm($rootForm, $rootView);
         $view->vars['captcha_in_live_form'] = $inLiveForm;
-        $view->vars['captcha_live_form'] = new CaptchaLiveFormProbe($inLiveForm, $rootForm, $this, $rootView);
+        $view->vars['captcha_live_form'] = new CaptchaLiveFormProbe($inLiveForm, $rootForm, $this, $rootView, $view);
 
         $key = self::checkedKey($form, $formCode);
         $currentRequest = $this->requestStack->getCurrentRequest();
@@ -390,6 +398,16 @@ final class CaptchaType extends AbstractType
         return false;
     }
 
+    /**
+     * @var array<class-string, array{
+     *     valid: bool,
+     *     form: ?\ReflectionProperty,
+     *     formView: ?\ReflectionProperty,
+     *     formName: ?\ReflectionProperty,
+     * }>
+     */
+    private static array $liveComponentPropsCache = [];
+
     private static function matchesLiveComponentForm(object $component, ?FormInterface $rootForm, ?FormView $rootView = null): bool
     {
         if (
@@ -398,26 +416,23 @@ final class CaptchaType extends AbstractType
         ) {
             return false;
         }
-        $reflection = new \ReflectionObject($component);
-        if (
-            !self::hasHierarchyProperty($reflection, 'formValues')
-            || !self::hasHierarchyProperty($reflection, 'isValidated')
-        ) {
+        $meta = self::resolveLiveComponentPropsMeta($component);
+        if (!$meta['valid']) {
             return false;
         }
 
-        [$hasFormProp, $componentForm] = self::readHierarchyProperty($reflection, $component, 'form');
-        if ($hasFormProp) {
+        if ($meta['form'] !== null) {
+            $componentForm = self::readCachedProperty($meta['form'], $component);
             if ($componentForm instanceof FormInterface) {
                 if ($rootForm !== null) {
                     return $componentForm === $rootForm;
                 }
-                [, $componentFormView] = self::readHierarchyProperty($reflection, $component, 'formView');
+                $componentFormView = self::readCachedProperty($meta['formView'], $component);
 
                 return $rootView !== null && $componentFormView instanceof FormView && $componentFormView === $rootView;
             }
 
-            [, $componentFormView] = self::readHierarchyProperty($reflection, $component, 'formView');
+            $componentFormView = self::readCachedProperty($meta['formView'], $component);
             if ($rootView !== null && $componentFormView instanceof FormView) {
                 return $componentFormView === $rootView;
             }
@@ -434,14 +449,16 @@ final class CaptchaType extends AbstractType
             return false;
         }
 
-        [$hasNameProp, $componentFormName] = self::readHierarchyProperty($reflection, $component, 'formName');
-        if ($hasNameProp && is_string($componentFormName)) {
-            return $componentFormName === $expectedName;
+        if ($meta['formName'] !== null) {
+            $componentFormName = self::readCachedProperty($meta['formName'], $component);
+            if (is_string($componentFormName)) {
+                return $componentFormName === $expectedName;
+            }
         }
 
         // Never call getFormName() when ComponentWithFormTrait::$formView is still null: getFormName() invokes getFormView() -> createView().
-        [$hasViewProp, $componentFormView] = self::readHierarchyProperty($reflection, $component, 'formView');
-        if ($hasViewProp) {
+        if ($meta['formView'] !== null) {
+            $componentFormView = self::readCachedProperty($meta['formView'], $component);
             if ($componentFormView === null) {
                 return false;
             }
@@ -454,42 +471,61 @@ final class CaptchaType extends AbstractType
     }
 
     /**
-     * @template T of object
-     *
-     * @param \ReflectionClass<T> $reflection
+     * @return array{
+     *     valid: bool,
+     *     form: ?\ReflectionProperty,
+     *     formView: ?\ReflectionProperty,
+     *     formName: ?\ReflectionProperty,
+     * }
      */
-    private static function hasHierarchyProperty(\ReflectionClass $reflection, string $property): bool
+    private static function resolveLiveComponentPropsMeta(object $component): array
     {
-        for ($rc = $reflection; $rc !== false; $rc = $rc->getParentClass()) {
-            if ($rc->hasProperty($property)) {
-                return true;
-            }
+        $class = $component::class;
+        if (isset(self::$liveComponentPropsCache[$class])) {
+            return self::$liveComponentPropsCache[$class];
+        }
+        if (count(self::$liveComponentPropsCache) >= 256) {
+            self::$liveComponentPropsCache = [];
         }
 
-        return false;
+        $reflection = new \ReflectionClass($class);
+        $valid = self::findHierarchyProperty($reflection, 'formValues') !== null
+            && self::findHierarchyProperty($reflection, 'isValidated') !== null;
+
+        $meta = [
+            'valid' => $valid,
+            'form' => $valid ? self::findHierarchyProperty($reflection, 'form') : null,
+            'formView' => $valid ? self::findHierarchyProperty($reflection, 'formView') : null,
+            'formName' => $valid ? self::findHierarchyProperty($reflection, 'formName') : null,
+        ];
+        self::$liveComponentPropsCache[$class] = $meta;
+
+        return $meta;
     }
 
     /**
      * @template T of object
      *
      * @param \ReflectionClass<T> $reflection
-     *
-     * @return array{bool, mixed}
      */
-    private static function readHierarchyProperty(\ReflectionClass $reflection, object $object, string $property): array
+    private static function findHierarchyProperty(\ReflectionClass $reflection, string $property): ?\ReflectionProperty
     {
         for ($rc = $reflection; $rc !== false; $rc = $rc->getParentClass()) {
             if ($rc->hasProperty($property)) {
-                $prop = $rc->getProperty($property);
-                if (!$prop->isInitialized($object)) {
-                    return [true, null];
-                }
-
-                return [true, $prop->getValue($object)];
+                return $rc->getProperty($property);
             }
         }
 
-        return [false, null];
+        return null;
+    }
+
+    private static function readCachedProperty(?\ReflectionProperty $prop, object $object): mixed
+    {
+        if ($prop === null || !$prop->isInitialized($object)) {
+            return null;
+        }
+
+        return $prop->getValue($object);
     }
 
     public function configureOptions(OptionsResolver $resolver): void

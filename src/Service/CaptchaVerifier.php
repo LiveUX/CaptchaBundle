@@ -466,6 +466,9 @@ final readonly class CaptchaVerifier
             if ($trimmedPeek !== '' && $trimmedPeek[0] !== '{' && $trimmedPeek[0] !== '[') {
                 return ['payload' => $jsonForm, 'unreadableJson' => false, 'scannedBag' => $jsonFormBag];
             }
+            if ($lengthCheck['oversized'] && $trimmedPeek !== '') {
+                return ['payload' => $jsonForm, 'unreadableJson' => true, 'scannedBag' => $jsonFormBag];
+            }
             $remainingBudget = (self::MAX_JSON_BYTES + 1) - strlen($peek);
             $rest = $remainingBudget > 0 ? stream_get_contents($stream, $remainingBudget) : '';
             if (!is_string($rest)) {
@@ -535,7 +538,18 @@ final readonly class CaptchaVerifier
             if (!is_resource($stream)) {
                 return true;
             }
-            $prefix = stream_get_contents($stream, self::MAX_JSON_BYTES + 1);
+            $peek = stream_get_contents($stream, 4096);
+            if (!is_string($peek)) {
+                return true;
+            }
+            if ($peek === '') {
+                return false;
+            }
+            $trimmedPeek = ltrim($peek, " \t\r\n");
+            if ($trimmedPeek !== '') {
+                return $trimmedPeek[0] === '{' || $trimmedPeek[0] === '[';
+            }
+            $prefix = stream_get_contents($stream, (self::MAX_JSON_BYTES + 1) - strlen($peek));
         } catch (\Throwable) {
             return true;
         }
@@ -543,10 +557,6 @@ final readonly class CaptchaVerifier
         if (!is_string($prefix)) {
             return true;
         }
-        if ($prefix === '') {
-            return false;
-        }
-
         $trimmedPrefix = ltrim($prefix, " \t\r\n");
 
         return $trimmedPrefix === '' || str_starts_with($trimmedPrefix, '{') || str_starts_with($trimmedPrefix, '[');

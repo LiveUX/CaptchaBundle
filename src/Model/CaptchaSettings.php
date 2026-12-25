@@ -117,4 +117,19 @@ final readonly class CaptchaSettings
 
         return $this->wildcardEnabled || isset($this->enabledFormSet[$cleanCode]);
     }
+
+    /**
+     * @return array<string, mixed>
+     */
+    public function __debugInfo(): array
+    {
+        return [
+            'provider' => $this->provider,
+            'altchaDifficulty' => $this->altchaDifficulty,
+            'enabledForms' => $this->enabledForms,
+            'honeypotEnabled' => $this->honeypotEnabled,
+            'turnstileSiteKey' => $this->turnstileSiteKey,
+            'turnstileSecretKey' => $this->turnstileSecretKey !== null ? '[REDACTED]' : null,
+        ];
+    }
 }

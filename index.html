@@ -1392,7 +1392,20 @@
 
       async function verifyAltchaPayload(payloadBase64, expectedScope) {
         try {
-          const decoded = JSON.parse(atob(payloadBase64));
+          if (
+            typeof payloadBase64 !== 'string'
+            || payloadBase64 === ''
+            || payloadBase64.length > 4096
+            || payloadBase64.length % 4 !== 0
+            || !/^[A-Za-z0-9+/]+={0,2}$/.test(payloadBase64)
+          ) {
+            return { ok: false, reason: 'token_invalid' };
+          }
+          const rawJson = atob(payloadBase64);
+          if (btoa(rawJson) !== payloadBase64) {
+            return { ok: false, reason: 'token_invalid' };
+          }
+          const decoded = JSON.parse(rawJson);
           if (
             !decoded
             || typeof decoded !== 'object'
@@ -1762,7 +1775,7 @@
               action: 'login',
               callback: (token) => {
                 if (seq !== mountSeq || !box.isConnected) return;
-                if (typeof token !== 'string' || token.trim() === '') {
+                if (typeof token !== 'string' || token.trim() === '' || token.length > 4096 || !/^[\x21-\x7e]+$/.test(token)) {
                   root.classList.remove('liveux-captcha--verified');
                   state.lastPayload = null;
                   $('captchaTokenInput').value = '';

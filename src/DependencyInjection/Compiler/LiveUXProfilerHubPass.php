@@ -423,9 +423,13 @@ final class LiveUXProfilerHubPass implements CompilerPassInterface
             $support = $this->classifyClearCacheSupport($container, $chainId, $chainDef);
             $ownTags = self::lookupSnapshottedResetTags($chainId, $chainDef, $reverseOriginMap, $snapshot);
             $ownNonClearSpecs = $ownTags !== null ? self::convertNonClearResetTagsToSpecs($ownTags, $supportsShutdownSpecs) : null;
+            $explicitMagicTags = $support === 'magic' ? self::extractExplicitRequiredClearCacheTags($ownTags) : [];
+            $preserveUnsnapshottedMagicClear = $support === 'magic' && $ownTags === null;
             $clearSpec = ($support !== 'unsupported' && $support !== 'magic')
                 ? self::resolveOwnClearCacheSpec($ownTags, $support, $supportsShutdownSpecs)
-                : null;
+                : ($explicitMagicTags !== []
+                    ? self::resolveOwnClearCacheSpec($explicitMagicTags, 'verified', $supportsShutdownSpecs)
+                    : null);
 
             if ($chainDef->isShared()) {
                 $chainDef->clearTag('container.tracked_for_reset');
@@ -434,14 +438,18 @@ final class LiveUXProfilerHubPass implements CompilerPassInterface
                     $existingList = self::replaceNonClearSpecs($existingList, $ownNonClearSpecs);
                 }
                 if ($clearSpec !== null) {
-                    $existingList = self::reconcileClearCacheSpecs($existingList, $clearSpec, $support === 'verified', $ownTags !== null);
-                } elseif ($support === 'magic' && self::hasExplicitRequiredClearCacheTag($ownTags)) {
-                    // Preserve explicit non-optional clearCache specs declared on __call() proxies without keeping collapsed stack specs or auto-tagging them.
+                    $existingList = self::reconcileClearCacheSpecs(
+                        $existingList,
+                        $clearSpec,
+                        $support === 'verified' || $explicitMagicTags !== [],
+                        $ownTags !== null,
+                    );
+                } elseif ($preserveUnsnapshottedMagicClear) {
+                    // When reconciliation runs without an earlier tag snapshot, keep existing non-optional clearCache specs on __call() proxies.
                     $existingList = array_values(array_filter(
                         $existingList,
                         static fn (mixed $spec): bool => !self::isClearCacheResetSpec($spec)
-                            || $spec === 'clearCache'
-                            || (\is_array($spec) && ($spec[0] ?? null) === 'clearCache' && ($spec[1] ?? null) === false),
+                            || self::isRequiredClearCacheResetSpec($spec),
                     ));
                 } else {
                     $existingList = array_values(array_filter(
@@ -457,7 +465,7 @@ final class LiveUXProfilerHubPass implements CompilerPassInterface
                 }
             } else {
                 unset($services[$chainId], $methods[$chainId]);
-                if ($supportsNonSharedReset && $this->reconcileNonSharedTrackedForReset($chainDef, $ownNonClearSpecs, $clearSpec)) {
+                if ($supportsNonSharedReset && $this->reconcileNonSharedTrackedForReset($chainDef, $ownNonClearSpecs, $clearSpec, $preserveUnsnapshottedMagicClear)) {
                     $addedNonShared = true;
                 }
             }
@@ -693,19 +701,28 @@ final class LiveUXProfilerHubPass implements CompilerPassInterface
 
     /**
      * @param list<array<mixed>>|null $ownTags
+     *
+     * @return list<array<mixed>>
      */
-    private static function hasExplicitRequiredClearCacheTag(?array $ownTags): bool
+    private static function extractExplicitRequiredClearCacheTags(?array $ownTags): array
     {
         if ($ownTags === null) {
-            return false;
+            return [];
         }
+        $explicit = [];
         foreach ($ownTags as $attrs) {
             if (($attrs['method'] ?? null) === 'clearCache' && ($attrs['on_invalid'] ?? null) !== 'ignore') {
-                return true;
+                $explicit[] = $attrs;
             }
         }
 
-        return false;
+        return $explicit;
+    }
+
+    private static function isRequiredClearCacheResetSpec(mixed $spec): bool
+    {
+        return $spec === 'clearCache'
+            || (\is_array($spec) && ($spec[0] ?? null) === 'clearCache' && ($spec[1] ?? null) === false);
     }
 
     /**
@@ -762,6 +779,7 @@ final class LiveUXProfilerHubPass implements CompilerPassInterface
         Definition $definition,
         ?array $ownNonClearSpecs,
         string|array|null $clearSpec,
+        bool $preserveExistingRequiredClear = false,
     ): bool {
         if ($ownNonClearSpecs !== null) {
             $definition->clearTag('container.tracked_for_reset');
@@ -781,7 +799,14 @@ final class LiveUXProfilerHubPass implements CompilerPassInterface
         if ($clearSpec === null) {
             $kept = [];
             foreach ($definition->getTag('container.tracked_for_reset') as $trackedAttr) {
-                if (\is_array($trackedAttr) && !self::isClearCacheResetSpec($trackedAttr['method'] ?? null)) {
+                if (!\is_array($trackedAttr)) {
+                    continue;
+                }
+                $trackedMethod = $trackedAttr['method'] ?? null;
+                if (
+                    !self::isClearCacheResetSpec($trackedMethod)
+                    || ($preserveExistingRequiredClear && self::isRequiredClearCacheResetSpec($trackedMethod))
+                ) {
                     $kept[] = $trackedAttr;
                 }
             }

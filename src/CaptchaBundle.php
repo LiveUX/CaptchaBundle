@@ -248,6 +248,7 @@ final class CaptchaBundle extends AbstractBundle
                     '$tokenField' => $tokenField,
                     '$honeypotField' => $honeypotField,
                     '$httpUtils' => service('security.http_utils')->nullOnInvalid(),
+                    '$urlMatcher' => service('router')->nullOnInvalid(),
                 ]);
         }
 

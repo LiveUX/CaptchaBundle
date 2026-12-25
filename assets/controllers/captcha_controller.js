@@ -8,6 +8,8 @@ const BATCH_SIZE = 64;
 let blobWorkerBlocked = false;
 let silentWorkerTimeouts = 0;
 let lastTurnstileNonce = '';
+let trustedTypesPolicy = undefined;
+let allowedWorkerBlobUrl = null;
 
 // Precomputed SHA-256 initial hash values and round constants (avoids recomputing primes per iteration).
 const SHA256_INIT_HASH = [
@@ -88,10 +90,77 @@ function getUnclobberedProp(target, propName, NativeProto = null) {
     for (let proto = Object.getPrototypeOf(target); proto; proto = Object.getPrototypeOf(proto)) {
         const protoDesc = Object.getOwnPropertyDescriptor(proto, propName);
         if (protoDesc) {
-            return typeof protoDesc.get === 'function' ? protoDesc.get.call(target) : target[propName];
+            if (typeof protoDesc.get === 'function') {
+                return protoDesc.get.call(target);
+            }
+            if ('value' in protoDesc && proto !== Object.prototype) {
+                return protoDesc.value;
+            }
         }
     }
     return target[propName];
+}
+
+function getSafeTrustedTypesFactory() {
+    const tt = typeof window !== 'undefined' && window.trustedTypes
+        ? window.trustedTypes
+        : (typeof trustedTypes !== 'undefined' ? trustedTypes : null);
+    if (
+        !tt
+        || typeof tt !== 'object'
+        || typeof tt.createPolicy !== 'function'
+        || typeof tt.nodeType === 'number'
+        || (typeof Node !== 'undefined' && tt instanceof Node)
+        || (typeof HTMLCollection !== 'undefined' && tt instanceof HTMLCollection)
+        || (typeof NodeList !== 'undefined' && tt instanceof NodeList)
+    ) {
+        return null;
+    }
+    return tt;
+}
+
+function toTrustedScriptUrl(url, workerBlobUrl = null) {
+    const tt = getSafeTrustedTypesFactory();
+    if (!tt) {
+        trustedTypesPolicy = undefined;
+        return url;
+    }
+    if (trustedTypesPolicy === undefined || (trustedTypesPolicy && trustedTypesPolicy.__tt !== tt)) {
+        trustedTypesPolicy = null;
+        try {
+            const policy = tt.createPolicy('liveux-captcha', {
+                createScriptURL(input) {
+                    const candidate = String(input);
+                    if (candidate === TURNSTILE_SCRIPT_SRC || (allowedWorkerBlobUrl !== null && candidate === allowedWorkerBlobUrl)) {
+                        return candidate;
+                    }
+                    throw new TypeError('Blocked script URL in liveux-captcha Trusted Types policy.');
+                },
+            });
+            if (policy && typeof policy.createScriptURL === 'function') {
+                try {
+                    Object.defineProperty(policy, '__tt', { value: tt });
+                } catch {
+                    // ignore frozen policy mock
+                }
+                trustedTypesPolicy = policy;
+            }
+        } catch {
+            trustedTypesPolicy = null;
+        }
+    }
+    if (!trustedTypesPolicy) {
+        return url;
+    }
+    const prevAllowedBlob = allowedWorkerBlobUrl;
+    allowedWorkerBlobUrl = typeof workerBlobUrl === 'string' && workerBlobUrl.startsWith('blob:') ? workerBlobUrl : null;
+    try {
+        return trustedTypesPolicy.createScriptURL(url);
+    } catch {
+        return url;
+    } finally {
+        allowedWorkerBlobUrl = prevAllowedBlob;
+    }
 }
 
 function getSafeDataset(el) {
@@ -270,11 +339,18 @@ function loadTurnstileScript() {
         let settled = false;
         let timer = null;
         let targetScript = null;
+        let onScriptError = null;
         let onWindowLoadCheck = null;
         const clearWatchers = () => {
             if (timer !== null) {
                 clearTimeout(timer);
                 timer = null;
+            }
+            if (targetScript && onScriptError !== null) {
+                const removeEvt = getUnclobberedMethod(targetScript, 'removeEventListener', typeof EventTarget !== 'undefined' ? EventTarget : null);
+                removeEvt?.call(targetScript, 'load', finishResolve);
+                removeEvt?.call(targetScript, 'error', onScriptError);
+                onScriptError = null;
             }
             if (onWindowLoadCheck !== null) {
                 window.removeEventListener('load', onWindowLoadCheck);
@@ -369,8 +445,9 @@ function loadTurnstileScript() {
             timer = setTimeout(() => finishReject(targetScript), 15000);
 
             if (targetScript) {
+                onScriptError = () => finishReject(targetScript);
                 getUnclobberedMethod(targetScript, 'addEventListener', evtProto)?.call(targetScript, 'load', finishResolve, { once: true });
-                getUnclobberedMethod(targetScript, 'addEventListener', evtProto)?.call(targetScript, 'error', () => finishReject(targetScript), { once: true });
+                getUnclobberedMethod(targetScript, 'addEventListener', evtProto)?.call(targetScript, 'error', onScriptError, { once: true });
                 let existingState;
                 try {
                     existingState = getSafeDataset(targetScript)?.liveuxTurnstile;
@@ -398,7 +475,7 @@ function loadTurnstileScript() {
                 return;
             }
             try {
-                script.src = TURNSTILE_SCRIPT_SRC;
+                script.src = toTrustedScriptUrl(TURNSTILE_SCRIPT_SRC);
             } catch {
                 finishReject(null);
                 return;
@@ -1608,6 +1685,14 @@ export default class extends Controller {
     }
 
     connect() {
+        const isReconnect = this._disconnected === true;
+        const prevActiveFormScope = this._activeFormScope;
+        const prevFormDynamicChanged = Boolean(this._formDynamicChanged);
+        const prevLastInlineChallenge = this._lastInlineChallenge;
+        const prevBoundInlineChallenge = this._boundInlineChallenge;
+        const prevInlineChallengeUsed = Boolean(this._inlineChallengeUsed);
+        const prevInlineChallengeSubmitted = Boolean(this._inlineChallengeSubmitted);
+        const prevInlineChallengeExpired = Boolean(this._inlineChallengeExpired);
         this._lifecycleGen = (this._lifecycleGen || 0) + 1;
         this._mountGen = (this._mountGen || 0) + 1;
         this._disconnected = false;
@@ -1627,12 +1712,29 @@ export default class extends Controller {
         this._tokenExpiresAt = null;
         this._lastSolvedToken = '';
         this._preConsumedInlineChallenge = undefined;
-        this._activeFormScope = (this.formValue || '').trim();
-        this._formDynamicChanged = false;
-        this._lastInlineChallenge = this.hasChallengeValue ? this.challengeValue : '';
-        this._boundInlineChallenge = this._lastInlineChallenge;
-        this._inlineChallengeUsed = false;
-        this._inlineChallengeSubmitted = false;
+        const nextFormScope = (this.formValue || '').trim();
+        const nextInlineChallenge = this.hasChallengeValue ? this.challengeValue : '';
+        const sameInlineChallenge = isReconnect && nextInlineChallenge !== '' && nextInlineChallenge === prevLastInlineChallenge;
+        const scopeChangedAcrossDisconnect = isReconnect && prevActiveFormScope !== undefined && nextFormScope !== prevActiveFormScope;
+        this._activeFormScope = nextFormScope;
+        this._formDynamicChanged = isReconnect && (prevFormDynamicChanged || scopeChangedAcrossDisconnect);
+        this._lastInlineChallenge = nextInlineChallenge;
+        if (sameInlineChallenge) {
+            this._boundInlineChallenge = prevBoundInlineChallenge !== undefined ? prevBoundInlineChallenge : nextInlineChallenge;
+            if (scopeChangedAcrossDisconnect) {
+                this._inlineChallengeUsed = true;
+                this._inlineChallengeSubmitted = true;
+                this._inlineChallengeExpired = true;
+            } else {
+                this._inlineChallengeUsed = prevInlineChallengeUsed;
+                this._inlineChallengeSubmitted = prevInlineChallengeSubmitted;
+                this._inlineChallengeExpired = prevInlineChallengeExpired;
+            }
+        } else {
+            this._boundInlineChallenge = this._lastInlineChallenge;
+            this._inlineChallengeUsed = false;
+            this._inlineChallengeSubmitted = false;
+        }
         this._unboundInLiveForm = false;
         this._syncValueAttr = false;
         this._hadInheritedDataModel = false;
@@ -1655,7 +1757,9 @@ export default class extends Controller {
         this._pendingMorphTurnstileReset = false;
         this._onDomReady = null;
         this._tokenExpiryLeadOverride = null;
-        this._inlineChallengeExpired = false;
+        if (!sameInlineChallenge) {
+            this._inlineChallengeExpired = false;
+        }
         this.#revealBody();
         this.#syncRootThemeAttribute();
         this.#syncRootModeClasses();
@@ -2579,7 +2683,7 @@ export default class extends Controller {
                 const existingSalt = elementHasClass(this.element, 'liveux-captcha--verified')
                     ? this.#extractSaltFromPayload(this.tokenInputTarget.value)
                     : null;
-                if (this.#isRestoredAltchaSaltAcceptable(existingSalt)) {
+                if (!this._inlineChallengeSubmitted && !scopeChangedAcrossDisconnect && this.#isRestoredAltchaSaltAcceptable(existingSalt)) {
                     this._lastSolvedToken = this.tokenInputTarget.value;
                     if (this._lastInlineChallenge) {
                         this._inlineChallengeUsed = true;
@@ -3205,7 +3309,7 @@ export default class extends Controller {
         // Prefer an inline Web Worker when crypto.subtle and Blob Workers are available (0 ms UI jank).
         if (!blobWorkerBlocked && typeof Worker !== 'undefined' && typeof Blob !== 'undefined' && typeof URL !== 'undefined' && typeof crypto !== 'undefined' && crypto.subtle) {
             const workerResult = await new Promise((resolve) => {
-                let blobUrl = null;
+                let rawBlobUrl = null;
                 let worker = null;
                 let settled = false;
                 let workerAcked = false;
@@ -3246,16 +3350,21 @@ export default class extends Controller {
                         }
                         worker = null;
                     }
-                    if (blobUrl) {
-                        URL.revokeObjectURL(blobUrl);
-                        blobUrl = null;
+                    if (rawBlobUrl) {
+                        try {
+                            URL.revokeObjectURL(rawBlobUrl);
+                        } catch {
+                            // ignore
+                        }
+                        rawBlobUrl = null;
                     }
                     resolve(value);
                 };
 
                 try {
                     const blob = new Blob([WORKER_SOURCE], { type: 'application/javascript' });
-                    blobUrl = URL.createObjectURL(blob);
+                    rawBlobUrl = URL.createObjectURL(blob);
+                    const blobUrl = toTrustedScriptUrl(rawBlobUrl, rawBlobUrl);
                     worker = new Worker(/* webpackIgnore: true */ blobUrl);
                     this._activeWorker = worker;
 
@@ -3339,20 +3448,10 @@ export default class extends Controller {
             || /[\x00-\x1f\x7f]/.test(endpointUrl)
             || strippedForScheme.startsWith('//')
             || strippedForScheme.startsWith('/\\')
+            || strippedForScheme.startsWith('\\')
             || (/^[a-z][a-z0-9+.-]*:/i.test(strippedForScheme) && !/^https?:\/\//i.test(strippedForScheme))
         ) {
             throw new Error('Invalid ALTCHA challenge URL scheme.');
-        }
-        if (typeof URL === 'function' && typeof window !== 'undefined' && window.location && window.location.origin) {
-            let parsedUrl;
-            try {
-                parsedUrl = new URL(endpointUrl, window.location.href || window.location.origin);
-            } catch {
-                throw new Error('Invalid ALTCHA challenge URL.');
-            }
-            if ((parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') || parsedUrl.origin !== window.location.origin) {
-                throw new Error('Invalid ALTCHA challenge URL origin.');
-            }
         }
 
         let fetchUrl = endpointUrl;
@@ -3391,6 +3490,42 @@ export default class extends Controller {
             } else if (activeForm !== '' && this._formDynamicChanged) {
                 fetchUrl = `${basePart}?form=${encodeURIComponent(activeForm)}${hashPart}`;
             }
+        }
+
+        if (typeof URL === 'function' && typeof window !== 'undefined' && window.location) {
+            const rawLocOrigin = typeof window.location.origin === 'string' ? window.location.origin : '';
+            const rawWinOrigin = typeof window.origin === 'string' ? window.origin : '';
+            const expectedOrigin = /^https?:\/\//i.test(rawLocOrigin)
+                ? rawLocOrigin
+                : (/^https?:\/\//i.test(rawWinOrigin) ? rawWinOrigin : '');
+            if (expectedOrigin === '') {
+                throw new Error('Invalid ALTCHA challenge URL origin.');
+            }
+            const rawLocHref = typeof window.location.href === 'string' ? window.location.href : '';
+            let baseHref = /^https?:\/\//i.test(rawLocHref) ? rawLocHref : `${expectedOrigin}/`;
+            const rawDocBase = typeof document !== 'undefined'
+                ? getUnclobberedProp(document, 'baseURI', typeof Node !== 'undefined' ? Node : null)
+                : '';
+            if (typeof rawDocBase === 'string' && /^https?:\/\//i.test(rawDocBase)) {
+                try {
+                    const parsedDocBase = new URL(rawDocBase);
+                    if ((parsedDocBase.protocol === 'http:' || parsedDocBase.protocol === 'https:') && parsedDocBase.origin === expectedOrigin) {
+                        baseHref = parsedDocBase.href;
+                    }
+                } catch {
+                    // ignore invalid baseURI and keep location baseHref
+                }
+            }
+            let parsedUrl;
+            try {
+                parsedUrl = new URL(fetchUrl, baseHref);
+            } catch {
+                throw new Error('Invalid ALTCHA challenge URL.');
+            }
+            if ((parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') || parsedUrl.origin !== expectedOrigin) {
+                throw new Error('Invalid ALTCHA challenge URL origin.');
+            }
+            fetchUrl = parsedUrl.href;
         }
 
         const fetchController = new AbortController();
@@ -4702,7 +4837,26 @@ export default class extends Controller {
         if (!liveEl) {
             return false;
         }
-        if (elementHasDataModel(this._form) || elementHasDataModel(liveEl)) {
+        let formInsideLive = false;
+        if (this._form) {
+            if (this._form === liveEl) {
+                formInsideLive = true;
+            } else if (typeof Node !== 'undefined' && liveEl instanceof Node && this._form instanceof Node) {
+                formInsideLive = nodeContains(liveEl, this._form);
+            } else {
+                let formWrapsLive = false;
+                const visitedParents = new Set();
+                for (let p = getParentElement(liveEl); p && !visitedParents.has(p); p = getParentElement(p)) {
+                    visitedParents.add(p);
+                    if (p === this._form) {
+                        formWrapsLive = true;
+                        break;
+                    }
+                }
+                formInsideLive = !formWrapsLive;
+            }
+        }
+        if ((formInsideLive && elementHasDataModel(this._form)) || elementHasDataModel(liveEl)) {
             return true;
         }
         const seen = new Set();

@@ -3776,6 +3776,197 @@ final class CaptchaSecurityHardeningTest extends TestCase
         }
     }
 
+    public function testTurnstileRedactionAndDeadlineAltchaCanonicalBase64SettingsRedactionLocalizedPreRouteAndPeekCap(): void
+    {
+        // 1. CaptchaSettings::__debugInfo() redacts turnstileSecretKey
+        $settingsWithSecret = new CaptchaSettings(
+            provider: CaptchaProvider::TURNSTILE,
+            turnstileSiteKey: 'public-site-key',
+            turnstileSecretKey: '0x4AAAAAA_top_secret_turnstile_key',
+            enabledForms: ['login'],
+        );
+        self::assertSame('[REDACTED]', $settingsWithSecret->__debugInfo()['turnstileSecretKey']);
+        self::assertSame('public-site-key', $settingsWithSecret->__debugInfo()['turnstileSiteKey']);
+        self::assertNull((new CaptchaSettings())->__debugInfo()['turnstileSecretKey']);
+
+        // 2. TurnstileService redacts raw and URL-encoded secrets/tokens and control characters from exception logs
+        $loggedRecords = [];
+        $capturingLogger = new class($loggedRecords) extends \Psr\Log\AbstractLogger {
+            /** @var list<array{level: mixed, message: string, context: array<mixed>}> */
+            public array $records;
+
+            /**
+             * @param list<array{level: mixed, message: string, context: array<mixed>}> $records
+             */
+            public function __construct(array &$records)
+            {
+                $this->records = &$records;
+            }
+
+            public function log($level, string|\Stringable $message, array $context = []): void
+            {
+                $this->records[] = ['level' => $level, 'message' => (string) $message, 'context' => $context];
+            }
+        };
+        $secretVal = 'sec+key/with=chars';
+        $tokenVal = 'tok+val/with=chars';
+        $leakingClient = new MockHttpClient(static function () use ($secretVal, $tokenVal): MockResponse {
+            throw new \Symfony\Component\HttpClient\Exception\TransportException("POST failed: secret={$secretVal}&enc=" . rawurlencode($secretVal) . '&tok=' . urlencode($tokenVal) . "\r\nFORGED_LOG");
+        });
+        $tsRedacting = new TurnstileService($leakingClient, logger: $capturingLogger, timeout: 2.0);
+        self::assertFalse($tsRedacting->verify($secretVal, $tokenVal));
+        self::assertNotEmpty($loggedRecords);
+        foreach ($loggedRecords as $rec) {
+            $errStr = is_string($rec['context']['error'] ?? null) ? $rec['context']['error'] : '';
+            self::assertStringNotContainsString($secretVal, $errStr);
+            self::assertStringNotContainsString(rawurlencode($secretVal), $errStr);
+            self::assertStringNotContainsString(urlencode($tokenVal), $errStr);
+            self::assertStringNotContainsString("\n", $errStr);
+            self::assertStringNotContainsString("\r", $errStr);
+        }
+
+        // TurnstileService shared wall-clock deadline aborts retry when attempt 1 consumes the timeout budget
+        $slowCalls = 0;
+        $slowClient = new MockHttpClient(static function () use (&$slowCalls): MockResponse {
+            ++$slowCalls;
+            usleep(850_000);
+
+            return new MockResponse('', ['http_code' => 503]);
+        });
+        $tsBounded = new TurnstileService($slowClient, timeout: 1.0);
+        self::assertFalse($tsBounded->verify('secret', 'valid-token'));
+        self::assertSame(1, $slowCalls, 'Retry must abort when remaining wall-clock budget is < 0.25s.');
+
+        // 3. AltchaService::verify() enforces strict canonical base64 (no embedded whitespace, missing padding, or dirty padding bits)
+        $altcha = new AltchaService('canonical-b64-secret-key-0123456789', new ArrayAdapter(), 600);
+        $rawChallenge = $altcha->createChallenge(5000, 'login');
+        $canonicalTok = $this->solve($rawChallenge);
+        self::assertNotNull($canonicalTok);
+        $embeddedWsTok = substr($canonicalTok, 0, 12) . "\n" . substr($canonicalTok, 12);
+        self::assertFalse($altcha->verify($embeddedWsTok, 'login'), 'Embedded whitespace in base64 payload must fail without burning signature.');
+        $rawJson = base64_decode($canonicalTok, true);
+        self::assertIsString($rawJson);
+        // Ensure a payload with '=' padding to test unpadded & dirty-bit variants
+        $paddedJson = $rawJson;
+        while (strlen($paddedJson) % 3 === 0) {
+            $paddedJson .= ' ';
+        }
+        $paddedB64 = base64_encode($paddedJson);
+        self::assertStringEndsWith('=', $paddedB64);
+        self::assertFalse($altcha->verify(rtrim($paddedB64, '='), 'login'), 'Unpadded base64 must be rejected.');
+        // Flip the lowest bit of the character right before '=' to create non-zero padding bits that decode to the same bytes
+        $eqPos = strpos($paddedB64, '=');
+        self::assertIsInt($eqPos);
+        $alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+        $idx = strpos($alphabet, $paddedB64[$eqPos - 1]);
+        self::assertIsInt($idx);
+        $dirtyB64 = substr($paddedB64, 0, $eqPos - 1) . $alphabet[$idx ^ 1] . substr($paddedB64, $eqPos);
+        self::assertSame($paddedJson, base64_decode($dirtyB64, true));
+        self::assertFalse($altcha->verify($dirtyB64, 'login'), 'Non-canonical dirty base64 padding bits must be rejected.');
+        self::assertTrue($altcha->verify($canonicalTok, 'login'), 'Canonical token must still succeed because rejected variants did not burn single-use cache.');
+
+        // 4. LoginCaptchaSubscriber matches localized route before RouterListener in O(1) matches even when HttpUtils lacks UrlGeneratorInterface
+        $matchCount = 0;
+        $localizedMatcher = new class($matchCount) implements \Symfony\Component\Routing\Matcher\RequestMatcherInterface {
+            public int $calls;
+
+            public function __construct(int &$calls)
+            {
+                $this->calls = &$calls;
+            }
+
+            /**
+             * @return array<string, mixed>
+             */
+            public function matchRequest(Request $request): array
+            {
+                ++$this->calls;
+                if ($request->getPathInfo() === '/tr/giris') {
+                    return ['_route' => 'app_login.tr', '_locale' => 'tr_TR'];
+                }
+
+                throw new \Symfony\Component\Routing\Exception\ResourceNotFoundException();
+            }
+        };
+        $loginVerifier = new CaptchaVerifier(
+            new StaticCaptchaSettingsProvider(new CaptchaSettings(provider: CaptchaProvider::ALTCHA, enabledForms: ['login', 'admin'])),
+            $altcha,
+            new TurnstileService(new MockHttpClient()),
+        );
+        $stack = new RequestStack();
+        $httpUtilsNoGen = new HttpUtils(urlGenerator: null, urlMatcher: $localizedMatcher);
+        $subscriber = new LoginCaptchaSubscriber(
+            $loginVerifier,
+            $stack,
+            ['app_login' => 'login', 'admin_login' => 'admin', 'staff_login' => 'admin'],
+            null,
+            null,
+            $httpUtilsNoGen,
+        );
+        $preRouteReq = Request::create('/tr/giris', 'POST', []);
+        $preRouteReq->setLocale('tr_TR');
+        $stack->push($preRouteReq);
+        $authenticator = $this->createStub(AuthenticatorInterface::class);
+        $passport = new SelfValidatingPassport(
+            new UserBadge('u@example.com'),
+        );
+        $blockedLocalized = false;
+        try {
+            $subscriber->onCheckPassport(new CheckPassportEvent($authenticator, $passport));
+        } catch (CustomUserMessageAuthenticationException) {
+            $blockedLocalized = true;
+        } finally {
+            $stack->pop();
+        }
+        self::assertTrue($blockedLocalized, 'Localized route app_login.tr before RouterListener must enforce CAPTCHA even without UrlGeneratorInterface.');
+        self::assertSame(1, $matchCount, 'Pre-RouterListener named route resolution must call matchRequest() only once.');
+
+        // 404 path before RouterListener must also short-circuit after 1 matchRequest() call instead of O(N)
+        $matchCount = 0;
+        $notFoundReq = Request::create('/unknown-404-endpoint', 'POST', []);
+        $stack->push($notFoundReq);
+        try {
+            $subscriber->onCheckPassport(new CheckPassportEvent($authenticator, $passport));
+        } finally {
+            $stack->pop();
+        }
+        self::assertSame(1, $matchCount, '404 pre-RouterListener request must invoke matchRequest() at most once across N configured login_routes.');
+
+        // 5. CaptchaVerifier rejects oversized Content-Length application/json in 0 bytes and peeks at most 4 KB on non-JSON-typed oversized bodies
+        $oversizedJsonBody = '{"_captcha_token":"' . str_repeat('x', 80_000) . '"}';
+        $jsonStream = fopen('php://temp', 'r+');
+        self::assertIsResource($jsonStream);
+        fwrite($jsonStream, $oversizedJsonBody);
+        rewind($jsonStream);
+        $oversizedJsonReq = Request::create('/api/login', 'POST', [], [], [], [
+            'CONTENT_TYPE' => 'application/json',
+            'CONTENT_LENGTH' => (string) strlen($oversizedJsonBody),
+            'HTTP_CONTENT_LENGTH' => (string) strlen($oversizedJsonBody),
+        ], $jsonStream);
+        self::assertSame(
+            'Security verification failed. Please refresh the page and try again.',
+            $loginVerifier->verifyRequest($oversizedJsonReq, 'login'),
+        );
+        self::assertSame(0, ftell($jsonStream), 'Oversized application/json Content-Length > 64 KB must reject before reading stream.');
+        fclose($jsonStream);
+
+        $textJsonStream = fopen('php://temp', 'r+');
+        self::assertIsResource($textJsonStream);
+        fwrite($textJsonStream, $oversizedJsonBody);
+        rewind($textJsonStream);
+        $oversizedTextJsonReq = Request::create('/api/login', 'POST', [], [], [], [
+            'CONTENT_TYPE' => 'text/plain',
+            'CONTENT_LENGTH' => (string) strlen($oversizedJsonBody),
+            'HTTP_CONTENT_LENGTH' => (string) strlen($oversizedJsonBody),
+        ], $textJsonStream);
+        self::assertSame(
+            'Security verification failed. Please refresh the page and try again.',
+            $loginVerifier->verifyRequest($oversizedTextJsonReq, 'login'),
+        );
+        self::assertSame(4096, ftell($textJsonStream), 'Oversized non-JSON-typed JSON body with Content-Length > 64 KB must stop reading after the 4 KB peek.');
+        fclose($textJsonStream);
+    }
+
     /**
      * @param array{algorithm: string, challenge: string, maxnumber: int, salt: string, signature: string} $challenge
      */

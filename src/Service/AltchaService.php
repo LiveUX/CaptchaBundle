@@ -174,12 +174,16 @@ final readonly class AltchaService
             return null;
         }
         $clean = trim($payloadBase64);
-        if ($clean === '') {
+        if (
+            $clean === ''
+            || strlen($clean) % 4 !== 0
+            || preg_match('/^[A-Za-z0-9+\/]+={0,2}\z/', $clean) !== 1
+        ) {
             return null;
         }
 
         $json = base64_decode($clean, true);
-        if ($json === false) {
+        if ($json === false || base64_encode($json) !== $clean) {
             return null;
         }
 
