@@ -96,7 +96,7 @@ final class CaptchaType extends AbstractType
             $capturedToken = CaptchaFormTypeExtension::peekCapturedToken($rootForm, $this->tokenField);
 
             $submittedToken = $event->getData();
-            if (!$form->isSynchronized()) {
+            if (!$form->isSynchronized() || ($submittedToken !== null && !is_string($submittedToken))) {
                 $error = $this->captchaVerifier->verify(
                     token: '',
                     formCode: $formCode,
@@ -219,6 +219,8 @@ final class CaptchaType extends AbstractType
                 }
             }
 
+            self::$checkedForms ??= new \WeakMap();
+            self::$checkedForms[$form] = true;
             if ($request !== null) {
                 $key = self::checkedKey($form, $formCode);
                 $mainRequest = $this->requestStack->getMainRequest();
@@ -281,6 +283,7 @@ final class CaptchaType extends AbstractType
             && !LiveComponentRenderSubscriber::isRenderOnlySubmit($currentRequest)
             && !CaptchaFormTypeExtension::isClearSubmissionFlowClick($rootForm);
         $view->vars['captcha_token_used'] = $submittedDirectly
+            || (self::$checkedForms !== null && isset(self::$checkedForms[$form]))
             || (is_array($currentChecked) && isset($currentChecked[$key]))
             || (is_array($mainChecked) && isset($mainChecked[$key]));
         if ($view->vars['captcha_token_used']) {
@@ -399,6 +402,11 @@ final class CaptchaType extends AbstractType
     }
 
     /**
+     * @var ?\WeakMap<FormInterface, true>
+     */
+    private static ?\WeakMap $checkedForms = null;
+
+    /**
      * @var array<class-string, array{
      *     valid: bool,
      *     form: ?\ReflectionProperty,
@@ -424,8 +432,8 @@ final class CaptchaType extends AbstractType
         if ($meta['form'] !== null) {
             $componentForm = self::readCachedProperty($meta['form'], $component);
             if ($componentForm instanceof FormInterface) {
-                if ($rootForm !== null) {
-                    return $componentForm === $rootForm;
+                if ($rootForm !== null && $componentForm === $rootForm) {
+                    return true;
                 }
                 $componentFormView = self::readCachedProperty($meta['formView'], $component);
 
@@ -582,6 +590,9 @@ final class CaptchaType extends AbstractType
         });
         $resolver->setAllowedValues('compound', [false]);
         $resolver->setAllowedValues('inherit_data', [false]);
+        if ($resolver->isDefined('allow_file_upload')) {
+            $resolver->setAllowedValues('allow_file_upload', [false]);
+        }
     }
 
     public function getBlockPrefix(): string

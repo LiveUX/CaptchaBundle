@@ -2449,20 +2449,11 @@ final class CaptchaTypeTest extends TestCase
         // Also verify clearRootProbeCache() directly empties probedObjects when an entry stays present.
         /** @var \WeakMap<\Symfony\Component\Form\FormInterface, array<string, mixed>> $recProbeMap */
         $recProbeMap = new \WeakMap();
-        $recProbeMap[$recForm] = [
-            'probedTypes' => ['x' => true],
-            'probedCycleDeps' => ['x' => []],
-            'probedObjects' => [spl_object_id($recForm) => $recForm],
-            'wipedCaptchaNodes' => [],
-            'nullPatchedScalarNodes' => [],
-            'childErrors' => [],
-            'hasSentinels' => false,
-            'firstFormCode' => '',
-            'requestExtractCache' => null,
-            'rootHoneypotProcessed' => false,
-            'rootHoneypotHandledByChild' => false,
-            'rootHoneypotErrorAdded' => false,
-        ];
+        /** @var array<string, mixed> $recEntry */
+        $recEntry = (new \ReflectionMethod(CaptchaFormTypeExtension::class, 'defaultRootStateEntry'))->invoke(null);
+        $recEntry['probedTypes'] = ['x' => 0];
+        $recEntry['probedObjects'] = [spl_object_id($recForm) => $recForm];
+        $recProbeMap[$recForm] = $recEntry;
         $stateProp->setValue(null, $recProbeMap);
         try {
             $clearProbeMethod = new \ReflectionMethod(CaptchaFormTypeExtension::class, 'clearRootProbeCache');
@@ -5135,6 +5126,112 @@ final class CaptchaTypeTest extends TestCase
         /** @var \LiveUX\CaptchaBundle\Form\CaptchaLiveFormProbe $deepProbe */
         $deepProbe = $captchaView->vars['captcha_live_form'];
         self::assertTrue($deepProbe->isActive(), 'CaptchaLiveFormProbe must detect render-time root FormView data-model past 22 nesting levels.');
+    }
+
+    public function testNonStringTokenErrorOriginUnsynchronizedSiblingMaskingAndRenamedEntryTokenReset(): void
+    {
+        $altcha = new AltchaService('origin-and-rename-audit-secret', new ArrayAdapter(), 600);
+        $settings = new CaptchaSettings(
+            provider: CaptchaProvider::ALTCHA,
+            altchaDifficulty: 5000,
+            enabledForms: ['contact'],
+            honeypotEnabled: true,
+        );
+        $verifier = new CaptchaVerifier(new StaticCaptchaSettingsProvider($settings), $altcha, new TurnstileService(new MockHttpClient()));
+        $requestStack = new RequestStack();
+        $factory = Forms::createFormFactoryBuilder()
+            ->addExtension(new PreloadedExtension([new CaptchaType($verifier, $requestStack)], []))
+            ->addTypeExtension(new CaptchaFormTypeExtension(requestStack: $requestStack, captchaVerifier: $verifier))
+            ->getFormFactory();
+
+        // 1. A non-string value submitted to CaptchaType must fail instead of falling back to the request token
+        $requestToken = $this->solveChallenge($altcha->createChallenge(5000, 'contact'));
+        self::assertNotNull($requestToken);
+        $requestStack->push(Request::create('/contact', 'POST', ['_captcha_token' => $requestToken]));
+        try {
+            $intForm = $factory->createNamedBuilder('contact', FormType::class)
+                ->add('captcha', CaptchaType::class, ['form_code' => 'contact'])
+                ->getForm();
+            $intForm->submit(['captcha' => 123]);
+            self::assertFalse($intForm->isValid(), 'Non-string CaptchaType value must not fall back to the request token.');
+        } finally {
+            $requestStack->pop();
+        }
+
+        // 2. CaptchaType error recorded on a directly submitted bubbling sub-form keeps the CaptchaType child as origin
+        $checkout = $factory->createNamedBuilder('checkout', FormType::class)
+            ->add($factory->createNamedBuilder('billing', FormType::class)->add('captcha', CaptchaType::class, ['form_code' => 'contact']))
+            ->getForm();
+        $checkout->get('billing')->submit(['captcha' => '']);
+        $billingErrors = iterator_to_array($checkout->get('billing')->getErrors(true));
+        self::assertCount(1, $billingErrors, 'Direct sub-form submission must not attach duplicate CAPTCHA errors.');
+        $firstError = $billingErrors[0];
+        self::assertInstanceOf(\Symfony\Component\Form\FormError::class, $firstError);
+        self::assertSame('captcha', $firstError->getOrigin()?->getName());
+
+        // 3. Unrelated sibling errors inside an unsynchronized sub-form must not mask an unsubmitted CaptchaType
+        $subBuilder = $factory->createNamedBuilder('sub', FormType::class, null, ['error_bubbling' => false])
+            ->add('age', \Symfony\Component\Form\Extension\Core\Type\IntegerType::class)
+            ->add('captcha', CaptchaType::class, ['form_code' => 'contact', 'mapped' => false])
+            ->addEventListener(\Symfony\Component\Form\FormEvents::PRE_SUBMIT, static function (\Symfony\Component\Form\FormEvent $e): void {
+                $e->stopPropagation();
+            }, 10);
+        $subBuilder->addModelTransformer(new \Symfony\Component\Form\CallbackTransformer(
+            static fn (mixed $value): mixed => $value,
+            static function (): never {
+                throw new \Symfony\Component\Form\Exception\TransformationFailedException('sub model failure');
+            },
+        ));
+        $unsyncForm = $factory->createBuilder(FormType::class, null, ['method' => 'PATCH'])
+            ->add('name', TextType::class)
+            ->add($subBuilder)
+            ->getForm();
+        $unsyncForm->submit(['name' => 'x', 'sub' => ['age' => 'not-an-int']], false);
+        self::assertFalse($unsyncForm->get('sub')->isSynchronized());
+        $ageField = $unsyncForm->get('sub')->get('age');
+        self::assertInstanceOf(\Symfony\Component\Form\ClearableErrorsInterface::class, $ageField);
+        $ageField->clearErrors(true);
+        self::assertFalse($unsyncForm->isValid(), 'Clearing a sibling error inside an unsynchronized sub-form must not leave an unsubmitted CaptchaType valid.');
+
+        // 4. keep_as_list renaming entry "1" to "0" must still mark the token as used on a LiveComponent re-render (keep_as_list exists since Symfony 7.1)
+        $collectionOptions = new \Symfony\Component\OptionsResolver\OptionsResolver();
+        (new \Symfony\Component\Form\Extension\Core\Type\CollectionType())->configureOptions($collectionOptions);
+        if ($collectionOptions->isDefined('keep_as_list')) {
+            $entryType = new class extends \Symfony\Component\Form\AbstractType {
+                public function buildForm(\Symfony\Component\Form\FormBuilderInterface $builder, array $options): void
+                {
+                    $builder
+                        ->add('title', TextType::class)
+                        ->add('captcha', CaptchaType::class, ['form_code' => 'contact']);
+                }
+            };
+            $listFactory = Forms::createFormFactoryBuilder()
+                ->addExtension(new PreloadedExtension([new CaptchaType($verifier, $requestStack), $entryType], []))
+                ->addTypeExtension(new CaptchaFormTypeExtension(requestStack: $requestStack, captchaVerifier: $verifier))
+                ->getFormFactory();
+            $solved = $this->solveChallenge($altcha->createChallenge(5000, 'contact'));
+            self::assertNotNull($solved);
+            $listRequest = Request::create('/order', 'POST');
+            $requestStack->push($listRequest);
+            try {
+                $order = $listFactory->createNamedBuilder('order', FormType::class)
+                    ->add('items', \Symfony\Component\Form\Extension\Core\Type\CollectionType::class, [
+                        'entry_type' => $entryType::class,
+                        'allow_add' => true,
+                        'allow_delete' => true,
+                        'keep_as_list' => true,
+                    ])
+                    ->getForm();
+                $order->submit(['items' => ['1' => ['title' => 'B', 'captcha' => $solved]]]);
+                self::assertTrue($order->get('items')->has('0'));
+                $listRequest->attributes->set(LiveComponentRenderSubscriber::RENDER_ATTRIBUTE, true);
+                $capView = $order->createView()['items']['0']['captcha'];
+                self::assertTrue($capView->vars['captcha_token_used'], 'Renamed keep_as_list entry must still report the spent token.');
+                self::assertSame('', $capView->vars['value'], 'Spent token must not leak back into the FormView.');
+            } finally {
+                $requestStack->pop();
+            }
+        }
     }
 
     /**

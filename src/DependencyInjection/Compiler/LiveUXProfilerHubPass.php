@@ -465,7 +465,8 @@ final class LiveUXProfilerHubPass implements CompilerPassInterface
                 }
             } else {
                 unset($services[$chainId], $methods[$chainId]);
-                if ($supportsNonSharedReset && $this->reconcileNonSharedTrackedForReset($chainDef, $ownNonClearSpecs, $clearSpec, $preserveUnsnapshottedMagicClear)) {
+                $verifiedClear = $support === 'verified' || $explicitMagicTags !== [];
+                if ($supportsNonSharedReset && $this->reconcileNonSharedTrackedForReset($chainDef, $ownNonClearSpecs, $clearSpec, $verifiedClear, $preserveUnsnapshottedMagicClear)) {
                     $addedNonShared = true;
                 }
             }
@@ -779,6 +780,7 @@ final class LiveUXProfilerHubPass implements CompilerPassInterface
         Definition $definition,
         ?array $ownNonClearSpecs,
         string|array|null $clearSpec,
+        bool $verified = false,
         bool $preserveExistingRequiredClear = false,
     ): bool {
         if ($ownNonClearSpecs !== null) {
@@ -817,14 +819,19 @@ final class LiveUXProfilerHubPass implements CompilerPassInterface
 
             return $kept !== [];
         }
+        $existingSpecs = [];
         foreach ($definition->getTag('container.tracked_for_reset') as $trackedAttr) {
-            if (\is_array($trackedAttr) && self::isClearCacheResetSpec($trackedAttr['method'] ?? null)) {
-                return true;
+            if (\is_array($trackedAttr) && array_key_exists('method', $trackedAttr)) {
+                $existingSpecs[] = $trackedAttr['method'];
             }
         }
-        $definition->addTag('container.tracked_for_reset', ['method' => $clearSpec]);
+        $reconciledSpecs = self::reconcileClearCacheSpecs($existingSpecs, $clearSpec, $verified, false);
+        $definition->clearTag('container.tracked_for_reset');
+        foreach ($reconciledSpecs as $spec) {
+            $definition->addTag('container.tracked_for_reset', ['method' => $spec]);
+        }
 
-        return true;
+        return $reconciledSpecs !== [];
     }
 
     /**

@@ -36,6 +36,7 @@
       --background: #ffffff;
       --foreground: #0f172a;
       --muted: #f1f5f9;
+      --accent: #f1f5f9;
       --muted-foreground: #475569;
       --input: #cbd5e1;
       --border: #e2e8f0;
@@ -74,6 +75,7 @@
       --background: #0f172a;
       --foreground: #f8fafc;
       --muted: #1e293b;
+      --accent: #1e293b;
       --muted-foreground: #94a3b8;
       --input: #334155;
       --border: #1e293b;
@@ -744,10 +746,10 @@
 
         <div id="altchaOptions">
           <div class="field">
-            <div class="field-label">
+            <label class="field-label" for="difficultySelect">
               <span data-i18n="difficultyLabel">PoW Difficulty</span>
               <span id="difficultyReadout">20,000</span>
-            </div>
+            </label>
             <select id="difficultySelect" class="select">
               <option value="5000">5,000 (Fast · ~10 ms)</option>
               <option value="20000" selected>20,000 (Default · ~35 ms)</option>
@@ -759,7 +761,7 @@
 
         <div id="turnstileOptions" style="display:none;">
           <div class="field">
-            <div class="field-label"><span data-i18n="tsKeyLabel">Official Cloudflare Test Key</span></div>
+            <label class="field-label" for="tsKeySelect"><span data-i18n="tsKeyLabel">Official Cloudflare Test Key</span></label>
             <select id="tsKeySelect" class="select">
               <option value="1x00000000000000000000AA">Always Passes (1x00...00AA)</option>
               <option value="3x00000000000000000000FF">Forces Interactive (3x00...00FF)</option>
@@ -767,7 +769,7 @@
             </select>
           </div>
           <div class="field">
-            <div class="field-label"><span data-i18n="tsSizeLabel">Turnstile Size</span></div>
+            <label class="field-label" for="tsSizeSelect"><span data-i18n="tsSizeLabel">Turnstile Size</span></label>
             <select id="tsSizeSelect" class="select">
               <option value="normal" selected>normal</option>
               <option value="compact">compact</option>
@@ -777,7 +779,7 @@
         </div>
 
         <div class="field">
-          <div class="field-label"><span data-i18n="skinLabel">CSS Skin</span></div>
+          <label class="field-label" for="skinSelect"><span data-i18n="skinLabel">CSS Skin</span></label>
           <select id="skinSelect" class="select">
             <option value="default" selected>default (Zero-dep neutral)</option>
             <option value="shadcn">shadcn (Tailwind CSS vars)</option>
@@ -788,7 +790,7 @@
         </div>
 
         <div class="field">
-          <div class="field-label"><span data-i18n="layoutLabel">Form Layout</span></div>
+          <label class="field-label" for="layoutSelect"><span data-i18n="layoutLabel">Form Layout</span></label>
           <select id="layoutSelect" class="select">
             <option value="vertical" selected>Vertical Card (Tailwind / Shadcn)</option>
             <option value="horizontal">Horizontal Form (Bootstrap 5)</option>

@@ -28,8 +28,12 @@
         {%- set resolved_label_id = captcha_live_form is defined ? captcha_live_form.useLabelId(computed_label_id) : computed_label_id -%}
         {%- set has_b4_errors = block('form_label_errors') is defined -%}
         {%- set has_horiz_col = block('form_label_class') is defined -%}
+        {%- set safe_label_class = (label_attr.class is defined and label_attr.class is not same as(false) and label_attr.class is not same as(true)) ? (label_attr.class ~ '') : '' -%}
+        {%- if label_attr.class is defined and (label_attr.class is same as(false) or label_attr.class is same as(true)) -%}
+            {%- set label_attr = label_attr|merge({class: ''}) -%}
+        {%- endif -%}
         {%- if has_horiz_col and has_b4_errors -%}
-            {%- set label_attr = label_attr|merge({class: (label_attr.class|default('') ~ ' col-form-label')|trim}) -%}
+            {%- set label_attr = label_attr|merge({class: (safe_label_class ~ ' col-form-label')|trim}) -%}
         {%- elseif not has_b4_errors and block('form_label') is defined -%}
             {%- set _theme_probe -%}{% with {id: '_liveux_lbl', label: ' ', compound: false, translation_domain: false, label_html: false, label_attr: label_attr, required: required} %}{{ block('form_label') }}{% endwith %}{%- endset -%}
             {%- set _probe_class = liveux_captcha_extract_label_class(_theme_probe) -%}
@@ -37,8 +41,9 @@
                 {%- set label_attr = label_attr|merge({class: _probe_class}) -%}
             {%- endif -%}
         {%- endif -%}
-        {%- if required and not ((label_attr.class|default('')) matches '/(?:^|[ \\t\\r\\n\\f])required(?:\\z|[ \\t\\r\\n\\f])/') -%}
-            {%- set label_attr = label_attr|merge({class: (label_attr.class|default('') ~ ' required')|trim}) -%}
+        {%- set current_label_class = (label_attr.class is defined and label_attr.class is not same as(false) and label_attr.class is not same as(true)) ? (label_attr.class ~ '') : '' -%}
+        {%- if required and not (current_label_class matches '/(?:^|[ \\t\\r\\n\\f])required(?:\\z|[ \\t\\r\\n\\f])/') -%}
+            {%- set label_attr = label_attr|merge({class: (current_label_class ~ ' required')|trim}) -%}
         {%- endif -%}
         {%- set label_attr = label_attr|merge({id: resolved_label_id}) -%}
         {%- if has_horiz_col and has_b4_errors -%}<div class="{{ block('form_label_class')|trim }}">{%- endif -%}

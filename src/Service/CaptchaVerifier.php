@@ -154,6 +154,7 @@ final readonly class CaptchaVerifier
      */
     public function extractTokenValue(Request $request, ?string $tokenField = null): string
     {
+        $this->validateFieldOverrides($tokenField, null);
         ['payload' => $payload] = $this->readPayload($request);
         [, $token] = $this->extractTokenFromPayload($payload, $tokenField);
 
@@ -201,6 +202,7 @@ final readonly class CaptchaVerifier
      */
     public function extractRequestFields(Request $request, ?string $tokenField = null, ?string $honeypotField = null): array
     {
+        $this->validateFieldOverrides($tokenField, $honeypotField);
         ['payload' => $payload, 'unreadableJson' => $unreadableJson, 'scannedBag' => $scannedBag] = $this->readPayload($request);
         [$activeTokenField, $token] = $this->extractTokenFromPayload($payload, $tokenField);
 
@@ -215,10 +217,8 @@ final readonly class CaptchaVerifier
      */
     public function extractHoneypotValue(Request $request, ?string $honeypotField = null, ?string $tokenField = null): string
     {
+        $this->validateFieldOverrides($tokenField, $honeypotField);
         $customTokenField = $tokenField !== null ? trim($tokenField) : '';
-        if ($customTokenField !== '' && preg_match(self::FIELD_PATTERN, $customTokenField) !== 1) {
-            throw new \InvalidArgumentException('CAPTCHA token_field must contain 1 to 64 alphanumeric, underscore, or hyphen characters.');
-        }
         $primaryKey = $customTokenField !== '' ? $customTokenField : $this->tokenField;
         ['payload' => $payload, 'unreadableJson' => $unreadableJson, 'scannedBag' => $scannedBag] = $this->readPayload($request);
 
@@ -241,7 +241,7 @@ final readonly class CaptchaVerifier
             $realIsQuery = \in_array($request->getRealMethod(), ['GET', 'HEAD', 'OPTIONS', 'TRACE'], true);
             $effectiveIsQuery = \in_array($request->getMethod(), ['GET', 'HEAD', 'OPTIONS', 'TRACE'], true);
             $bags = $realIsQuery
-                ? [$request->query]
+                ? [$request->query, $request->request]
                 : ($effectiveIsQuery ? [$request->request, $request->query] : [$request->request]);
             foreach ($bags as $bag) {
                 if ($bag === $scannedBag) {

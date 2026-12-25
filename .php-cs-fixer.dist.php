@@ -7,7 +7,8 @@ $finder = (new PhpCsFixer\Finder())
         __DIR__ . '/src',
         __DIR__ . '/tests',
         __DIR__ . '/config',
-    ]);
+    ])
+    ->append([__FILE__]);
 
 return (new PhpCsFixer\Config())
     ->setRiskyAllowed(true)

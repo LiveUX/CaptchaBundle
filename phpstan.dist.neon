@@ -1,6 +1,7 @@
 parameters:
     level: 10
     paths:
+        - config
         - src
         - tests
     tmpDir: var/phpstan

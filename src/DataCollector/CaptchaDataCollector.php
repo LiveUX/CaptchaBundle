@@ -181,7 +181,7 @@ final class CaptchaDataCollector extends DataCollector
 
     public function getVerificationCount(): int
     {
-        return count($this->getVerifications());
+        return is_array($this->data['verifications'] ?? null) ? count($this->data['verifications']) : 0;
     }
 
     public function getPassedCount(): int

@@ -10697,5 +10697,127 @@ test('Isolated regression tests for dataset throws, prototype chains, and CSP bl
         } finally {
             outerLeakCtrl.disconnect();
         }
+
+        // (l) A same-origin challenge URL that redirects to another origin must be rejected after fetch()
+        const redirEl = createEl(['liveux-captcha']);
+        const redirTok = createEl();
+        const redirCtrl = new sandbox.CaptchaController(redirEl);
+        const prevFetchRedir = sandbox.fetch;
+        const prevUrlRedir = sandbox.URL;
+        try {
+            const TestUrl = class extends URL {};
+            TestUrl.createObjectURL = () => 'blob:https://example.test/2';
+            TestUrl.revokeObjectURL = () => {};
+            sandbox.URL = TestUrl;
+            const redirSalt = `0123456789abcdef01234567?expires=${Math.floor(Date.now() / 1000) + 120}&s=1&`;
+            let redirBodyRead = false;
+            sandbox.fetch = async () => ({
+                ok: true,
+                url: 'https://attacker.example/pow',
+                headers: { get: (k) => (k === 'content-type' ? 'application/json' : null) },
+                text: async () => {
+                    redirBodyRead = true;
+                    return JSON.stringify({
+                        algorithm: 'SHA-256',
+                        challenge: crypto.createHash('sha256').update(redirSalt + '1').digest('hex'),
+                        maxnumber: 10,
+                        salt: redirSalt,
+                        signature: 'f'.repeat(64),
+                    });
+                },
+            });
+            redirCtrl.providerValue = 'altcha';
+            redirCtrl.modeValue = 'checkbox';
+            redirCtrl.hasChallengeUrlValue = true;
+            redirCtrl.challengeUrlValue = '/_captcha/altcha-challenge';
+            redirCtrl.hasTokenInputTarget = true;
+            redirCtrl.tokenInputTarget = redirTok;
+            redirCtrl.connect();
+            assert.equal(await redirCtrl.solveAltcha(), false, 'Cross-origin redirect target must be rejected');
+            assert.equal(redirBodyRead, false, 'Redirected challenge body must not be read');
+            assert.equal(redirTok.value, '');
+        } finally {
+            redirCtrl.disconnect();
+            sandbox.fetch = prevFetchRedir;
+            sandbox.URL = prevUrlRedir;
+        }
+
+        // (m) A frozen TrustedTypePolicy is created once and reused on later script loads (createPolicy throws on duplicate names)
+        const prevTtFrozen = sandbox.window.trustedTypes;
+        const prevCreateFrozen = sandbox.document.createElement;
+        const prevHeadFrozen = sandbox.document.head;
+        const prevQsFrozen = sandbox.document.querySelector;
+        const prevTsFrozen = sandbox.window.turnstile;
+        const prevPromFrozen = sandbox.window.__liveuxCaptchaTurnstilePromise;
+        const frozenCtrls = [];
+        try {
+            class FrozenTrustedScriptURL {
+                constructor(val) {
+                    this._val = val;
+                }
+                toString() {
+                    return this._val;
+                }
+            }
+            let createPolicyCalls = 0;
+            sandbox.window.trustedTypes = {
+                createPolicy: (name, rules) => {
+                    createPolicyCalls += 1;
+                    if (createPolicyCalls > 1) {
+                        throw new TypeError(`Policy ${name} already exists`);
+                    }
+                    return Object.freeze({ createScriptURL: (u) => new FrozenTrustedScriptURL(rules.createScriptURL(u)) });
+                },
+            };
+            const assignedSrcs = [];
+            sandbox.document.querySelector = () => null;
+            sandbox.document.createElement = () => {
+                const s = createEl();
+                s.tagName = 'SCRIPT';
+                Object.defineProperty(s, 'src', {
+                    get() {
+                        return '';
+                    },
+                    set(v) {
+                        if (!(v instanceof FrozenTrustedScriptURL)) {
+                            throw new TypeError('TrustedScriptURL required');
+                        }
+                        assignedSrcs.push(v);
+                    },
+                });
+                return s;
+            };
+            sandbox.document.head = {
+                tagName: 'HEAD',
+                appendChild: (s) => {
+                    sandbox.window.turnstile = { render: () => `frozen-wid-${assignedSrcs.length}`, remove: () => {} };
+                    s.onload?.();
+                },
+            };
+            for (let round = 0; round < 2; round += 1) {
+                sandbox.window.turnstile = undefined;
+                sandbox.window.__liveuxCaptchaTurnstilePromise = null;
+                const frozenCtrl = new sandbox.CaptchaController(createEl(['liveux-captcha']));
+                frozenCtrls.push(frozenCtrl);
+                frozenCtrl.providerValue = 'turnstile';
+                frozenCtrl.hasSiteKeyValue = true;
+                frozenCtrl.siteKeyValue = '1x00000000000000000000AA';
+                frozenCtrl.hasTurnstileBoxTarget = true;
+                frozenCtrl.turnstileBoxTarget = createEl();
+                frozenCtrl.connect();
+                await new Promise((r) => setTimeout(r, 15));
+                assert.equal(frozenCtrl._widgetId, `frozen-wid-${round + 1}`, `Turnstile load #${round + 1} must succeed with a frozen policy`);
+            }
+            assert.equal(createPolicyCalls, 1, 'createPolicy() must be called once per Trusted Types factory');
+            assert.equal(assignedSrcs.length, 2);
+        } finally {
+            frozenCtrls.forEach((c) => c.disconnect());
+            sandbox.window.trustedTypes = prevTtFrozen;
+            sandbox.document.createElement = prevCreateFrozen;
+            sandbox.document.head = prevHeadFrozen;
+            sandbox.document.querySelector = prevQsFrozen;
+            sandbox.window.turnstile = prevTsFrozen;
+            sandbox.window.__liveuxCaptchaTurnstilePromise = prevPromFrozen;
+        }
     }
 });

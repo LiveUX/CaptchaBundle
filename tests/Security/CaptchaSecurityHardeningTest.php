@@ -3817,10 +3817,15 @@ final class CaptchaSecurityHardeningTest extends TestCase
         self::assertFalse($tsRedacting->verify($secretVal, $tokenVal));
         self::assertNotEmpty($loggedRecords);
         foreach ($loggedRecords as $rec) {
-            $errStr = is_string($rec['context']['error'] ?? null) ? $rec['context']['error'] : '';
+            self::assertIsString($rec['context']['error'] ?? null, 'Every Turnstile failure log record must carry a string error message.');
+            $errStr = $rec['context']['error'];
+            self::assertNotSame('', $errStr);
+            self::assertStringContainsString('[REDACTED]', $errStr);
             self::assertStringNotContainsString($secretVal, $errStr);
             self::assertStringNotContainsString(rawurlencode($secretVal), $errStr);
+            self::assertStringNotContainsString($tokenVal, $errStr);
             self::assertStringNotContainsString(urlencode($tokenVal), $errStr);
+            self::assertStringNotContainsString(rawurlencode($tokenVal), $errStr);
             self::assertStringNotContainsString("\n", $errStr);
             self::assertStringNotContainsString("\r", $errStr);
         }
@@ -3965,6 +3970,60 @@ final class CaptchaSecurityHardeningTest extends TestCase
         );
         self::assertSame(4096, ftell($textJsonStream), 'Oversized non-JSON-typed JSON body with Content-Length > 64 KB must stop reading after the 4 KB peek.');
         fclose($textJsonStream);
+    }
+
+    public function testTranslationLocaleGuardOptionsHoneypotAndFieldOverrideValidatedBeforeBodyRead(): void
+    {
+        // 1. Locales that make Symfony LocaleFallbackProvider call locale_compose() without a "language" key, or that contain "..", must fall back to the request locale
+        $widget = new CaptchaWidget(
+            new StaticCaptchaSettingsProvider(new CaptchaSettings(provider: CaptchaProvider::ALTCHA, enabledForms: ['login'])),
+            new AltchaService('locale-guard-secret', new ArrayAdapter()),
+        );
+        foreach (['x-en-US', 'x_foo_bar', '_US_POSIX', '-US-POSIX', 'en..US', '.', '..'] as $badLocale) {
+            $widget->locale = $badLocale;
+            self::assertNull($widget->getResolvedTranslationLocale(), sprintf('Locale "%s" must not reach the translator.', $badLocale));
+        }
+        foreach (['en', 'tr_TR', 'zh-Hant-HK', 'de_DE@euro'] as $goodLocale) {
+            $widget->locale = $goodLocale;
+            self::assertSame($goodLocale, $widget->getResolvedTranslationLocale());
+        }
+
+        // 2. Honeypot carried in the request body of an OPTIONS request (FormLoginAuthenticator post_only: false reads it) must not be skipped
+        $hpVerifier = new CaptchaVerifier(
+            new StaticCaptchaSettingsProvider(new CaptchaSettings(provider: CaptchaProvider::DISABLED, honeypotEnabled: true)),
+            new AltchaService('options-honeypot-secret', new ArrayAdapter(), 600),
+            new TurnstileService(new MockHttpClient()),
+        );
+        foreach (['OPTIONS', 'TRACE', 'GET'] as $safeMethod) {
+            $bodyHpReq = Request::create('/login', $safeMethod);
+            $bodyHpReq->request->set('_username', 'admin');
+            $bodyHpReq->request->set('_hp_website', 'https://spam.example');
+            self::assertNotNull($hpVerifier->verifyRequest($bodyHpReq, 'login'), sprintf('%s request with a filled body honeypot must fail.', $safeMethod));
+        }
+        $cleanOptions = Request::create('/login', 'OPTIONS');
+        $cleanOptions->request->set('_username', 'admin');
+        self::assertNull($hpVerifier->verifyRequest($cleanOptions, 'login'));
+
+        // 3. Invalid field overrides are rejected before php://input is read
+        foreach (['extractTokenValue', 'extractRequestFields', 'extractHoneypotValue'] as $extractor) {
+            $stream = fopen('php://temp', 'r+');
+            self::assertIsResource($stream);
+            fwrite($stream, '{"_captcha_token":"abc"}');
+            rewind($stream);
+            $req = Request::create('/api/login', 'POST', [], [], [], ['CONTENT_TYPE' => 'application/json'], $stream);
+            try {
+                match ($extractor) {
+                    'extractTokenValue' => $hpVerifier->extractTokenValue($req, 'bad field!'),
+                    'extractRequestFields' => $hpVerifier->extractRequestFields($req, 'bad field!'),
+                    default => $hpVerifier->extractHoneypotValue($req, 'bad field!'),
+                };
+                self::fail(sprintf('%s() must reject an invalid field override.', $extractor));
+            } catch (\InvalidArgumentException) {
+                self::assertSame(0, ftell($stream), sprintf('%s() must validate overrides before reading the body.', $extractor));
+            } finally {
+                fclose($stream);
+            }
+        }
     }
 
     /**

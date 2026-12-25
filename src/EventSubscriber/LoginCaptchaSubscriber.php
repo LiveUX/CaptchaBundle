@@ -43,7 +43,6 @@ final readonly class LoginCaptchaSubscriber implements EventSubscriberInterface
     private ?string $tokenField;
     private ?string $honeypotField;
     private UrlMatcherInterface|RequestMatcherInterface|null $resolvedUrlMatcher;
-    private UrlMatcherInterface|RequestMatcherInterface|null $httpUtilsMatcher;
 
     /**
      * @param array<int|string, mixed> $routeFormMap maps Symfony route names or check_path URLs to CAPTCHA form codes
@@ -90,20 +89,7 @@ final readonly class LoginCaptchaSubscriber implements EventSubscriberInterface
         }
         $this->routeFormMap = $normalized;
         $this->namedRouteFormMap = $namedRoutes;
-
-        $extractedMatcher = null;
-        if ($httpUtils !== null) {
-            try {
-                $prop = new \ReflectionProperty(HttpUtils::class, 'urlMatcher');
-                $candidate = $prop->isInitialized($httpUtils) ? $prop->getValue($httpUtils) : null;
-                if ($candidate instanceof RequestMatcherInterface || $candidate instanceof UrlMatcherInterface) {
-                    $extractedMatcher = $candidate;
-                }
-            } catch (\Throwable) {
-            }
-        }
-        $this->httpUtilsMatcher = $extractedMatcher;
-        $this->resolvedUrlMatcher = $urlMatcher ?? $extractedMatcher;
+        $this->resolvedUrlMatcher = $urlMatcher ?? ($httpUtils !== null ? self::extractHttpUtilsMatcher($httpUtils) : null);
     }
 
     public static function getSubscribedEvents(): array
@@ -207,7 +193,7 @@ final readonly class LoginCaptchaSubscriber implements EventSubscriberInterface
                     }
                 }
             } catch (MethodNotAllowedException|ResourceNotFoundException) {
-                if ($this->httpUtils === null || $this->httpUtilsMatcher === $this->resolvedUrlMatcher) {
+                if ($this->httpUtils === null || self::extractHttpUtilsMatcher($this->httpUtils) === $this->resolvedUrlMatcher) {
                     return null;
                 }
             } catch (\Throwable) {
@@ -225,6 +211,23 @@ final readonly class LoginCaptchaSubscriber implements EventSubscriberInterface
                     continue;
                 }
             }
+        }
+
+        return null;
+    }
+
+    private static function extractHttpUtilsMatcher(HttpUtils $httpUtils): UrlMatcherInterface|RequestMatcherInterface|null
+    {
+        /** @var ?\ReflectionProperty $prop */
+        static $prop = null;
+
+        try {
+            $prop ??= new \ReflectionProperty(HttpUtils::class, 'urlMatcher');
+            $candidate = $prop->isInitialized($httpUtils) ? $prop->getValue($httpUtils) : null;
+            if ($candidate instanceof RequestMatcherInterface || $candidate instanceof UrlMatcherInterface) {
+                return $candidate;
+            }
+        } catch (\Throwable) {
         }
 
         return null;

@@ -302,12 +302,26 @@ final class CaptchaWidget
     public function getResolvedTranslationLocale(): ?string
     {
         $clean = $this->getResolvedLocale();
-        if ($clean === null || strtolower($clean) === 'auto') {
+        if (
+            $clean === null
+            || strtolower($clean) === 'auto'
+            || strlen($clean) > 64
+            || str_contains($clean, '..')
+            || preg_match('/^[a-z][a-z0-9@_\.\-]*\z/i', $clean) !== 1
+        ) {
             return null;
         }
 
-        // Bound locale length to 64 bytes so ext-intl locale_parse() (ULOC_FULLNAME_CAPACITY=157) and filesystem cache paths never throw HTTP 500.
-        return preg_match('/^[a-z0-9@_\.\-]{1,64}\z/i', $clean) === 1 ? $clean : null;
+        if (\function_exists('locale_parse')) {
+            $subtags = locale_parse($clean);
+            if (!\is_array($subtags) || array_key_first($subtags) !== 'language') {
+                return null;
+            }
+        } elseif (preg_match('/^x[-_]/i', $clean) === 1) {
+            return null;
+        }
+
+        return $clean;
     }
 
     public function isInlineChallengeEnabled(): bool

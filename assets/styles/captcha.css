@@ -473,8 +473,12 @@
     background: var(--liveux-captcha-bg);
 }
 
-:where(.liveux-captcha)[data-liveux--captcha-turnstile-size-value="compact"] .liveux-captcha__turnstile {
+:where(.liveux-captcha)[data-liveux--captcha-turnstile-size-value="compact" i] .liveux-captcha__turnstile {
     min-height: calc(140px + 1rem + 2px);
+}
+
+:where(.liveux-captcha)[data-liveux--captcha-turnstile-size-value="flexible" i] .liveux-captcha__turnstile > div {
+    width: 100%;
 }
 
 :where(.liveux-captcha) .liveux-captcha__turnstile-loading {
@@ -516,6 +520,13 @@
 @media (forced-colors: active) {
     :where(.liveux-captcha) .liveux-captcha__icon--ok {
         border: 1px solid Highlight;
+        background-color: Highlight;
+        color: HighlightText;
+    }
+
+    :where(.liveux-captcha).liveux-captcha--verified .liveux-captcha__altcha,
+    :where(.liveux-captcha).liveux-captcha--verified .liveux-captcha__turnstile {
+        border-color: Highlight;
     }
 
     :where(.liveux-captcha) .liveux-captcha__altcha:focus-visible {

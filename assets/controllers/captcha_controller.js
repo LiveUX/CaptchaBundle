@@ -8,6 +8,7 @@ const BATCH_SIZE = 64;
 let blobWorkerBlocked = false;
 let silentWorkerTimeouts = 0;
 let lastTurnstileNonce = '';
+let trustedTypesFactory = undefined;
 let trustedTypesPolicy = undefined;
 let allowedWorkerBlobUrl = null;
 
@@ -122,10 +123,13 @@ function getSafeTrustedTypesFactory() {
 function toTrustedScriptUrl(url, workerBlobUrl = null) {
     const tt = getSafeTrustedTypesFactory();
     if (!tt) {
+        trustedTypesFactory = undefined;
         trustedTypesPolicy = undefined;
         return url;
     }
-    if (trustedTypesPolicy === undefined || (trustedTypesPolicy && trustedTypesPolicy.__tt !== tt)) {
+    // Track the factory in module scope: real TrustedTypePolicy objects are frozen, and createPolicy() throws on duplicate names.
+    if (trustedTypesFactory !== tt) {
+        trustedTypesFactory = tt;
         trustedTypesPolicy = null;
         try {
             const policy = tt.createPolicy('liveux-captcha', {
@@ -138,11 +142,6 @@ function toTrustedScriptUrl(url, workerBlobUrl = null) {
                 },
             });
             if (policy && typeof policy.createScriptURL === 'function') {
-                try {
-                    Object.defineProperty(policy, '__tt', { value: tt });
-                } catch {
-                    // ignore frozen policy mock
-                }
                 trustedTypesPolicy = policy;
             }
         } catch {
@@ -1198,6 +1197,7 @@ export default class extends Controller {
     siteKeyValueChanged() {
         if (this._disconnected === false && this.#resolvedProvider() === 'turnstile') {
             this._cachedForTurbo = false;
+            elRemoveClass(this.element, 'liveux-captcha--verified');
             this.#setToken('');
             void this.#mountTurnstile();
         }
@@ -3277,6 +3277,10 @@ export default class extends Controller {
                 this.#setAltchaState('verified', this.labelVerifiedValue, this.statusVerifiedValue);
                 this.#scheduleTokenExpiry(salt, nowSeconds);
                 this.#setToken(payload);
+                // An input/change listener may reset the widget, clear the token, or switch provider synchronously.
+                if (this.#resolvedProvider() !== 'altcha' || (this.hasTokenInputTarget && this.tokenInputTarget.value !== payload)) {
+                    return false;
+                }
 
                 return true;
             } catch {
@@ -3492,10 +3496,11 @@ export default class extends Controller {
             }
         }
 
+        let expectedOrigin = '';
         if (typeof URL === 'function' && typeof window !== 'undefined' && window.location) {
             const rawLocOrigin = typeof window.location.origin === 'string' ? window.location.origin : '';
             const rawWinOrigin = typeof window.origin === 'string' ? window.origin : '';
-            const expectedOrigin = /^https?:\/\//i.test(rawLocOrigin)
+            expectedOrigin = /^https?:\/\//i.test(rawLocOrigin)
                 ? rawLocOrigin
                 : (/^https?:\/\//i.test(rawWinOrigin) ? rawWinOrigin : '');
             if (expectedOrigin === '') {
@@ -3556,6 +3561,23 @@ export default class extends Controller {
                 headers: { Accept: 'application/json' },
                 signal: fetchController.signal,
             });
+
+            // fetch() follows redirects by default; reject a challenge served from another origin after a redirect.
+            if (expectedOrigin !== '' && typeof response.url === 'string' && response.url !== '') {
+                let responseOrigin = '';
+                try {
+                    const parsedResUrl = new URL(response.url);
+                    if (parsedResUrl.protocol === 'http:' || parsedResUrl.protocol === 'https:') {
+                        responseOrigin = parsedResUrl.origin;
+                    }
+                } catch {
+                    responseOrigin = '';
+                }
+                if (responseOrigin !== expectedOrigin) {
+                    fetchController.abort();
+                    throw new Error('Invalid ALTCHA challenge URL origin.');
+                }
+            }
 
             if (!response.ok) {
                 fetchController.abort();
@@ -4402,7 +4424,7 @@ export default class extends Controller {
         }
         if (hasExplicitFormAttr) {
             if (explicitFormId !== '') {
-                const customRoot = getCustomRootNode(this.hasTokenInputTarget ? this.tokenInputTarget : this.element)
+                const customRoot = (this.hasTokenInputTarget ? getCustomRootNode(this.tokenInputTarget) : null)
                     || getCustomRootNode(this.element);
                 const byId = customRoot
                     ? (typeof customRoot.getElementById === 'function' ? customRoot.getElementById(explicitFormId) : null)
@@ -4576,7 +4598,9 @@ export default class extends Controller {
         this._turnstileMissingError = false;
         elRemoveClass(this.element, 'liveux-captcha--verified');
         elAddClass(this.element, 'liveux-captcha--error');
-        this.#showMessage('');
+        if (!this._preserveResetError && !this._hasActiveServerError) {
+            this.#showMessage('');
+        }
         this.#setToken('');
         if (this._disconnected || this._cachedForTurbo || this._mountGen !== gen || (this._resetSeq || 0) !== resetSeq || this.#resolvedProvider() !== 'turnstile' || !this.hasTurnstileBoxTarget) {
             return;
@@ -5015,12 +5039,6 @@ export default class extends Controller {
     }
 
     #setToken(token, forceNotify = false) {
-        if (!this.hasTokenInputTarget) {
-            this._lastSolvedToken = '';
-            return;
-        }
-        const prevSolvedToken = this._lastSolvedToken;
-        this._lastSolvedToken = token;
         if (token) {
             this._preserveResetError = false;
             this._hasActiveServerError = false;
@@ -5028,6 +5046,12 @@ export default class extends Controller {
             elRemoveClass(this.element, 'liveux-captcha--error');
             this.#showMessage('');
         }
+        if (!this.hasTokenInputTarget) {
+            this._lastSolvedToken = '';
+            return;
+        }
+        const prevSolvedToken = this._lastSolvedToken;
+        this._lastSolvedToken = token;
         if (
             this.tokenInputTarget.value === token
             && !forceNotify

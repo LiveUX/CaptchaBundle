@@ -1548,8 +1548,6 @@ final class CaptchaBundleCompilationTest extends TestCase
         $container = $this->createBaseContainer();
         $container->register('app.private_clear', $privateDecorator::class)
             ->setPublic(true);
-        $container->register('app.required_arg_clear', $requiredArgDecorator::class)
-            ->setPublic(true);
         $container->setAlias(CaptchaSettingsProviderInterface::class, 'app.private_clear');
 
         $pass = new LiveUXProfilerHubPass();
@@ -1591,6 +1589,10 @@ final class CaptchaBundleCompilationTest extends TestCase
                 public array $methods = [],
             ) {
             }
+
+            public function reset(bool $onShutdown = false): void
+            {
+            }
         })::class;
 
         $container = $this->createBaseContainer();
@@ -1631,7 +1633,26 @@ final class CaptchaBundleCompilationTest extends TestCase
         $stackPass->reconcileSettingsProviderResetter($stackContainer);
         $stackMethods = $stackContainer->getDefinition('services_resetter')->getArgument(1);
         self::assertIsArray($stackMethods);
-        self::assertNotEmpty($stackMethods['app.magic_stacked'] ?? []);
+        self::assertSame([['clearCache', false, 'flag']], $stackMethods['app.magic_stacked'] ?? null);
+        $stackIter = $stackContainer->getDefinition('services_resetter')->getArgument(0);
+        self::assertInstanceOf(\Symfony\Component\DependencyInjection\Argument\IteratorArgument::class, $stackIter);
+        self::assertArrayHasKey('app.magic_stacked', $stackIter->getValues());
+
+        // Without a tag snapshot, existing required clearCache specs on a shared __call() proxy are kept and optional ones are dropped
+        $unsnapContainer = $this->createBaseContainer();
+        $unsnapContainer->register('app.magic_unsnap', $magicProxy::class)->setPublic(true);
+        $unsnapContainer->setAlias(CaptchaSettingsProviderInterface::class, 'app.magic_unsnap');
+        $unsnapContainer->register('services_resetter', $resetterClass)
+            ->setArguments([
+                new \Symfony\Component\DependencyInjection\Argument\IteratorArgument([
+                    'app.magic_unsnap' => new \Symfony\Component\DependencyInjection\Reference('app.magic_unsnap'),
+                ]),
+                ['app.magic_unsnap' => ['?clearCache', 'clearCache']],
+            ]);
+        (new LiveUXProfilerHubPass())->reconcileSettingsProviderResetter($unsnapContainer);
+        $unsnapMethods = $unsnapContainer->getDefinition('services_resetter')->getArgument(1);
+        self::assertIsArray($unsnapMethods);
+        self::assertSame(['clearCache'], $unsnapMethods['app.magic_unsnap'] ?? null);
 
         // Non-shared __call() proxy with explicit required clearCache keeps container.tracked_for_reset (Symfony 7.3+ / 8.x)
         /** @var string $resetMapMethod */
