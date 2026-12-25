@@ -1536,7 +1536,7 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
         $cursor = $branch->getParent();
         while ($cursor !== null) {
             foreach ($cursor->getErrors(false) as $error) {
-                $origin = $error->getOrigin();
+                $origin = self::extractErrorOrigin($error);
                 if ($origin !== null && self::isNodeInsideBranch($origin, $branch)) {
                     return true;
                 }
@@ -1548,6 +1548,11 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
         }
 
         return false;
+    }
+
+    private static function extractErrorOrigin(mixed $error): ?FormInterface
+    {
+        return $error instanceof FormError ? $error->getOrigin() : null;
     }
 
     private static function isNodeInsideBranch(FormInterface $node, FormInterface $branch): bool

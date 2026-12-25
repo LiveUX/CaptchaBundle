@@ -190,9 +190,15 @@ final readonly class LoginCaptchaSubscriber implements EventSubscriberInterface
                     : $this->resolvedUrlMatcher->match($request->getPathInfo());
                 if (is_string($parameters['_route'] ?? null) && $parameters['_route'] !== '') {
                     $effectiveRequest = clone $request;
-                    $effectiveRequest->attributes->add($parameters);
-                    $routeParams = $parameters;
-                    unset($routeParams['_route'], $routeParams['_controller']);
+                    $routeParams = [];
+                    foreach ($parameters as $paramKey => $paramVal) {
+                        if (is_string($paramKey)) {
+                            $effectiveRequest->attributes->set($paramKey, $paramVal);
+                            if ($paramKey !== '_route' && $paramKey !== '_controller') {
+                                $routeParams[$paramKey] = $paramVal;
+                            }
+                        }
+                    }
                     $effectiveRequest->attributes->set('_route_params', $routeParams);
 
                     $matchedPreRoute = $this->matchNamedOrLocalizedRoute($parameters['_route'], $effectiveRequest);

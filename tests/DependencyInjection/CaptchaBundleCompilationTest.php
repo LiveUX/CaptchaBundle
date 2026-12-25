@@ -1633,25 +1633,29 @@ final class CaptchaBundleCompilationTest extends TestCase
         self::assertIsArray($stackMethods);
         self::assertNotEmpty($stackMethods['app.magic_stacked'] ?? []);
 
-        // Non-shared __call() proxy with explicit required clearCache keeps container.tracked_for_reset
-        $nonSharedContainer = $this->createBaseContainer();
-        $nonSharedContainer->register('app.magic_non_shared', $magicProxy::class)
-            ->setPublic(true)
-            ->setShared(false)
-            ->addTag('kernel.reset', ['method' => 'clearCache']);
-        $nonSharedContainer->setAlias(CaptchaSettingsProviderInterface::class, 'app.magic_non_shared');
-        $nsPass = new LiveUXProfilerHubPass();
-        $nsPass->snapshotSettingsProviderResetTags($nonSharedContainer);
-        $nonSharedContainer->register('services_resetter', $resetterClass)
-            ->setArguments([
-                new \Symfony\Component\DependencyInjection\Argument\IteratorArgument([]),
-                [],
-            ]);
-        $nsPass->reconcileSettingsProviderResetter($nonSharedContainer);
-        self::assertSame(
-            [['method' => 'clearCache']],
-            $nonSharedContainer->getDefinition('app.magic_non_shared')->getTag('container.tracked_for_reset'),
-        );
+        // Non-shared __call() proxy with explicit required clearCache keeps container.tracked_for_reset (Symfony 7.3+ / 8.x)
+        /** @var string $resetMapMethod */
+        $resetMapMethod = 'getResetMap';
+        if (method_exists(\Symfony\Component\DependencyInjection\Container::class, $resetMapMethod)) {
+            $nonSharedContainer = $this->createBaseContainer();
+            $nonSharedContainer->register('app.magic_non_shared', $magicProxy::class)
+                ->setPublic(true)
+                ->setShared(false)
+                ->addTag('kernel.reset', ['method' => 'clearCache']);
+            $nonSharedContainer->setAlias(CaptchaSettingsProviderInterface::class, 'app.magic_non_shared');
+            $nsPass = new LiveUXProfilerHubPass();
+            $nsPass->snapshotSettingsProviderResetTags($nonSharedContainer);
+            $nonSharedContainer->register('services_resetter', $resetterClass)
+                ->setArguments([
+                    new \Symfony\Component\DependencyInjection\Argument\IteratorArgument([]),
+                    [],
+                ]);
+            $nsPass->reconcileSettingsProviderResetter($nonSharedContainer);
+            self::assertSame(
+                [['method' => 'clearCache']],
+                $nonSharedContainer->getDefinition('app.magic_non_shared')->getTag('container.tracked_for_reset'),
+            );
+        }
 
         // Without an explicit tag, __call() proxies must NOT be auto-tagged and must drop collapsed ?clearCache specs
         $container2 = $this->createBaseContainer();
