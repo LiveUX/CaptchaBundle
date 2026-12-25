@@ -22,11 +22,11 @@
 
 `LiveUX\CaptchaBundle`, Symfony 6.4, 7.x ve 8.x projelerine tek bir merkezden bot koruması ekler. Tek bir Twig bileşeni, tek bir Symfony FormType (`CaptchaType`), tek bir Stimulus controller, framework'ten bağımsız CSS ve tek bir sunucu doğrulayıcısı üzerinden üç farklı çalışma modunu yönetmenizi sağlar.
 
-![LiveUX CaptchaBundle Light Mode Showcase](../images/showcase-light.png)
+![LiveUX CaptchaBundle Light Mode Showcase](https://raw.githubusercontent.com/LiveUX/CaptchaBundle/main/docs/images/showcase-light.png)
 
-![LiveUX CaptchaBundle Dark Mode Showcase](../images/showcase-dark.png)
+![LiveUX CaptchaBundle Dark Mode Showcase](https://raw.githubusercontent.com/LiveUX/CaptchaBundle/main/docs/images/showcase-dark.png)
 
-![LiveUX CaptchaBundle Cloudflare Turnstile Showcase](../images/showcase-turnstile.png)
+![LiveUX CaptchaBundle Cloudflare Turnstile Showcase](https://raw.githubusercontent.com/LiveUX/CaptchaBundle/main/docs/images/showcase-turnstile.png)
 
 ---
 
@@ -178,7 +178,7 @@ liveux_captcha:
     token_field: _captcha_token
     honeypot_field: _hp_website
 
-    # CAPTCHA'nın çalışacağı form kodları.
+    # CAPTCHA'nın çalışacağı form kodları (varsayılan: []).
     # Tüm formlarda açmak için ['*'], hepsinde kapatmak için [] yazabilirsiniz.
     enabled_forms:
         - login
@@ -186,7 +186,7 @@ liveux_captcha:
         - forgot_password
         - contact
 
-    # Symfony form_login rotalarında otomatik doğrulama (rota_adi: form_kodu)
+    # Symfony form_login rotalarında veya check_path URL yollarında otomatik doğrulama (varsayılan: [])
     login_routes:
         app_login: login
 
@@ -206,8 +206,8 @@ liveux_captcha:
 
     # Cloudflare Turnstile ayarları
     turnstile:
-        site_key: '%env(default::TURNSTILE_SITE_KEY)%'
-        secret_key: '%env(default::TURNSTILE_SECRET_KEY)%'
+        site_key: '%env(default::TURNSTILE_SITE_KEY)%'     # varsayılan: null
+        secret_key: '%env(default::TURNSTILE_SECRET_KEY)%' # varsayılan: null
         timeout: 5.0           # HTTP zaman aşımı (saniye, 1.0..30.0)
         allowed_hostnames: []  # Opsiyonel: siteverify yanıtındaki hostname doğrulama listesi
         enforce_action: false  # Form koduyla eşleşen action eksikse reddet (Cloudflare test anahtarlarında false bırakın)
@@ -379,9 +379,9 @@ ALTCHA dört farklı modda kullanılabilir (`liveux_captcha.yaml` içinden genel
 
 `theme="auto"` (varsayılan) ayarında koyu renkler şu durumlarda otomatik devreye girer:
 - İşletim sistemi koyu tema (`prefers-color-scheme: dark`)
-- Tailwind / Shadcn (`.dark` sınıfı)
-- Bootstrap 5.3+ (`data-bs-theme="dark"`)
-- Genel tema niteliği (`data-theme="dark"`)
+- Tailwind / Shadcn (`.dark` sınıfı; `<html>`, `<body>` veya herhangi bir üst kapsayıcıda)
+- Bootstrap 5.3+ (`data-bs-theme="dark"`; `<html>`, `<body>` veya herhangi bir üst kapsayıcıda)
+- Genel tema niteliği (`data-theme="dark"` veya `data-liveux-theme="dark"`; `.light`, `data-bs-theme="light"`, `data-theme="light"` ve `data-liveux-theme="light"` üstteki koyu kapsayıcıları açık temaya çevirir)
 
 İsterseniz tek bir bileşende `theme="light"` veya `theme="dark"` diyerek sabit tema verebilirsiniz.
 
@@ -438,8 +438,8 @@ final class IletisimType extends AbstractType
         $builder
             ->add('email', EmailType::class)
             ->add('captcha', CaptchaType::class, [
-                'form_code' => 'contact',
-                // Opsiyonel geçersiz kılmalar:
+                'form_code' => 'contact', // varsayılan: 'default'
+                // Opsiyonel geçersiz kılmalar (varsayılanlar: null -> genel liveux_captcha ayarlarını miras alır; label/mapped/required/trim varsayılan olarak false):
                 // 'mode' => 'compact',
                 // 'skin' => 'bootstrap',
                 // 'theme' => 'auto',
@@ -452,6 +452,8 @@ final class IletisimType extends AbstractType
     }
 }
 ```
+
+> "İptal", "Taslak Kaydet" veya çok adımlı formlardaki "Geri" gibi ikincil gönderim butonlarında istemci tarafı CAPTCHA engelini atlamak için butona `formnovalidate` veya `data-liveux-captcha-skip` ekleyebilirsiniz (Symfony `FormFlow` `PreviousFlowType` ve `ResetFlowType` butonları sunucu tarafı `CaptchaType` doğrulamasını da otomatik atlar).
 
 Twig şablonunda standart `form_row()` yeterlidir:
 
@@ -469,7 +471,7 @@ Doğrulama başarısız olursa `$form->isValid()` otomatik `false` döner ve `fo
 
 `login_routes` hem `form_login` hem `json_login` ile çalışır. `json_login` kullanıyorsanız `_captcha_token` alanını (ve honeypot alanını) JSON gövdesinde gönderin.
 
-Symfony `form_login` kullanan giriş ekranlarında hiç PHP kodu yazmanıza gerek yoktur. `config/packages/liveux_captcha.yaml` içinde giriş rotanızı form koduna bağlayın:
+Symfony `form_login` kullanan giriş ekranlarında hiç PHP kodu yazmanıza gerek yoktur. `config/packages/liveux_captcha.yaml` içinde giriş rotanızı (`app_login.tr` / `app_login.en` gibi yerelleştirilmiş rotalar dahil) veya `/` ile başlayan `check_path` URL yolunuzu (ör. `'/api/login_check'`) form koduna bağlayın:
 
 ```yaml
 liveux_captcha:
@@ -557,7 +559,7 @@ public function kaydet(CaptchaVerifier $captchaVerifier): void
     if ($hata !== null) {
         $this->captchaError = $hata;
         $this->captchaToken = '';
-        $this->dispatchBrowserEvent('liveux:captcha:reset');
+        $this->dispatchBrowserEvent('liveux:captcha:reset', ['form' => 'register']);
 
         return;
     }
@@ -617,6 +619,9 @@ final class SiteCaptchaSettingsProvider implements CaptchaSettingsProviderInterf
         }
 
         $ayar = $this->repository->find('site');
+        if ($ayar === null) {
+            return $this->cache = new CaptchaSettings();
+        }
 
         $this->cache = new CaptchaSettings(
             provider: CaptchaProvider::tryFrom($ayar->getCaptchaSaglayici()) ?? CaptchaProvider::DISABLED,
@@ -656,6 +661,7 @@ Aktif/etkin sağlayıcıyı, kilitleme korumasını, rota durumunu ve canlı ALT
 
 ```bash
 php bin/console liveux:captcha:doctor
+php bin/console liveux:captcha:doctor --skip-self-test
 ```
 
 ### Twig Yardımcı Fonksiyonları
@@ -743,7 +749,7 @@ error:
 - Evet. Tarayıcıların `crypto.subtle` API'si yalnızca HTTPS ve `localhost` üzerinde çalışır; Stimulus controller içinde dahili saf JavaScript SHA-256 yedeği bulunduğu için HTTP yerel ağ adreslerinde de sorunsuz çalışır.
 
 **LiveComponent formunu üst üste iki kez gönderince "geçersiz veya süresi dolmuş" hatası alıyorum.**
-- ALTCHA çözümleri tekrar saldırısını (replay attack) önlemek için tek kullanımlıktır. Form doğrulama hatası oluştuğunda `$this->captchaToken = ''` yapıp `$this->dispatchBrowserEvent('liveux:captcha:reset')` çağırarak widget'ı sıfırlayın.
+- ALTCHA çözümleri tekrar saldırısını (replay attack) önlemek için tek kullanımlıktır. Form doğrulama hatası oluştuğunda `$this->captchaToken = ''` yapıp `$this->dispatchBrowserEvent('liveux:captcha:reset', ['form' => 'register'])` (veya sayfadaki tüm widget'ları sıfırlamak için parametresiz) çağırarak widget'ı sıfırlayın.
 
 ---
 

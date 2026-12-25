@@ -4026,6 +4026,182 @@ final class CaptchaSecurityHardeningTest extends TestCase
         }
     }
 
+    public function testFormUrlEncodedJsonPeekCapWidgetLocaleSwitcherAndAliasedPreRouterLoginRoute(): void
+    {
+        // 1. Oversized (> 64 KB) application/x-www-form-urlencoded streams on _format=json routes stop peeking at 4096 bytes
+        $hpVerifier = new CaptchaVerifier(
+            new StaticCaptchaSettingsProvider(new CaptchaSettings(provider: CaptchaProvider::DISABLED, honeypotEnabled: true)),
+            new AltchaService('form-json-peek-secret', new ArrayAdapter(), 600),
+            new TurnstileService(new MockHttpClient()),
+        );
+
+        $disguisedJsonBody = '{"_hp_website":"bot","pad":"' . str_repeat('x', 80_000) . '"}';
+        $disguisedStream = fopen('php://temp', 'r+');
+        self::assertIsResource($disguisedStream);
+        fwrite($disguisedStream, $disguisedJsonBody);
+        rewind($disguisedStream);
+        $disguisedReq = Request::create(
+            '/api/submit',
+            'POST',
+            ['email' => 'user@example.com'],
+            [],
+            [],
+            [
+                'CONTENT_TYPE' => 'application/x-www-form-urlencoded',
+                'CONTENT_LENGTH' => (string) strlen($disguisedJsonBody),
+            ],
+            $disguisedStream,
+        );
+        $disguisedReq->setRequestFormat('json');
+        self::assertNotNull($hpVerifier->verifyRequest($disguisedReq, 'contact'), 'Oversized disguised JSON body on _format=json route must fail closed.');
+        self::assertSame(4096, ftell($disguisedStream), 'Oversized disguised JSON stream on _format=json route must stop reading after 4096 bytes.');
+        fclose($disguisedStream);
+
+        $cleanFormBody = 'email=user%40example.com&message=' . str_repeat('a', 80_000);
+        $cleanStream = fopen('php://temp', 'r+');
+        self::assertIsResource($cleanStream);
+        fwrite($cleanStream, $cleanFormBody);
+        rewind($cleanStream);
+        $cleanReq = Request::create(
+            '/api/submit',
+            'POST',
+            ['email' => 'user@example.com'],
+            [],
+            [],
+            [
+                'CONTENT_TYPE' => 'application/x-www-form-urlencoded',
+                'CONTENT_LENGTH' => (string) strlen($cleanFormBody),
+            ],
+            $cleanStream,
+        );
+        $cleanReq->setRequestFormat('json');
+        self::assertNull($hpVerifier->verifyRequest($cleanReq, 'contact'), 'Oversized clean form-urlencoded body on _format=json route must pass.');
+        self::assertSame(4096, ftell($cleanStream), 'Oversized clean form-urlencoded stream on _format=json route must stop reading after 4096 bytes.');
+        fclose($cleanStream);
+
+        // 2. CaptchaWidget::resolveWidgetLocale() handles bare AppVariable, LocaleSwitcher, and uppercase/singleton translation locales
+        $reqStack = new RequestStack();
+        $enReq = Request::create('/contact', 'GET');
+        $enReq->setLocale('en');
+        $reqStack->push($enReq);
+
+        $translator = new \Symfony\Component\Translation\Translator('en');
+        $localeSwitcher = new \Symfony\Component\Translation\LocaleSwitcher('en', [$translator]);
+
+        $bareApp = new \Symfony\Bridge\Twig\AppVariable();
+        $widgetWithoutServices = new CaptchaWidget(
+            new StaticCaptchaSettingsProvider(new CaptchaSettings(provider: CaptchaProvider::ALTCHA, enabledForms: ['contact'])),
+            new AltchaService('widget-locale-secret', new ArrayAdapter()),
+        );
+        self::assertSame('en', $widgetWithoutServices->resolveWidgetLocale($bareApp), 'Unconfigured AppVariable without RequestStack must not throw RuntimeException.');
+
+        $switchedApp = new \Symfony\Bridge\Twig\AppVariable();
+        $switchedApp->setRequestStack($reqStack);
+        $switchedApp->setLocaleSwitcher($localeSwitcher);
+        $widgetWithServices = new CaptchaWidget(
+            new StaticCaptchaSettingsProvider(new CaptchaSettings(provider: CaptchaProvider::ALTCHA, enabledForms: ['contact'])),
+            new AltchaService('widget-locale-secret', new ArrayAdapter()),
+            translator: $translator,
+            requestStack: $reqStack,
+        );
+        $resolvedDuringSwitch = $localeSwitcher->runWithLocale('tr', static fn (): string => $widgetWithServices->resolveWidgetLocale($switchedApp));
+        self::assertSame('tr', $resolvedDuringSwitch, 'LocaleSwitcher::runWithLocale() must propagate to Turnstile widget locale.');
+        self::assertSame('en', $widgetWithServices->resolveWidgetLocale($switchedApp));
+
+        $widgetWithServices->locale = 'TR';
+        self::assertSame('tr', $widgetWithServices->getResolvedTranslationLocale());
+        $widgetWithServices->locale = 'TR-TR';
+        self::assertSame('tr-TR', $widgetWithServices->getResolvedTranslationLocale());
+        $widgetWithServices->locale = 'i-en-US';
+        self::assertNull($widgetWithServices->getResolvedTranslationLocale());
+
+        // 3. LoginCaptchaSubscriber pre-RouterListener matching strips _route_mapping and _query before HttpUtils::checkRequestPath()
+        $routes = new RouteCollection();
+        $sharedLoginRoute = new Route('/tenant/{slug}/login');
+        $routes->add('canonical_login_route', $sharedLoginRoute);
+        $routes->add('aliased_login_route', $sharedLoginRoute);
+        $context = new RequestContext();
+        $urlGenerator = new \Symfony\Component\Routing\Generator\UrlGenerator($routes, $context);
+        $customRouter = new class($routes, $context, $urlGenerator) implements \Symfony\Component\Routing\RouterInterface, \Symfony\Component\Routing\Matcher\RequestMatcherInterface {
+            public function __construct(
+                private readonly RouteCollection $routes,
+                private RequestContext $context,
+                private readonly UrlGeneratorInterface $generator,
+            ) {
+            }
+
+            public function setContext(RequestContext $context): void
+            {
+                $this->context = $context;
+                $this->generator->setContext($context);
+            }
+
+            public function getContext(): RequestContext
+            {
+                return $this->context;
+            }
+
+            public function getRouteCollection(): RouteCollection
+            {
+                return $this->routes;
+            }
+
+            /**
+             * @param array<string, mixed> $parameters
+             */
+            public function generate(string $name, array $parameters = [], int $referenceType = self::ABSOLUTE_PATH): string
+            {
+                return $this->generator->generate($name, $parameters, $referenceType);
+            }
+
+            /**
+             * @return array<string, mixed>
+             */
+            public function match(string $pathinfo): array
+            {
+                return $this->matchRequest(Request::create($pathinfo));
+            }
+
+            /**
+             * @return array<string, mixed>
+             */
+            public function matchRequest(Request $request): array
+            {
+                return [
+                    '_route' => 'canonical_login_route',
+                    '_controller' => 'App\\Controller\\SecurityController::login',
+                    'slug' => 'acme',
+                    '_route_mapping' => ['slug' => 'tenantSlug'],
+                    '_query' => ['redirect' => '/dashboard'],
+                ];
+            }
+        };
+        $httpUtils = new HttpUtils($customRouter, $customRouter);
+        $loginReqStack = new RequestStack();
+        $loginReq = Request::create('/tenant/acme/login', 'POST', ['_username' => 'alice', '_password' => 'secret']);
+        $loginReqStack->push($loginReq);
+
+        $loginVerifier = new CaptchaVerifier(
+            new StaticCaptchaSettingsProvider(new CaptchaSettings(provider: CaptchaProvider::ALTCHA, enabledForms: ['tenant_login'])),
+            new AltchaService('aliased-login-secret-value-123456', new ArrayAdapter(), 600),
+            new TurnstileService(new MockHttpClient()),
+        );
+        $subscriber = new LoginCaptchaSubscriber(
+            $loginVerifier,
+            $loginReqStack,
+            ['aliased_login_route' => 'tenant_login'],
+            httpUtils: $httpUtils,
+            urlMatcher: $customRouter,
+        );
+        $passport = new Passport(
+            new UserBadge('alice', static fn () => null),
+            new PasswordCredentials('secret'),
+        );
+        $authenticator = $this->createStub(AuthenticatorInterface::class);
+        $this->expectException(CustomUserMessageAuthenticationException::class);
+        $subscriber->onCheckPassport(new CheckPassportEvent($authenticator, $passport));
+    }
+
     /**
      * @param array{algorithm: string, challenge: string, maxnumber: int, salt: string, signature: string} $challenge
      */

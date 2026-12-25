@@ -161,7 +161,7 @@
                     <div class="stack">
                         <!-- Idle -->
                         <div class="liveux-captcha liveux-captcha--skin-default liveux-captcha--mode-checkbox" data-liveux-theme="light">
-                            <button type="button" class="liveux-captcha__altcha">
+                            <button type="button" class="liveux-captcha__altcha" aria-pressed="false">
                                 <span class="liveux-captcha__altcha-main">
                                     <span class="liveux-captcha__icon liveux-captcha__icon--idle"></span>
                                     <span class="liveux-captcha__text">
@@ -178,7 +178,7 @@
 
                         <!-- Verified -->
                         <div class="liveux-captcha liveux-captcha--skin-default liveux-captcha--mode-checkbox liveux-captcha--verified" data-liveux-theme="light">
-                            <button type="button" class="liveux-captcha__altcha">
+                            <button type="button" class="liveux-captcha__altcha" aria-pressed="true">
                                 <span class="liveux-captcha__altcha-main">
                                     <span class="liveux-captcha__icon liveux-captcha__icon--ok">
                                         <svg aria-hidden="true" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>
@@ -197,7 +197,7 @@
 
                         <!-- Error -->
                         <div class="liveux-captcha liveux-captcha--skin-default liveux-captcha--mode-checkbox liveux-captcha--error" data-liveux-theme="light">
-                            <button type="button" class="liveux-captcha__altcha">
+                            <button type="button" class="liveux-captcha__altcha" aria-pressed="false">
                                 <span class="liveux-captcha__altcha-main">
                                     <span class="liveux-captcha__icon liveux-captcha__icon--idle"></span>
                                     <span class="liveux-captcha__text">
@@ -227,7 +227,7 @@
                     <div class="bs-row">
                         <span class="bs-label">Security</span>
                         <div class="liveux-captcha liveux-captcha--skin-bootstrap liveux-captcha--mode-compact" data-liveux-theme="light">
-                            <button type="button" class="liveux-captcha__altcha">
+                            <button type="button" class="liveux-captcha__altcha" aria-pressed="false">
                                 <span class="liveux-captcha__altcha-main">
                                     <span class="liveux-captcha__icon liveux-captcha__icon--idle"></span>
                                     <span class="liveux-captcha__text">
@@ -265,7 +265,7 @@
                     <p class="card-label">Checkbox Mode (Idle &amp; Verified)</p>
                     <div class="stack">
                         <div class="liveux-captcha liveux-captcha--skin-default liveux-captcha--mode-checkbox" data-liveux-theme="dark">
-                            <button type="button" class="liveux-captcha__altcha">
+                            <button type="button" class="liveux-captcha__altcha" aria-pressed="false">
                                 <span class="liveux-captcha__altcha-main">
                                     <span class="liveux-captcha__icon liveux-captcha__icon--idle"></span>
                                     <span class="liveux-captcha__text">
@@ -281,7 +281,7 @@
                         </div>
 
                         <div class="liveux-captcha liveux-captcha--skin-default liveux-captcha--mode-checkbox liveux-captcha--verified" data-liveux-theme="dark">
-                            <button type="button" class="liveux-captcha__altcha">
+                            <button type="button" class="liveux-captcha__altcha" aria-pressed="true">
                                 <span class="liveux-captcha__altcha-main">
                                     <span class="liveux-captcha__icon liveux-captcha__icon--ok">
                                         <svg aria-hidden="true" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>
@@ -304,7 +304,7 @@
                     <p class="card-label">Compact &amp; Minimal Skins</p>
                     <div class="stack">
                         <div class="liveux-captcha liveux-captcha--skin-default liveux-captcha--mode-compact liveux-captcha--verified" data-liveux-theme="dark">
-                            <button type="button" class="liveux-captcha__altcha">
+                            <button type="button" class="liveux-captcha__altcha" aria-pressed="true">
                                 <span class="liveux-captcha__altcha-main">
                                     <span class="liveux-captcha__icon liveux-captcha__icon--ok">
                                         <svg aria-hidden="true" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>
@@ -322,7 +322,7 @@
                         </div>
 
                         <div class="liveux-captcha liveux-captcha--skin-minimal liveux-captcha--mode-checkbox" data-liveux-theme="dark">
-                            <button type="button" class="liveux-captcha__altcha">
+                            <button type="button" class="liveux-captcha__altcha" aria-pressed="false">
                                 <span class="liveux-captcha__altcha-main">
                                     <span class="liveux-captcha__icon liveux-captcha__icon--idle"></span>
                                     <span class="liveux-captcha__text">
@@ -407,11 +407,15 @@
                 showError(box2);
             }
 
+            function hasTurnstileApi() {
+                return Boolean(window.turnstile && typeof window.turnstile.render === 'function');
+            }
+
             function renderWidgets() {
                 if (settled) {
                     return;
                 }
-                if (!window.turnstile) {
+                if (!hasTurnstileApi()) {
                     settleError();
                     return;
                 }
@@ -446,7 +450,7 @@
                 });
             }
 
-            if (window.turnstile) {
+            if (hasTurnstileApi()) {
                 renderWidgets();
             } else if (script && document.readyState !== 'complete') {
                 watchdog = setTimeout(settleError, 15000);
@@ -454,7 +458,7 @@
                 script.addEventListener('error', settleError, { once: true });
                 window.addEventListener('load', function () {
                     if (!settled) {
-                        if (window.turnstile) {
+                        if (hasTurnstileApi()) {
                             renderWidgets();
                         } else {
                             settleError();

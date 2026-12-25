@@ -1721,5 +1721,82 @@ final class CaptchaBundleCompilationTest extends TestCase
         $methods2 = $container2->getDefinition('services_resetter')->getArgument(1);
         self::assertIsArray($methods2);
         self::assertArrayNotHasKey('app.magic_untagged', $methods2);
+
+        // Associative reset specs ([$method => $onShutdown]) preserve required 'clearCache' and upgrade '?clearCache' when verified
+        $assocMagicContainer = $this->createBaseContainer();
+        $assocMagicContainer->register('app.magic_assoc', $magicProxy::class)->setPublic(true);
+        $assocMagicContainer->setAlias(CaptchaSettingsProviderInterface::class, 'app.magic_assoc');
+        $assocMagicContainer->register('services_resetter', $resetterClass)
+            ->setArguments([
+                new \Symfony\Component\DependencyInjection\Argument\IteratorArgument([
+                    'app.magic_assoc' => new \Symfony\Component\DependencyInjection\Reference('app.magic_assoc'),
+                ]),
+                ['app.magic_assoc' => [['clearCache' => 'flag']]],
+            ]);
+        (new LiveUXProfilerHubPass())->reconcileSettingsProviderResetter($assocMagicContainer);
+        $assocMagicMethods = $assocMagicContainer->getDefinition('services_resetter')->getArgument(1);
+        self::assertIsArray($assocMagicMethods);
+        self::assertSame([['clearCache' => 'flag']], $assocMagicMethods['app.magic_assoc'] ?? null);
+
+        $verifiedProvider = new class implements CaptchaSettingsProviderInterface {
+            public function getSettings(): CaptchaSettings
+            {
+                return new CaptchaSettings();
+            }
+
+            public function clearCache(): void
+            {
+            }
+        };
+        $assocVerifiedContainer = $this->createBaseContainer();
+        $assocVerifiedContainer->register('app.verified_assoc', $verifiedProvider::class)->setPublic(true);
+        $assocVerifiedContainer->setAlias(CaptchaSettingsProviderInterface::class, 'app.verified_assoc');
+        $assocVerifiedContainer->register('services_resetter', $resetterClass)
+            ->setArguments([
+                new \Symfony\Component\DependencyInjection\Argument\IteratorArgument([
+                    'app.verified_assoc' => new \Symfony\Component\DependencyInjection\Reference('app.verified_assoc'),
+                ]),
+                ['app.verified_assoc' => [['?clearCache' => 'flag']]],
+            ]);
+        (new LiveUXProfilerHubPass())->reconcileSettingsProviderResetter($assocVerifiedContainer);
+        $assocVerifiedMethods = $assocVerifiedContainer->getDefinition('services_resetter')->getArgument(1);
+        self::assertIsArray($assocVerifiedMethods);
+        self::assertSame([['clearCache' => 'flag']], $assocVerifiedMethods['app.verified_assoc'] ?? null);
+    }
+
+    public function testLoginRoutesEnvPlaceholderPathKeySkipsCompileTimeDotDotCollapse(): void
+    {
+        $container = new ContainerBuilder(
+            new \Symfony\Component\DependencyInjection\ParameterBag\EnvPlaceholderParameterBag([
+                'kernel.environment' => 'test',
+                'kernel.debug' => true,
+                'kernel.build_dir' => sys_get_temp_dir(),
+                'kernel.cache_dir' => sys_get_temp_dir(),
+                'kernel.secret' => 'env-route-key-compile-secret-1234',
+                'kernel.bundles' => [],
+                'kernel.bundles_metadata' => [],
+            ]),
+        );
+        $container->register('cache.app', ArrayAdapter::class);
+        $container->register('request_stack', RequestStack::class);
+
+        $bundle = new CaptchaBundle();
+        $extension = $bundle->getContainerExtension();
+        self::assertNotNull($extension);
+        $container->registerExtension($extension);
+        $container->loadFromExtension('liveux_captcha', [
+            'login_routes' => [
+                '/%env(TENANT_PREFIX)%/../login' => 'tenant_login',
+                '/login' => 'main_login',
+            ],
+        ]);
+        $container->getCompilerPassConfig()->setOptimizationPasses([]);
+        $container->getCompilerPassConfig()->setRemovingPasses([]);
+        $container->compile();
+
+        $routeMap = $container->getDefinition(LoginCaptchaSubscriber::class)->getArgument('$routeFormMap');
+        self::assertIsArray($routeMap);
+        self::assertCount(2, $routeMap);
+        self::assertSame('main_login', $routeMap['/login'] ?? null);
     }
 }

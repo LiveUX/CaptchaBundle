@@ -9,7 +9,9 @@ use LiveUX\CaptchaBundle\Enum\CaptchaProvider;
 use LiveUX\CaptchaBundle\Model\CaptchaSettings;
 use LiveUX\CaptchaBundle\Service\AltchaService;
 use Psr\Log\LoggerInterface;
+use Symfony\Component\HttpFoundation\RequestStack;
 use Symfony\Component\Routing\Generator\UrlGeneratorInterface;
+use Symfony\Contracts\Translation\TranslatorInterface;
 use Symfony\UX\TwigComponent\Attribute\AsTwigComponent;
 
 #[AsTwigComponent('LiveUX:CaptchaWidget', template: '@LiveUXCaptcha/components/captcha_widget.html.twig')]
@@ -96,6 +98,8 @@ final class CaptchaWidget
         ?string $defaultTurnstileSize = 'normal',
         ?bool $defaultInlineChallenge = true,
         private readonly ?LoggerInterface $logger = null,
+        private readonly ?TranslatorInterface $translator = null,
+        private readonly ?RequestStack $requestStack = null,
     ) {
         $cleanToken = trim((string) $tokenField);
         $cleanHoneypot = trim((string) $honeypotField);
@@ -299,6 +303,82 @@ final class CaptchaWidget
         return $clean !== '' ? $clean : null;
     }
 
+    public function resolveWidgetLocale(mixed $twigApp = null): string
+    {
+        $explicit = $this->getResolvedLocale();
+        if ($explicit !== null) {
+            return $explicit;
+        }
+
+        $appLocale = self::extractTwigAppSwitchedLocale($twigApp);
+        if ($appLocale !== null) {
+            return $appLocale;
+        }
+
+        if ($this->translator !== null) {
+            $transLocale = trim($this->translator->getLocale());
+            if ($transLocale !== '') {
+                return $transLocale;
+            }
+        }
+
+        $reqLocale = trim((string) $this->requestStack?->getCurrentRequest()?->getLocale());
+        if ($reqLocale !== '') {
+            return $reqLocale;
+        }
+
+        return self::extractTwigAppRequestLocale($twigApp) ?? 'en';
+    }
+
+    private static function extractTwigAppSwitchedLocale(mixed $twigApp): ?string
+    {
+        if (!is_object($twigApp) || !method_exists($twigApp, 'getLocale')) {
+            return null;
+        }
+
+        try {
+            $candidate = $twigApp->getLocale();
+            if (is_string($candidate) && trim($candidate) !== '') {
+                return trim($candidate);
+            }
+        } catch (\Throwable) {
+        }
+
+        return null;
+    }
+
+    private static function extractTwigAppRequestLocale(mixed $twigApp): ?string
+    {
+        $req = null;
+        if (is_object($twigApp)) {
+            try {
+                $req = method_exists($twigApp, 'getRequest')
+                    ? $twigApp->getRequest()
+                    : (property_exists($twigApp, 'request') ? $twigApp->request : null);
+            } catch (\Throwable) {
+                $req = null;
+            }
+        } elseif (is_array($twigApp)) {
+            $req = $twigApp['request'] ?? null;
+        }
+
+        if (!is_object($req)) {
+            return null;
+        }
+
+        try {
+            $candidate = method_exists($req, 'getLocale')
+                ? $req->getLocale()
+                : (property_exists($req, 'locale') ? $req->locale : null);
+            if (is_string($candidate) && trim($candidate) !== '') {
+                return trim($candidate);
+            }
+        } catch (\Throwable) {
+        }
+
+        return null;
+    }
+
     public function getResolvedTranslationLocale(): ?string
     {
         $clean = $this->getResolvedLocale();
@@ -317,11 +397,15 @@ final class CaptchaWidget
             if (!\is_array($subtags) || array_key_first($subtags) !== 'language') {
                 return null;
             }
-        } elseif (preg_match('/^x[-_]/i', $clean) === 1) {
+        } elseif (preg_match('/^[a-z](?:[-_@.]|\z)/i', $clean) === 1) {
             return null;
         }
 
-        return $clean;
+        return preg_replace_callback(
+            '/^[A-Z]{2,8}(?=[-_@.]|\z)/',
+            static fn (array $matches): string => strtolower($matches[0]),
+            $clean,
+        ) ?? $clean;
     }
 
     public function isInlineChallengeEnabled(): bool

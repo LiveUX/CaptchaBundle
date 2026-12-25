@@ -54,6 +54,7 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
      *     probedObjects: array<int, object>,
      *     wipedCaptchaNodes: array<int, \WeakReference<FormInterface>>,
      *     nullPatchedScalarNodes: array<int, array{node: \WeakReference<FormInterface>, codes: list<string>}>,
+     *     checkedFields: list<array{form: \WeakReference<FormInterface>, code: string, key: string}>,
      *     hasSentinels: bool,
      *     cleanTreeAt256: bool,
      *     hadForeignPreSubmit: bool,
@@ -100,6 +101,10 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
      * @var ?\WeakMap<FormInterface, list<array{\WeakReference<Form>, FormError}>>
      */
     private static ?\WeakMap $activeDeleteEmptyMarkers = null;
+    private static ?\Closure $stripSentinelListener = null;
+    private static ?\Closure $preSubmit256Listener = null;
+    private static ?\Closure $guardDeleteEmptyListener = null;
+    private static ?\Closure $restoreDeleteEmptyListener = null;
 
     private readonly ServerParams $serverParams;
     private readonly ?RequestStack $requestStack;
@@ -107,6 +112,10 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
     private readonly string $honeypotField;
     private readonly ?string $rawTokenField;
     private readonly ?string $rawHoneypotField;
+    private readonly \Closure $preSubmit0Listener;
+    private readonly \Closure $preSubmitNeg256Listener;
+    private readonly \Closure $postSubmitEarlyListener;
+    private readonly \Closure $postSubmitLateListener;
 
     public function __construct(
         ?ServerParams $serverParams = null,
@@ -123,6 +132,24 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
         $this->rawHoneypotField = $cleanHoneypot !== '' ? $cleanHoneypot : null;
         $this->tokenField = $this->rawTokenField ?? $captchaVerifier?->getTokenField() ?? '_captcha_token';
         $this->honeypotField = $this->rawHoneypotField ?? $captchaVerifier?->getHoneypotField() ?? '_hp_website';
+
+        if (self::$stripSentinelListener === null) {
+            self::$stripSentinelListener = self::onStripSentinelsPreSubmit(...);
+            self::registerOwnPreSubmitListener(self::$stripSentinelListener);
+        }
+        if (self::$preSubmit256Listener === null) {
+            self::$preSubmit256Listener = self::onPreSubmit256(...);
+            self::registerOwnPreSubmitListener(self::$preSubmit256Listener);
+        }
+        self::$guardDeleteEmptyListener ??= self::onGuardDeleteEmptySubmit(...);
+        self::$restoreDeleteEmptyListener ??= self::onRestoreDeleteEmptySubmit(...);
+
+        $this->preSubmit0Listener = $this->onPreSubmit0(...);
+        self::registerOwnPreSubmitListener($this->preSubmit0Listener);
+        $this->preSubmitNeg256Listener = $this->onPreSubmitNeg256(...);
+        self::registerOwnPreSubmitListener($this->preSubmitNeg256Listener);
+        $this->postSubmitEarlyListener = $this->onPostSubmitEarly(...);
+        $this->postSubmitLateListener = $this->onPostSubmitLate(...);
     }
 
     public static function getExtendedTypes(): iterable
@@ -144,85 +171,394 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
         if (isset(self::$initializedBuilders[$builder])) {
             // Second pass runs in the CollectionType / PolymorphicCollectionType slot right after ResizeFormListener (priority 0),
             // stripping flat top-level PATCH preservation sentinels before priority (PHP_INT_MIN, 0) listeners and subsequent priority-0 listeners on allow_delete: true collections see them.
-            $stripSentinelListener = static function (FormEvent $event): void {
-                if (self::$preserveSentinel === null) {
-                    return;
-                }
-                $form = $event->getForm();
-                $submitRoot = self::resolveSubmitRoot($form);
-                if (!(self::rootStateMap()[$submitRoot]['hasSentinels'] ?? false)) {
-                    return;
-                }
-                $data = $event->getData();
-                if (!is_array($data)) {
-                    return;
-                }
-                $sentinel = self::$preserveSentinel;
-                $patched = false;
-                foreach ($data as $key => $val) {
-                    if ($val === $sentinel) {
-                        unset($data[$key]);
-                        $patched = true;
-                    }
-                }
-                if ($patched) {
-                    $event->setData($data);
-                }
-            };
-            self::registerOwnPreSubmitListener($stripSentinelListener);
-            $builder->addEventListener(FormEvents::PRE_SUBMIT, $stripSentinelListener, 0);
+            if (self::$stripSentinelListener !== null) {
+                $builder->addEventListener(FormEvents::PRE_SUBMIT, self::$stripSentinelListener, 0);
+            }
 
             return;
         }
         self::$initializedBuilders[$builder] = true;
 
-        $serverParams = $this->serverParams;
-        $tokenField = $this->tokenField;
-        $honeypotField = $this->honeypotField;
-        $rawTokenField = $this->rawTokenField;
-        $rawHoneypotField = $this->rawHoneypotField;
+        if (self::$preSubmit256Listener !== null) {
+            $builder->addEventListener(FormEvents::PRE_SUBMIT, self::$preSubmit256Listener, 256);
+        }
+        $builder->addEventListener(FormEvents::PRE_SUBMIT, $this->preSubmit0Listener, 0);
 
-        // Record initial CaptchaType presence before priority-0 user PRE_SUBMIT listeners run (e.g. a draft button removing CaptchaType).
-        $preSubmit256 = static function (FormEvent $event): void {
-            $form = $event->getForm();
-            if (self::$nullPatchedCollections !== null) {
-                unset(self::$nullPatchedCollections[$form]);
+        // ResizeFormListener::onSubmit() (SUBMIT priority 50) deletes submitted empty entries when delete_empty is set.
+        // Entries synthesized only to enforce CAPTCHA on an omitted PATCH collection were never sent by the client, so hide them from that check.
+        if (($options['delete_empty'] ?? false) !== false) {
+            if (self::$guardDeleteEmptyListener !== null) {
+                $builder->addEventListener(FormEvents::SUBMIT, self::$guardDeleteEmptyListener, 51);
             }
-            if (self::$synthesizedNullEntries !== null) {
-                unset(self::$synthesizedNullEntries[$form]);
+            if (self::$restoreDeleteEmptyListener !== null) {
+                $builder->addEventListener(FormEvents::SUBMIT, self::$restoreDeleteEmptyListener, 49);
+                $builder->addEventListener(FormEvents::POST_SUBMIT, self::$restoreDeleteEmptyListener, 1024);
             }
-            if (self::$deleteEmptyGuards !== null) {
-                unset(self::$deleteEmptyGuards[$form]);
-            }
-            $root = self::resolveSubmitRoot($form);
-            if ($root !== $form) {
-                $map = self::rootStateMap();
-                $entry = $map[$root] ?? null;
-                if ($entry !== null && $entry['cleanTreeAt256'] && !$entry['hadForeignPreSubmit']) {
-                    return;
-                }
-                if (self::isResizableCollectionWithDelete($form) && $event->getData() === null && self::isClearMissingFalse($form)) {
-                    self::$nullPatchedCollections ??= new \WeakMap();
-                    self::$nullPatchedCollections[$form] = true;
-                }
-                // Record any compound node regardless of priority-256 data so later PRE_SUBMIT listeners wiping or rebuilding its CaptchaType children still fail closed when the node ends up unsynchronized.
-                if (self::hasEnabledCaptchaDescendant($form, false)) {
-                    $entry = $map[$root] ?? self::defaultRootStateEntry();
-                    $entry['wipedCaptchaNodes'][spl_object_id($form)] = \WeakReference::create($form);
-                    $map[$root] = $entry;
-                }
+        }
 
+        $builder->addEventListener(FormEvents::PRE_SUBMIT, $this->preSubmitNeg256Listener, -256);
+        $builder->addEventListener(FormEvents::POST_SUBMIT, $this->postSubmitEarlyListener, 64);
+        $builder->addEventListener(FormEvents::POST_SUBMIT, $this->postSubmitLateListener, -1025);
+    }
+
+    private static function onStripSentinelsPreSubmit(FormEvent $event): void
+    {
+        if (self::$preserveSentinel === null) {
+            return;
+        }
+        $form = $event->getForm();
+        $submitRoot = self::resolveSubmitRoot($form);
+        if (!(self::rootStateMap()[$submitRoot]['hasSentinels'] ?? false)) {
+            return;
+        }
+        $data = $event->getData();
+        if (!is_array($data)) {
+            return;
+        }
+        $sentinel = self::$preserveSentinel;
+        $patched = false;
+        foreach ($data as $key => $val) {
+            if ($val === $sentinel) {
+                unset($data[$key]);
+                $patched = true;
+            }
+        }
+        if ($patched) {
+            $event->setData($data);
+        }
+    }
+
+    private static function onPreSubmit256(FormEvent $event): void
+    {
+        $form = $event->getForm();
+        self::drainDeleteEmptyMarkers($form);
+        if (self::$nullPatchedCollections !== null) {
+            unset(self::$nullPatchedCollections[$form]);
+        }
+        if (self::$synthesizedNullEntries !== null) {
+            unset(self::$synthesizedNullEntries[$form]);
+        }
+        if (self::$deleteEmptyGuards !== null) {
+            unset(self::$deleteEmptyGuards[$form]);
+        }
+        $root = self::resolveSubmitRoot($form);
+        if ($root !== $form) {
+            $map = self::rootStateMap();
+            $entry = $map[$root] ?? null;
+            if ($entry !== null && $entry['cleanTreeAt256'] && !$entry['hadForeignPreSubmit']) {
                 return;
             }
-            $map = self::rootStateMap();
-            unset($map[$form]);
-            self::$rootSubmitSeq ??= new \WeakMap();
-            self::$rootSubmitSeq[$form] = (self::$rootSubmitSeq[$form] ?? 0) + 1;
-            if (self::$requestFieldsCache !== null) {
-                unset(self::$requestFieldsCache[$form]);
+            if (self::isResizableCollectionWithDelete($form) && $event->getData() === null && self::isClearMissingFalse($form)) {
+                self::$nullPatchedCollections ??= new \WeakMap();
+                self::$nullPatchedCollections[$form] = true;
             }
-            $probedTypes = [];
-            $probedObjects = [];
+            // Record any compound node regardless of priority-256 data so later PRE_SUBMIT listeners wiping or rebuilding its CaptchaType children still fail closed when the node ends up unsynchronized.
+            if (self::hasEnabledCaptchaDescendant($form, false)) {
+                $entry = $map[$root] ?? self::defaultRootStateEntry();
+                $entry['wipedCaptchaNodes'][spl_object_id($form)] = \WeakReference::create($form);
+                $map[$root] = $entry;
+            }
+
+            return;
+        }
+        $map = self::rootStateMap();
+        unset($map[$form]);
+        self::$rootSubmitSeq ??= new \WeakMap();
+        self::$rootSubmitSeq[$form] = (self::$rootSubmitSeq[$form] ?? 0) + 1;
+        if (self::$requestFieldsCache !== null) {
+            unset(self::$requestFieldsCache[$form]);
+        }
+        $probedTypes = [];
+        $probedObjects = [];
+        $probedCycleDeps = [];
+        $activeKeys = [];
+        $activeTypeCounts = [];
+        $probeCount = 0;
+        $hitProbeBudget = false;
+        $hitTypeLimit = false;
+        $cycleDeps = [];
+        $hitDepthLimit = false;
+        $hadCaptcha = self::isCaptchaOrHasDescendant($form, true, $probedTypes, $hitDepthLimit, 0, $probedObjects, $activeKeys, $cycleDeps, $probedCycleDeps, $activeTypeCounts, $probeCount, $hitProbeBudget, $hitTypeLimit);
+        $entry = self::defaultRootStateEntry();
+        $entry['hadCaptchaAtPreSubmit'] = $hadCaptcha;
+        $entry['firstFormCode'] = $hadCaptcha ? (self::resolveFirstCaptchaFormCode($form) ?? '') : '';
+        // Never reuse probe memoization across PRE_SUBMIT passes if probe budget or per-type recursion limit stopped exploration early.
+        $discardCache = $hitProbeBudget || $hitTypeLimit;
+        $entry['probedTypes'] = $discardCache ? [] : $probedTypes;
+        $entry['probedObjects'] = $discardCache ? [] : $probedObjects;
+        $cleanTree = !$hadCaptcha && !$hitDepthLimit && !$hitProbeBudget && !$hitTypeLimit;
+        $entry['cleanTreeAt256'] = $cleanTree;
+        $entry['hadForeignPreSubmit'] = $cleanTree ? self::hasForeignPreSubmitListenerInTree($form) : true;
+        if (!$cleanTree || $entry['hadForeignPreSubmit']) {
+            if (self::isResizableCollectionWithDelete($form) && $event->getData() === null && self::isClearMissingFalse($form)) {
+                self::$nullPatchedCollections ??= new \WeakMap();
+                self::$nullPatchedCollections[$form] = true;
+            }
+            if (!$cleanTree && self::hasEnabledCaptchaDescendant($form, false)) {
+                $entry['wipedCaptchaNodes'][spl_object_id($form)] = \WeakReference::create($form);
+            }
+        }
+        $map[$form] = $entry;
+    }
+
+    private function onPreSubmit0(FormEvent $event): void
+    {
+        $form = $event->getForm();
+        $wasNullPatched = self::$nullPatchedCollections !== null && isset(self::$nullPatchedCollections[$form]);
+        if ($wasNullPatched) {
+            unset(self::$nullPatchedCollections[$form]);
+        }
+        $wasSynthesizedTarget = false;
+        if (self::$synthesizedNullTargets !== null && isset(self::$synthesizedNullTargets[$form])) {
+            $target = self::$synthesizedNullTargets[$form];
+            unset(self::$synthesizedNullTargets[$form]);
+            $targetRoot = $target['root']->get();
+            // Ignore targets left behind by an earlier submission that aborted before this child was submitted.
+            $wasSynthesizedTarget = $targetRoot !== null
+                && $targetRoot === self::resolveSubmitRoot($form)
+                && (self::$rootSubmitSeq[$targetRoot] ?? 0) === $target['seq'];
+        }
+        if (!self::isResizableCollectionWithDelete($form)) {
+            // Record CaptchaType added at priority 1..255 on non-collection compound forms so a later wipe still fails closed when the node is unsynchronized.
+            $root = self::resolveSubmitRoot($form);
+            $map = self::rootStateMap();
+            $existing = $map[$root] ?? null;
+            if ($existing === null || !$existing['cleanTreeAt256'] || $existing['hadForeignPreSubmit']) {
+                $nodeId = spl_object_id($form);
+                if ((!isset($map[$root]['wipedCaptchaNodes'][$nodeId]) || $map[$root]['wipedCaptchaNodes'][$nodeId]->get() !== $form) && self::hasEnabledCaptchaDescendant($form, false)) {
+                    $rootEntry = $map[$root] ?? self::defaultRootStateEntry();
+                    $rootEntry['wipedCaptchaNodes'][$nodeId] = \WeakReference::create($form);
+                    $map[$root] = $rootEntry;
+                }
+            }
+
+            return;
+        }
+        $root = self::resolveSubmitRoot($form);
+        $map = self::rootStateMap();
+        $existing = $map[$root] ?? null;
+        if ($existing !== null && $existing['cleanTreeAt256'] && !$existing['hadForeignPreSubmit']) {
+            return;
+        }
+        $nodeId = spl_object_id($form);
+        $hasEnabledCaptcha = null;
+        if (!isset($map[$root]['wipedCaptchaNodes'][$nodeId]) || $map[$root]['wipedCaptchaNodes'][$nodeId]->get() !== $form) {
+            $hasEnabledCaptcha = self::hasEnabledCaptchaDescendant($form, false);
+            if ($hasEnabledCaptcha) {
+                $rootEntry = $map[$root] ?? self::defaultRootStateEntry();
+                $rootEntry['wipedCaptchaNodes'][$nodeId] = \WeakReference::create($form);
+                $map[$root] = $rootEntry;
+            }
+        }
+        $data = $event->getData();
+        if ($data !== null && !$wasNullPatched) {
+            return;
+        }
+        if (
+            !in_array(strtoupper($root->getConfig()->getMethod()), ['GET', 'HEAD', 'TRACE'], true)
+            && $this->serverParams->hasPostMaxSizeBeenExceeded()
+            && self::isInvokedByRequestHandler()
+        ) {
+            return;
+        }
+        if (
+            !self::isClearMissingFalse($form)
+            || self::isClearSubmissionFlowClick($root)
+            || (!($hasEnabledCaptcha ?? self::hasEnabledCaptchaDescendant($form, false)) && !$wasSynthesizedTarget)
+        ) {
+            return;
+        }
+        if ($data !== null && !is_array($data)) {
+            if ($hasEnabledCaptcha ?? self::hasEnabledCaptchaDescendant($form, false)) {
+                $rootEntry = $map[$root] ?? self::defaultRootStateEntry();
+                $rootEntry['nullPatchedScalarNodes'][$nodeId] = [
+                    'node' => \WeakReference::create($form),
+                    'codes' => self::collectCaptchaFormCodes($form),
+                ];
+                $map[$root] = $rootEntry;
+            }
+
+            return;
+        }
+        $emittedSentinel = false;
+        $nullEntryKeys = [];
+        $originalData = $data;
+        $placeholder = self::missingCompoundPlaceholder($form, $emittedSentinel, $nullEntryKeys);
+        if ($wasNullPatched && is_array($data)) {
+            $reinjected = false;
+            $keptNullKeys = [];
+            foreach ($placeholder as $entryKey => $entryPlaceholder) {
+                if (!array_key_exists($entryKey, $data)) {
+                    $data[$entryKey] = $entryPlaceholder;
+                    $reinjected = true;
+                    if ($entryPlaceholder === null) {
+                        $keptNullKeys[] = $entryKey;
+                    }
+                }
+            }
+            if (!$reinjected) {
+                return;
+            }
+            $placeholder = $data;
+            $nullEntryKeys = $keptNullKeys;
+        }
+        if ($nullEntryKeys !== []) {
+            self::$synthesizedNullEntries ??= new \WeakMap();
+            self::$synthesizedNullEntries[$form] = $nullEntryKeys;
+        }
+        if ($emittedSentinel) {
+            $entry = $map[$root] ?? self::defaultRootStateEntry();
+            $entry['hasSentinels'] = true;
+            $map[$root] = $entry;
+        }
+        $config = $form->getConfig();
+        if ($config->hasOption('delete_empty') && $config->getOption('delete_empty') !== false) {
+            $guardKeys = [];
+            foreach ($placeholder as $entryKey => $entryPlaceholder) {
+                if ($entryPlaceholder !== self::$preserveSentinel && !(is_array($originalData) && array_key_exists($entryKey, $originalData))) {
+                    $guardKeys[] = (string) $entryKey;
+                }
+            }
+            if ($guardKeys !== []) {
+                self::$deleteEmptyGuards ??= new \WeakMap();
+                self::$deleteEmptyGuards[$form] = $guardKeys;
+            }
+        }
+        $event->setData($placeholder);
+    }
+
+    private static function onGuardDeleteEmptySubmit(FormEvent $event): void
+    {
+        $form = $event->getForm();
+        if (self::$deleteEmptyGuards === null || !isset(self::$deleteEmptyGuards[$form])) {
+            return;
+        }
+        $guardKeys = self::$deleteEmptyGuards[$form];
+        unset(self::$deleteEmptyGuards[$form]);
+        $guarded = [];
+        foreach ($guardKeys as $guardKey) {
+            if (!$form->has($guardKey)) {
+                continue;
+            }
+            $entryForm = $form->get($guardKey);
+            if (!$entryForm instanceof Form || !$entryForm->isSubmitted()) {
+                continue;
+            }
+            $marker = new FormError('');
+            if (self::pushRawFormError($entryForm, $marker)) {
+                $guarded[] = [\WeakReference::create($entryForm), $marker];
+            }
+        }
+        if ($guarded !== []) {
+            self::$activeDeleteEmptyMarkers ??= new \WeakMap();
+            self::$activeDeleteEmptyMarkers[$form] = $guarded;
+        }
+    }
+
+    private static function onRestoreDeleteEmptySubmit(FormEvent $event): void
+    {
+        self::drainDeleteEmptyMarkers($event->getForm());
+    }
+
+    private static function drainDeleteEmptyMarkers(FormInterface $form): void
+    {
+        if (self::$activeDeleteEmptyMarkers === null || !isset(self::$activeDeleteEmptyMarkers[$form])) {
+            return;
+        }
+        $guarded = self::$activeDeleteEmptyMarkers[$form];
+        unset(self::$activeDeleteEmptyMarkers[$form]);
+        foreach ($guarded as [$entryRef, $marker]) {
+            $entryForm = $entryRef->get();
+            if ($entryForm instanceof Form) {
+                self::removeRawFormError($entryForm, $marker);
+            }
+        }
+    }
+
+    private function onPreSubmitNeg256(FormEvent $event): void
+    {
+        $form = $event->getForm();
+        $data = $event->getData();
+        $submitRoot = self::resolveSubmitRoot($form);
+        $isSubmitRoot = $submitRoot === $form;
+        if (
+            $data === null
+            && $isSubmitRoot
+            && !in_array(strtoupper($form->getConfig()->getMethod()), ['GET', 'HEAD', 'TRACE'], true)
+            && $this->serverParams->hasPostMaxSizeBeenExceeded()
+            && self::isInvokedByRequestHandler()
+        ) {
+            self::clearRootProbeCache($form);
+
+            return;
+        }
+
+        if ($data !== null && !is_array($data)) {
+            if ($isSubmitRoot) {
+                self::clearRootProbeCache($form);
+            }
+
+            return;
+        }
+
+        $isArray = is_array($data);
+        $patched = false;
+        $hasCaptchaNow = null;
+        $tokenField = $this->tokenField;
+        $honeypotField = $this->honeypotField;
+
+        if (
+            $isArray
+            && self::$synthesizedNullEntries !== null
+            && isset(self::$synthesizedNullEntries[$form])
+        ) {
+            $synthKeys = self::$synthesizedNullEntries[$form];
+            unset(self::$synthesizedNullEntries[$form]);
+            foreach ($synthKeys as $synthKey) {
+                if (!array_key_exists($synthKey, $data) || $data[$synthKey] !== null) {
+                    continue;
+                }
+                $synthChildName = (string) $synthKey;
+                if (!$form->has($synthChildName)) {
+                    unset($data[$synthKey]);
+                    $patched = true;
+                    continue;
+                }
+                $synthChild = $form->get($synthChildName);
+                if (!self::hasEnabledCaptchaDescendant($synthChild, false)) {
+                    unset($data[$synthKey]);
+                    $patched = true;
+                } else {
+                    self::$synthesizedNullTargets ??= new \WeakMap();
+                    self::$synthesizedNullTargets[$synthChild] = [
+                        'root' => \WeakReference::create($submitRoot),
+                        'seq' => self::$rootSubmitSeq[$submitRoot] ?? 0,
+                    ];
+                }
+            }
+        }
+
+        if (
+            $isArray
+            && self::$preserveSentinel !== null
+            && (self::rootStateMap()[$submitRoot]['hasSentinels'] ?? false)
+        ) {
+            $sentinel = self::$preserveSentinel;
+            foreach ($data as $key => $val) {
+                if ($val === $sentinel) {
+                    unset($data[$key]);
+                    $patched = true;
+                }
+            }
+        }
+
+        if ($isArray && $isSubmitRoot) {
+            $map = self::rootStateMap();
+            $existingEntry = $map[$form] ?? null;
+            $hadInitially = $existingEntry !== null && $existingEntry['hadCaptchaAtPreSubmit'];
+            $probedTypes = $existingEntry['probedTypes'] ?? [];
+            $probedObjects = $existingEntry['probedObjects'] ?? [];
+            $wipedCaptchaNodes = $existingEntry['wipedCaptchaNodes'] ?? [];
             $probedCycleDeps = [];
             $activeKeys = [];
             $activeTypeCounts = [];
@@ -231,286 +567,122 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
             $hitTypeLimit = false;
             $cycleDeps = [];
             $hitDepthLimit = false;
-            $hadCaptcha = self::isCaptchaOrHasDescendant($form, true, $probedTypes, $hitDepthLimit, 0, $probedObjects, $activeKeys, $cycleDeps, $probedCycleDeps, $activeTypeCounts, $probeCount, $hitProbeBudget, $hitTypeLimit);
-            $entry = self::defaultRootStateEntry();
-            $entry['hadCaptchaAtPreSubmit'] = $hadCaptcha;
-            $entry['firstFormCode'] = $hadCaptcha ? (self::resolveFirstCaptchaFormCode($form) ?? '') : '';
-            // Never reuse probe memoization across PRE_SUBMIT passes if probe budget or per-type recursion limit stopped exploration early.
-            $discardCache = $hitProbeBudget || $hitTypeLimit;
-            $entry['probedTypes'] = $discardCache ? [] : $probedTypes;
-            $entry['probedObjects'] = $discardCache ? [] : $probedObjects;
-            $cleanTree = !$hadCaptcha && !$hitDepthLimit && !$hitProbeBudget && !$hitTypeLimit;
-            $entry['cleanTreeAt256'] = $cleanTree;
-            $entry['hadForeignPreSubmit'] = $cleanTree ? self::hasForeignPreSubmitListenerInTree($form) : true;
-            if (!$cleanTree || $entry['hadForeignPreSubmit']) {
-                if (self::isResizableCollectionWithDelete($form) && $event->getData() === null && self::isClearMissingFalse($form)) {
-                    self::$nullPatchedCollections ??= new \WeakMap();
-                    self::$nullPatchedCollections[$form] = true;
-                }
-                if (!$cleanTree && self::hasEnabledCaptchaDescendant($form, false)) {
-                    $entry['wipedCaptchaNodes'][spl_object_id($form)] = \WeakReference::create($form);
-                }
-            }
-            $map[$form] = $entry;
-        };
-        self::registerOwnPreSubmitListener($preSubmit256);
-        $builder->addEventListener(FormEvents::PRE_SUBMIT, $preSubmit256, 256);
+            $knownCleanTree = $existingEntry !== null && $existingEntry['cleanTreeAt256'] && !$existingEntry['hadForeignPreSubmit'];
+            $hasCaptchaNow = $hadInitially || (
+                !$knownCleanTree
+                && self::isCaptchaOrHasDescendant($form, true, $probedTypes, $hitDepthLimit, 0, $probedObjects, $activeKeys, $cycleDeps, $probedCycleDeps, $activeTypeCounts, $probeCount, $hitProbeBudget, $hitTypeLimit)
+            );
+            $capturedHoneypot = '';
+            $hasPrimaryAux = false;
+            $primaryAux = '';
+            $hasTurnstileAux = false;
+            $turnstileAux = '';
+            $foundAuxKey = false;
 
-        // Also record resizable collections at priority 0 (registered in FormType extension before CollectionType's ResizeFormListener and after all priority 1..255 listeners).
-        $preSubmit0 = static function (FormEvent $event) use ($serverParams): void {
-            $form = $event->getForm();
-            $wasNullPatched = self::$nullPatchedCollections !== null && isset(self::$nullPatchedCollections[$form]);
-            if ($wasNullPatched) {
-                unset(self::$nullPatchedCollections[$form]);
-            }
-            $wasSynthesizedTarget = false;
-            if (self::$synthesizedNullTargets !== null && isset(self::$synthesizedNullTargets[$form])) {
-                $target = self::$synthesizedNullTargets[$form];
-                unset(self::$synthesizedNullTargets[$form]);
-                $targetRoot = $target['root']->get();
-                // Ignore targets left behind by an earlier submission that aborted before this child was submitted.
-                $wasSynthesizedTarget = $targetRoot !== null
-                    && $targetRoot === self::resolveSubmitRoot($form)
-                    && (self::$rootSubmitSeq[$targetRoot] ?? 0) === $target['seq'];
-            }
-            if (!self::isResizableCollectionWithDelete($form)) {
-                // Record CaptchaType added at priority 1..255 on non-collection compound forms so a later wipe still fails closed when the node is unsynchronized.
-                $root = self::resolveSubmitRoot($form);
-                $map = self::rootStateMap();
-                $existing = $map[$root] ?? null;
-                if ($existing === null || !$existing['cleanTreeAt256'] || $existing['hadForeignPreSubmit']) {
-                    $nodeId = spl_object_id($form);
-                    if ((!isset($map[$root]['wipedCaptchaNodes'][$nodeId]) || $map[$root]['wipedCaptchaNodes'][$nodeId]->get() !== $form) && self::hasEnabledCaptchaDescendant($form, false)) {
-                        $rootEntry = $map[$root] ?? self::defaultRootStateEntry();
-                        $rootEntry['wipedCaptchaNodes'][$nodeId] = \WeakReference::create($form);
-                        $map[$root] = $rootEntry;
-                    }
+            if (!$form->has($tokenField) && array_key_exists($tokenField, $data)) {
+                $rawToken = $data[$tokenField];
+                $hasPrimaryAux = true;
+                $foundAuxKey = true;
+                if ($rawToken === null) {
+                    $primaryAux = '';
+                } elseif (is_string($rawToken)) {
+                    $primaryAux = strlen($rawToken) > 4096 ? substr($rawToken, 0, 4097) : trim($rawToken);
+                } else {
+                    $primaryAux = '__non_string_token__';
                 }
+                if ($hasCaptchaNow) {
+                    unset($data[$tokenField]);
+                    $patched = true;
+                }
+            }
+            if ($tokenField !== 'cf-turnstile-response' && !$form->has('cf-turnstile-response') && array_key_exists('cf-turnstile-response', $data)) {
+                $rawTurnstile = $data['cf-turnstile-response'];
+                $hasTurnstileAux = true;
+                $foundAuxKey = true;
+                $turnstileAux = is_string($rawTurnstile)
+                    ? (strlen($rawTurnstile) > 4096 ? substr($rawTurnstile, 0, 4097) : trim($rawTurnstile))
+                    : '';
+                if ($hasCaptchaNow) {
+                    unset($data['cf-turnstile-response']);
+                    $patched = true;
+                }
+            }
+            if (!$form->has($honeypotField) && array_key_exists($honeypotField, $data)) {
+                $rawHoneypot = $data[$honeypotField];
+                $foundAuxKey = true;
+                if ($rawHoneypot !== null && $rawHoneypot !== '') {
+                    $capturedHoneypot = is_string($rawHoneypot) ? '__honeypot_triggered__' : '__non_string_honeypot__';
+                }
+                if ($hasCaptchaNow) {
+                    unset($data[$honeypotField]);
+                    $patched = true;
+                }
+            }
 
+            $hasAuxToken = $hasPrimaryAux || $hasTurnstileAux;
+            $auxToken = '';
+            if ($hasPrimaryAux) {
+                if ($primaryAux !== '__non_string_token__') {
+                    $auxToken = $primaryAux !== '' ? $primaryAux : ($hasTurnstileAux ? $turnstileAux : '');
+                }
+            } elseif ($hasTurnstileAux) {
+                $auxToken = $turnstileAux;
+            }
+
+            $hasCompoundChild = false;
+            foreach ($form->all() as $rootChild) {
+                if (!$rootChild->isDisabled() && $rootChild->getConfig()->getCompound()) {
+                    $hasCompoundChild = true;
+                    break;
+                }
+            }
+            $keepProbeMemo = !$hitProbeBudget && !$hitTypeLimit;
+            $resolvedFirstCode = ($existingEntry['firstFormCode'] ?? '') !== ''
+                ? $existingEntry['firstFormCode']
+                : ($hasCaptchaNow ? (self::resolveFirstCaptchaFormCode($form) ?? '') : '');
+            $nullPatchedScalarNodes = $existingEntry['nullPatchedScalarNodes'] ?? [];
+
+            if ($hasCaptchaNow || $capturedHoneypot !== '' || $hasAuxToken || $foundAuxKey || $wipedCaptchaNodes !== [] || $nullPatchedScalarNodes !== [] || ($existingEntry['hasSentinels'] ?? false) || ($hasCompoundChild && $keepProbeMemo) || $knownCleanTree) {
+                $map[$form] = [
+                    'honeypot' => $capturedHoneypot,
+                    'honeypotField' => $honeypotField,
+                    'honeypotHandled' => false,
+                    'hasAuxToken' => $hasAuxToken,
+                    'auxToken' => $auxToken,
+                    'tokenField' => $tokenField,
+                    'auxTokenConsumed' => false,
+                    'hadCaptchaAtPreSubmit' => $hasCaptchaNow,
+                    'hadCaptchaMounted' => $hasCaptchaNow,
+                    'firstFormCode' => $resolvedFirstCode,
+                    'deferredStrip' => !$hasCaptchaNow && $foundAuxKey,
+                    'spentTokens' => [],
+                    'childErrors' => [],
+                    'probedTypes' => $keepProbeMemo ? $probedTypes : [],
+                    'probedObjects' => $keepProbeMemo ? $probedObjects : [],
+                    'wipedCaptchaNodes' => $wipedCaptchaNodes,
+                    'nullPatchedScalarNodes' => $nullPatchedScalarNodes,
+                    'checkedFields' => [],
+                    'hasSentinels' => $existingEntry['hasSentinels'] ?? false,
+                    'cleanTreeAt256' => $knownCleanTree && !$hasCaptchaNow,
+                    'hadForeignPreSubmit' => $existingEntry['hadForeignPreSubmit'] ?? false,
+                ];
+            } else {
+                unset($map[$form]);
+            }
+        } elseif ($isSubmitRoot) {
+            $existingEntry = self::rootStateMap()[$form] ?? null;
+            if ($existingEntry !== null && $existingEntry['cleanTreeAt256'] && !$existingEntry['hadForeignPreSubmit']) {
                 return;
             }
-            $root = self::resolveSubmitRoot($form);
+        } else {
             $map = self::rootStateMap();
-            $existing = $map[$root] ?? null;
-            if ($existing !== null && $existing['cleanTreeAt256'] && !$existing['hadForeignPreSubmit']) {
+            $rootEntry = $map[$submitRoot] ?? null;
+            if ($rootEntry !== null && $rootEntry['cleanTreeAt256'] && !$rootEntry['hadForeignPreSubmit']) {
                 return;
             }
-            $nodeId = spl_object_id($form);
-            $hasEnabledCaptcha = null;
-            if (!isset($map[$root]['wipedCaptchaNodes'][$nodeId]) || $map[$root]['wipedCaptchaNodes'][$nodeId]->get() !== $form) {
-                $hasEnabledCaptcha = self::hasEnabledCaptchaDescendant($form, false);
-                if ($hasEnabledCaptcha) {
-                    $rootEntry = $map[$root] ?? self::defaultRootStateEntry();
-                    $rootEntry['wipedCaptchaNodes'][$nodeId] = \WeakReference::create($form);
-                    $map[$root] = $rootEntry;
-                }
-            }
-            $data = $event->getData();
-            if ($data !== null && !$wasNullPatched) {
-                return;
-            }
-            if (
-                !in_array(strtoupper($root->getConfig()->getMethod()), ['GET', 'HEAD', 'TRACE'], true)
-                && $serverParams->hasPostMaxSizeBeenExceeded()
-                && self::isInvokedByRequestHandler()
-            ) {
-                return;
-            }
-            if (
-                !self::isClearMissingFalse($form)
-                || self::isClearSubmissionFlowClick($root)
-                || (!($hasEnabledCaptcha ?? self::hasEnabledCaptchaDescendant($form, false)) && !$wasSynthesizedTarget)
-            ) {
-                return;
-            }
-            if ($data !== null && !is_array($data)) {
-                if ($hasEnabledCaptcha ?? self::hasEnabledCaptchaDescendant($form, false)) {
-                    $rootEntry = $map[$root] ?? self::defaultRootStateEntry();
-                    $rootEntry['nullPatchedScalarNodes'][$nodeId] = [
-                        'node' => \WeakReference::create($form),
-                        'codes' => self::collectCaptchaFormCodes($form),
-                    ];
-                    $map[$root] = $rootEntry;
-                }
-
-                return;
-            }
-            $emittedSentinel = false;
-            $nullEntryKeys = [];
-            $originalData = $data;
-            $placeholder = self::missingCompoundPlaceholder($form, $emittedSentinel, $nullEntryKeys);
-            if ($wasNullPatched && is_array($data)) {
-                $reinjected = false;
-                $keptNullKeys = [];
-                foreach ($placeholder as $entryKey => $entryPlaceholder) {
-                    if (!array_key_exists($entryKey, $data)) {
-                        $data[$entryKey] = $entryPlaceholder;
-                        $reinjected = true;
-                        if ($entryPlaceholder === null) {
-                            $keptNullKeys[] = $entryKey;
-                        }
-                    }
-                }
-                if (!$reinjected) {
-                    return;
-                }
-                $placeholder = $data;
-                $nullEntryKeys = $keptNullKeys;
-            }
-            if ($nullEntryKeys !== []) {
-                self::$synthesizedNullEntries ??= new \WeakMap();
-                self::$synthesizedNullEntries[$form] = $nullEntryKeys;
-            }
-            if ($emittedSentinel) {
-                $entry = $map[$root] ?? self::defaultRootStateEntry();
-                $entry['hasSentinels'] = true;
-                $map[$root] = $entry;
-            }
-            $config = $form->getConfig();
-            if ($config->hasOption('delete_empty') && $config->getOption('delete_empty') !== false) {
-                $guardKeys = [];
-                foreach ($placeholder as $entryKey => $entryPlaceholder) {
-                    if ($entryPlaceholder !== self::$preserveSentinel && !(is_array($originalData) && array_key_exists($entryKey, $originalData))) {
-                        $guardKeys[] = (string) $entryKey;
-                    }
-                }
-                if ($guardKeys !== []) {
-                    self::$deleteEmptyGuards ??= new \WeakMap();
-                    self::$deleteEmptyGuards[$form] = $guardKeys;
-                }
-            }
-            $event->setData($placeholder);
-        };
-        self::registerOwnPreSubmitListener($preSubmit0);
-        $builder->addEventListener(FormEvents::PRE_SUBMIT, $preSubmit0, 0);
-
-        // ResizeFormListener::onSubmit() (SUBMIT priority 50) deletes submitted empty entries when delete_empty is set.
-        // Entries synthesized only to enforce CAPTCHA on an omitted PATCH collection were never sent by the client, so hide them from that check.
-        if (($options['allow_delete'] ?? false) === true && ($options['delete_empty'] ?? false) !== false) {
-            $builder->addEventListener(FormEvents::SUBMIT, static function (FormEvent $event): void {
-                $form = $event->getForm();
-                if (self::$deleteEmptyGuards === null || !isset(self::$deleteEmptyGuards[$form])) {
-                    return;
-                }
-                $guardKeys = self::$deleteEmptyGuards[$form];
-                unset(self::$deleteEmptyGuards[$form]);
-                $guarded = [];
-                foreach ($guardKeys as $guardKey) {
-                    if (!$form->has($guardKey)) {
-                        continue;
-                    }
-                    $entryForm = $form->get($guardKey);
-                    if (!$entryForm instanceof Form || !$entryForm->isSubmitted()) {
-                        continue;
-                    }
-                    $marker = new FormError('');
-                    if (self::pushRawFormError($entryForm, $marker)) {
-                        $guarded[] = [\WeakReference::create($entryForm), $marker];
-                    }
-                }
-                if ($guarded !== []) {
-                    self::$activeDeleteEmptyMarkers ??= new \WeakMap();
-                    self::$activeDeleteEmptyMarkers[$form] = $guarded;
-                }
-            }, 51);
-            $builder->addEventListener(FormEvents::SUBMIT, static function (FormEvent $event): void {
-                $form = $event->getForm();
-                if (self::$activeDeleteEmptyMarkers === null || !isset(self::$activeDeleteEmptyMarkers[$form])) {
-                    return;
-                }
-                $guarded = self::$activeDeleteEmptyMarkers[$form];
-                unset(self::$activeDeleteEmptyMarkers[$form]);
-                foreach ($guarded as [$entryRef, $marker]) {
-                    $entryForm = $entryRef->get();
-                    if ($entryForm instanceof Form) {
-                        self::removeRawFormError($entryForm, $marker);
-                    }
-                }
-            }, 49);
-        }
-
-        // Run at priority -256 so dynamic CaptchaType fields added by user PRE_SUBMIT listeners (priority 0) are also enforced on PATCH.
-        $preSubmitNeg256 = static function (FormEvent $event) use ($serverParams, $tokenField, $honeypotField): void {
-            $form = $event->getForm();
-            $data = $event->getData();
-            $submitRoot = self::resolveSubmitRoot($form);
-            $isSubmitRoot = $submitRoot === $form;
-            if (
-                $data === null
-                && $isSubmitRoot
-                && !in_array(strtoupper($form->getConfig()->getMethod()), ['GET', 'HEAD', 'TRACE'], true)
-                && $serverParams->hasPostMaxSizeBeenExceeded()
-                && self::isInvokedByRequestHandler()
-            ) {
-                self::clearRootProbeCache($form);
-
-                return;
-            }
-
-            if ($data !== null && !is_array($data)) {
-                if ($isSubmitRoot) {
-                    self::clearRootProbeCache($form);
-                }
-
-                return;
-            }
-
-            $isArray = is_array($data);
-            $patched = false;
-            $hasCaptchaNow = null;
-
-            if (
-                $isArray
-                && self::$synthesizedNullEntries !== null
-                && isset(self::$synthesizedNullEntries[$form])
-            ) {
-                $synthKeys = self::$synthesizedNullEntries[$form];
-                unset(self::$synthesizedNullEntries[$form]);
-                foreach ($synthKeys as $synthKey) {
-                    if (!array_key_exists($synthKey, $data) || $data[$synthKey] !== null) {
-                        continue;
-                    }
-                    $synthChildName = (string) $synthKey;
-                    if (!$form->has($synthChildName)) {
-                        unset($data[$synthKey]);
-                        $patched = true;
-                        continue;
-                    }
-                    $synthChild = $form->get($synthChildName);
-                    if (!self::hasEnabledCaptchaDescendant($synthChild, false)) {
-                        unset($data[$synthKey]);
-                        $patched = true;
-                    } else {
-                        self::$synthesizedNullTargets ??= new \WeakMap();
-                        self::$synthesizedNullTargets[$synthChild] = [
-                            'root' => \WeakReference::create($submitRoot),
-                            'seq' => self::$rootSubmitSeq[$submitRoot] ?? 0,
-                        ];
-                    }
-                }
-            }
-
-            if (
-                $isArray
-                && self::$preserveSentinel !== null
-                && (self::rootStateMap()[$submitRoot]['hasSentinels'] ?? false)
-            ) {
-                $sentinel = self::$preserveSentinel;
-                foreach ($data as $key => $val) {
-                    if ($val === $sentinel) {
-                        unset($data[$key]);
-                        $patched = true;
-                    }
-                }
-            }
-
-            if ($isArray && $isSubmitRoot) {
-                $map = self::rootStateMap();
-                $existingEntry = $map[$form] ?? null;
-                $hadInitially = $existingEntry !== null && $existingEntry['hadCaptchaAtPreSubmit'];
-                $probedTypes = $existingEntry['probedTypes'] ?? [];
-                $probedObjects = $existingEntry['probedObjects'] ?? [];
-                $wipedCaptchaNodes = $existingEntry['wipedCaptchaNodes'] ?? [];
+            if ($rootEntry === null || (!$rootEntry['hadCaptchaAtPreSubmit'] && !$rootEntry['hadCaptchaMounted'])) {
+                $probedTypes = $rootEntry['probedTypes'] ?? [];
+                $probedObjects = $rootEntry['probedObjects'] ?? [];
                 $probedCycleDeps = [];
                 $activeKeys = [];
                 $activeTypeCounts = [];
@@ -519,293 +691,208 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
                 $hitTypeLimit = false;
                 $cycleDeps = [];
                 $hitDepthLimit = false;
-                $knownCleanTree = $existingEntry !== null && $existingEntry['cleanTreeAt256'] && !$existingEntry['hadForeignPreSubmit'];
-                $hasCaptchaNow = $hadInitially || (
-                    !$knownCleanTree
-                    && self::isCaptchaOrHasDescendant($form, true, $probedTypes, $hitDepthLimit, 0, $probedObjects, $activeKeys, $cycleDeps, $probedCycleDeps, $activeTypeCounts, $probeCount, $hitProbeBudget, $hitTypeLimit)
-                );
-                $capturedHoneypot = '';
-                $hasPrimaryAux = false;
-                $primaryAux = '';
-                $hasTurnstileAux = false;
-                $turnstileAux = '';
-                $foundAuxKey = false;
-
-                if (!$form->has($tokenField) && array_key_exists($tokenField, $data)) {
-                    $rawToken = $data[$tokenField];
-                    $hasPrimaryAux = true;
-                    $foundAuxKey = true;
-                    if ($rawToken === null) {
-                        $primaryAux = '';
-                    } elseif (is_string($rawToken)) {
-                        $primaryAux = strlen($rawToken) > 4096 ? substr($rawToken, 0, 4097) : trim($rawToken);
-                    } else {
-                        $primaryAux = '__non_string_token__';
+                $childHasCaptcha = self::isCaptchaOrHasDescendant($form, true, $probedTypes, $hitDepthLimit, 0, $probedObjects, $activeKeys, $cycleDeps, $probedCycleDeps, $activeTypeCounts, $probeCount, $hitProbeBudget, $hitTypeLimit);
+                $discardCache = $hitProbeBudget || $hitTypeLimit;
+                if (
+                    $childHasCaptcha
+                    || (
+                        !$discardCache
+                        && $rootEntry !== null
+                        && ($probedTypes !== $rootEntry['probedTypes'] || $probedObjects !== $rootEntry['probedObjects'])
+                    )
+                ) {
+                    $updated = $rootEntry ?? self::defaultRootStateEntry();
+                    if ($childHasCaptcha) {
+                        $updated['hadCaptchaMounted'] = true;
                     }
-                    if ($hasCaptchaNow) {
-                        unset($data[$tokenField]);
-                        $patched = true;
-                    }
-                }
-                if ($tokenField !== 'cf-turnstile-response' && !$form->has('cf-turnstile-response') && array_key_exists('cf-turnstile-response', $data)) {
-                    $rawTurnstile = $data['cf-turnstile-response'];
-                    $hasTurnstileAux = true;
-                    $foundAuxKey = true;
-                    $turnstileAux = is_string($rawTurnstile)
-                        ? (strlen($rawTurnstile) > 4096 ? substr($rawTurnstile, 0, 4097) : trim($rawTurnstile))
-                        : '';
-                    if ($hasCaptchaNow) {
-                        unset($data['cf-turnstile-response']);
-                        $patched = true;
-                    }
-                }
-                if (!$form->has($honeypotField) && array_key_exists($honeypotField, $data)) {
-                    $rawHoneypot = $data[$honeypotField];
-                    $foundAuxKey = true;
-                    if ($rawHoneypot !== null && $rawHoneypot !== '') {
-                        $capturedHoneypot = is_string($rawHoneypot) ? '__honeypot_triggered__' : '__non_string_honeypot__';
-                    }
-                    if ($hasCaptchaNow) {
-                        unset($data[$honeypotField]);
-                        $patched = true;
-                    }
-                }
-
-                $hasAuxToken = $hasPrimaryAux || $hasTurnstileAux;
-                $auxToken = '';
-                if ($hasPrimaryAux) {
-                    if ($primaryAux !== '__non_string_token__') {
-                        $auxToken = $primaryAux !== '' ? $primaryAux : ($hasTurnstileAux ? $turnstileAux : '');
-                    }
-                } elseif ($hasTurnstileAux) {
-                    $auxToken = $turnstileAux;
-                }
-
-                $hasCompoundChild = false;
-                foreach ($form->all() as $rootChild) {
-                    if (!$rootChild->isDisabled() && $rootChild->getConfig()->getCompound()) {
-                        $hasCompoundChild = true;
-                        break;
-                    }
-                }
-                $keepProbeMemo = !$hitProbeBudget && !$hitTypeLimit;
-                $resolvedFirstCode = ($existingEntry['firstFormCode'] ?? '') !== ''
-                    ? $existingEntry['firstFormCode']
-                    : ($hasCaptchaNow ? (self::resolveFirstCaptchaFormCode($form) ?? '') : '');
-                $nullPatchedScalarNodes = $existingEntry['nullPatchedScalarNodes'] ?? [];
-
-                if ($hasCaptchaNow || $capturedHoneypot !== '' || $hasAuxToken || $foundAuxKey || $wipedCaptchaNodes !== [] || $nullPatchedScalarNodes !== [] || ($existingEntry['hasSentinels'] ?? false) || ($hasCompoundChild && $keepProbeMemo) || $knownCleanTree) {
-                    $map[$form] = [
-                        'honeypot' => $capturedHoneypot,
-                        'honeypotField' => $honeypotField,
-                        'honeypotHandled' => false,
-                        'hasAuxToken' => $hasAuxToken,
-                        'auxToken' => $auxToken,
-                        'tokenField' => $tokenField,
-                        'auxTokenConsumed' => false,
-                        'hadCaptchaAtPreSubmit' => $hasCaptchaNow,
-                        'hadCaptchaMounted' => $hasCaptchaNow,
-                        'firstFormCode' => $resolvedFirstCode,
-                        'deferredStrip' => !$hasCaptchaNow && $foundAuxKey,
-                        'spentTokens' => [],
-                        'childErrors' => [],
-                        'probedTypes' => $keepProbeMemo ? $probedTypes : [],
-                        'probedObjects' => $keepProbeMemo ? $probedObjects : [],
-                        'wipedCaptchaNodes' => $wipedCaptchaNodes,
-                        'nullPatchedScalarNodes' => $nullPatchedScalarNodes,
-                        'hasSentinels' => $existingEntry['hasSentinels'] ?? false,
-                        'cleanTreeAt256' => $knownCleanTree && !$hasCaptchaNow,
-                        'hadForeignPreSubmit' => $existingEntry['hadForeignPreSubmit'] ?? false,
-                    ];
-                } else {
-                    unset($map[$form]);
-                }
-            } elseif (!$isSubmitRoot) {
-                $map = self::rootStateMap();
-                $rootEntry = $map[$submitRoot] ?? null;
-                if ($rootEntry !== null && $rootEntry['cleanTreeAt256'] && !$rootEntry['hadForeignPreSubmit']) {
-                    return;
-                }
-                if ($rootEntry === null || (!$rootEntry['hadCaptchaAtPreSubmit'] && !$rootEntry['hadCaptchaMounted'])) {
-                    $probedTypes = $rootEntry['probedTypes'] ?? [];
-                    $probedObjects = $rootEntry['probedObjects'] ?? [];
-                    $probedCycleDeps = [];
-                    $activeKeys = [];
-                    $activeTypeCounts = [];
-                    $probeCount = 0;
-                    $hitProbeBudget = false;
-                    $hitTypeLimit = false;
-                    $cycleDeps = [];
-                    $hitDepthLimit = false;
-                    $childHasCaptcha = self::isCaptchaOrHasDescendant($form, true, $probedTypes, $hitDepthLimit, 0, $probedObjects, $activeKeys, $cycleDeps, $probedCycleDeps, $activeTypeCounts, $probeCount, $hitProbeBudget, $hitTypeLimit);
-                    $discardCache = $hitProbeBudget || $hitTypeLimit;
-                    if (
-                        $childHasCaptcha
-                        || (
-                            !$discardCache
-                            && $rootEntry !== null
-                            && ($probedTypes !== $rootEntry['probedTypes'] || $probedObjects !== $rootEntry['probedObjects'])
-                        )
-                    ) {
-                        $updated = $rootEntry ?? self::defaultRootStateEntry();
-                        if ($childHasCaptcha) {
-                            $updated['hadCaptchaMounted'] = true;
-                        }
-                        $updated['probedTypes'] = $discardCache ? [] : $probedTypes;
-                        $updated['probedObjects'] = $discardCache ? [] : $probedObjects;
-                        $map[$submitRoot] = $updated;
-                    }
+                    $updated['probedTypes'] = $discardCache ? [] : $probedTypes;
+                    $updated['probedObjects'] = $discardCache ? [] : $probedObjects;
+                    $map[$submitRoot] = $updated;
                 }
             }
+        }
 
-            if ($isSubmitRoot && $hasCaptchaNow === false) {
-                if ($patched) {
-                    $event->setData($data);
-                }
-
-                return;
-            }
-
-            $shouldEnforceMissing = null;
-            foreach ($form->all() as $name => $child) {
-                if ($child->isDisabled() || ($isArray && array_key_exists($name, $data))) {
-                    continue;
-                }
-
-                if (self::isCaptchaForm($child)) {
-                    $shouldEnforceMissing ??= self::isClearMissingFalse($form) && !self::isClearSubmissionFlowClick($submitRoot);
-                    if (!$shouldEnforceMissing) {
-                        break;
-                    }
-                    $data = $isArray ? $data : [];
-                    $isArray = true;
-                    $data[$name] = '';
-                    $patched = true;
-                } elseif ($child->getConfig()->getCompound() && self::hasEnabledCaptchaDescendant($child)) {
-                    $shouldEnforceMissing ??= self::isClearMissingFalse($form) && !self::isClearSubmissionFlowClick($submitRoot);
-                    if (!$shouldEnforceMissing) {
-                        break;
-                    }
-                    $data = $isArray ? $data : [];
-                    $isArray = true;
-                    $data[$name] = self::isResizableCollectionWithDelete($child) ? null : [];
-                    $patched = true;
-                }
-            }
-
+        if ($isSubmitRoot && $hasCaptchaNow === false) {
             if ($patched) {
                 $event->setData($data);
             }
-        };
-        self::registerOwnPreSubmitListener($preSubmitNeg256);
-        $builder->addEventListener(FormEvents::PRE_SUBMIT, $preSubmitNeg256, -256);
 
-        // Run before ValidationListener (priority 0) and POST_VALIDATE so deferred extraData cleanup and orphan honeypot errors
-        // take effect before FormValidator and PasswordHasherListener inspect root form validity.
-        $requestStack = $this->requestStack;
-        $captchaVerifier = $this->captchaVerifier;
-        $builder->addEventListener(FormEvents::POST_SUBMIT, static function (FormEvent $event) use ($requestStack, $captchaVerifier, $tokenField, $honeypotField, $rawTokenField, $rawHoneypotField): void {
-            $form = $event->getForm();
-            if (!$form->isSubmitted() || $form->isDisabled() || !self::isSubmitRoot($form)) {
+            return;
+        }
+
+        $trackDeleteEmptyGuards = null;
+        $guardKeys = [];
+        $shouldEnforceMissing = null;
+        foreach ($form->all() as $name => $child) {
+            if ($child->isDisabled() || ($isArray && array_key_exists($name, $data))) {
+                continue;
+            }
+
+            if (self::isCaptchaForm($child)) {
+                $shouldEnforceMissing ??= self::isClearMissingFalse($form) && !self::isClearSubmissionFlowClick($submitRoot);
+                if (!$shouldEnforceMissing) {
+                    break;
+                }
+                $data = $isArray ? $data : [];
+                $isArray = true;
+                $data[$name] = '';
+                $patched = true;
+                $trackDeleteEmptyGuards ??= !self::isResizableCollectionWithDelete($form)
+                    && self::isResizableCollection($form)
+                    && $form->getConfig()->hasOption('delete_empty')
+                    && $form->getConfig()->getOption('delete_empty') !== false;
+                if ($trackDeleteEmptyGuards) {
+                    $guardKeys[] = (string) $name;
+                }
+            } elseif ($child->getConfig()->getCompound() && self::hasEnabledCaptchaDescendant($child)) {
+                $shouldEnforceMissing ??= self::isClearMissingFalse($form) && !self::isClearSubmissionFlowClick($submitRoot);
+                if (!$shouldEnforceMissing) {
+                    break;
+                }
+                $data = $isArray ? $data : [];
+                $isArray = true;
+                $data[$name] = self::isResizableCollectionWithDelete($child) ? null : [];
+                $patched = true;
+                $trackDeleteEmptyGuards ??= !self::isResizableCollectionWithDelete($form)
+                    && self::isResizableCollection($form)
+                    && $form->getConfig()->hasOption('delete_empty')
+                    && $form->getConfig()->getOption('delete_empty') !== false;
+                if ($trackDeleteEmptyGuards) {
+                    $guardKeys[] = (string) $name;
+                }
+            }
+        }
+        if ($guardKeys !== []) {
+            self::$deleteEmptyGuards ??= new \WeakMap();
+            self::$deleteEmptyGuards[$form] = array_values(array_unique([
+                ...(self::$deleteEmptyGuards[$form] ?? []),
+                ...$guardKeys,
+            ]));
+        }
+
+        if ($patched) {
+            $event->setData($data);
+        }
+    }
+
+    private function onPostSubmitEarly(FormEvent $event): void
+    {
+        $form = $event->getForm();
+        if (!$form->isSubmitted() || $form->isDisabled() || !self::isSubmitRoot($form)) {
+            return;
+        }
+
+        $map = self::rootStateMap();
+        $state = $map[$form] ?? null;
+        $hasCaptcha = ($state !== null && (
+            $state['hadCaptchaAtPreSubmit']
+            || $state['hadCaptchaMounted']
+            || $state['honeypotHandled']
+            || $state['auxTokenConsumed']
+            || $state['spentTokens'] !== []
+            || $state['childErrors'] !== []
+            || $state['wipedCaptchaNodes'] !== []
+            || $state['nullPatchedScalarNodes'] !== []
+            || $state['checkedFields'] !== []
+        )) || self::hasEnabledCaptchaDescendant($form, false);
+        if (!$hasCaptcha) {
+            unset($map[$form]);
+
+            return;
+        }
+
+        if ($state !== null && $state['deferredStrip']) {
+            self::stripDeferredExtraData($form, [$this->tokenField, 'cf-turnstile-response', $this->honeypotField]);
+        }
+
+        if ($state !== null && $state['checkedFields'] !== []) {
+            $currentRequest = $this->requestStack?->getCurrentRequest();
+            $mainRequest = $this->requestStack?->getMainRequest();
+            if ($currentRequest !== null || $mainRequest !== null) {
+                foreach ($state['checkedFields'] as $checkedEntry) {
+                    $checkedForm = $checkedEntry['form']->get();
+                    if ($checkedForm !== null) {
+                        $newKey = CaptchaType::checkedKey($checkedForm, $checkedEntry['code']);
+                        if ($newKey !== $checkedEntry['key']) {
+                            CaptchaType::recordCheckedKeyOnRequests($newKey, $currentRequest, $mainRequest);
+                        }
+                    }
+                }
+            }
+        }
+
+        if (
+            LiveComponentRenderSubscriber::isRenderOnlySubmit($this->requestStack?->getCurrentRequest())
+            || self::isClearSubmissionFlowClick($form)
+        ) {
+            self::clearRootProbeCache($form);
+
+            return;
+        }
+
+        if ($state !== null && $state['childErrors'] !== []) {
+            $remainingChildErrors = [];
+            foreach ($state['childErrors'] as $recorded) {
+                $holderForm = $recorded['holder']->get();
+                if ($holderForm === null || !self::isAttachedToRoot($holderForm, $form)) {
+                    self::addErrorToSubmitRoot($form, new FormError($recorded['message']));
+                } else {
+                    $remainingChildErrors[] = $recorded;
+                }
+            }
+            if (count($remainingChildErrors) !== count($state['childErrors'])) {
+                $state['childErrors'] = $remainingChildErrors;
+                $map[$form] = $state;
+            }
+        }
+
+        self::enforceUnhandledRootHoneypot($form, $state, $this->requestStack, $this->captchaVerifier, $this->honeypotField, $this->rawTokenField, $this->rawHoneypotField);
+        if (self::$requestFieldsCache !== null) {
+            unset(self::$requestFieldsCache[$form]);
+        }
+
+        $settings = null;
+        $settingsLoaded = false;
+        self::enforceUnsubmittedEnabledCaptchaDescendants($form, $form, $this->captchaVerifier, $settings, $settingsLoaded);
+        if ($state !== null && $state['nullPatchedScalarNodes'] !== []) {
+            self::enforceNullPatchedScalarCollections($form, $state['nullPatchedScalarNodes'], $this->captchaVerifier, $settings, $settingsLoaded);
+        }
+        self::enforceSkippedUnsynchronizedCaptchaSubforms($form);
+    }
+
+    private function onPostSubmitLate(FormEvent $event): void
+    {
+        $form = $event->getForm();
+        if (!$form->isSubmitted() || $form->isDisabled() || !self::isSubmitRoot($form)) {
+            return;
+        }
+
+        try {
+            if (
+                LiveComponentRenderSubscriber::isRenderOnlySubmit($this->requestStack?->getCurrentRequest())
+                || self::isClearSubmissionFlowClick($form)
+            ) {
                 return;
             }
 
             $map = self::rootStateMap();
             $state = $map[$form] ?? null;
-            $hasCaptcha = ($state !== null && (
-                $state['hadCaptchaAtPreSubmit']
-                || $state['hadCaptchaMounted']
-                || $state['honeypotHandled']
-                || $state['auxTokenConsumed']
-                || $state['spentTokens'] !== []
-                || $state['childErrors'] !== []
-                || $state['wipedCaptchaNodes'] !== []
-                || $state['nullPatchedScalarNodes'] !== []
-            )) || self::hasEnabledCaptchaDescendant($form, false);
-            if (!$hasCaptcha) {
-                unset($map[$form]);
-
-                return;
-            }
-
-            if ($state !== null && $state['deferredStrip']) {
-                self::stripDeferredExtraData($form, [$tokenField, 'cf-turnstile-response', $honeypotField]);
-            }
-
-            if (
-                LiveComponentRenderSubscriber::isRenderOnlySubmit($requestStack?->getCurrentRequest())
-                || self::isClearSubmissionFlowClick($form)
-            ) {
-                self::clearRootProbeCache($form);
-
-                return;
-            }
-
             if ($state !== null && $state['childErrors'] !== []) {
-                $remainingChildErrors = [];
                 foreach ($state['childErrors'] as $recorded) {
                     $holderForm = $recorded['holder']->get();
                     if ($holderForm === null || !self::isAttachedToRoot($holderForm, $form)) {
                         self::addErrorToSubmitRoot($form, new FormError($recorded['message']));
-                    } else {
-                        $remainingChildErrors[] = $recorded;
                     }
                 }
-                if (count($remainingChildErrors) !== count($state['childErrors'])) {
-                    $state['childErrors'] = $remainingChildErrors;
-                    $map[$form] = $state;
-                }
+                $state['childErrors'] = [];
+                $map[$form] = $state;
             }
 
-            self::enforceUnhandledRootHoneypot($form, $state, $requestStack, $captchaVerifier, $honeypotField, $rawTokenField, $rawHoneypotField);
-            if (self::$requestFieldsCache !== null) {
-                unset(self::$requestFieldsCache[$form]);
-            }
-
-            $settings = null;
-            $settingsLoaded = false;
-            self::enforceUnsubmittedEnabledCaptchaDescendants($form, $form, $captchaVerifier, $settings, $settingsLoaded);
-            if ($state !== null && $state['nullPatchedScalarNodes'] !== []) {
-                self::enforceNullPatchedScalarCollections($form, $state['nullPatchedScalarNodes'], $captchaVerifier, $settings, $settingsLoaded);
-            }
-            self::enforceSkippedUnsynchronizedCaptchaSubforms($form);
-        }, 64);
-
-        // Run after ValidationListener (0) and TransformationFailureListener (-1024) so validation_groups=false forms with ValidatorExtension
-        // still fail closed on scalar-to-compound submissions without duplicating translated transformation errors.
-        $builder->addEventListener(FormEvents::POST_SUBMIT, static function (FormEvent $event) use ($requestStack): void {
-            $form = $event->getForm();
-            if (!$form->isSubmitted() || $form->isDisabled() || !self::isSubmitRoot($form)) {
-                return;
-            }
-
-            try {
-                if (
-                    LiveComponentRenderSubscriber::isRenderOnlySubmit($requestStack?->getCurrentRequest())
-                    || self::isClearSubmissionFlowClick($form)
-                ) {
-                    return;
-                }
-
-                $map = self::rootStateMap();
-                $state = $map[$form] ?? null;
-                if ($state !== null && $state['childErrors'] !== []) {
-                    foreach ($state['childErrors'] as $recorded) {
-                        $holderForm = $recorded['holder']->get();
-                        if ($holderForm === null || !self::isAttachedToRoot($holderForm, $form)) {
-                            self::addErrorToSubmitRoot($form, new FormError($recorded['message']));
-                        }
-                    }
-                    $state['childErrors'] = [];
-                    $map[$form] = $state;
-                }
-
-                $unsyncMemo = [];
-                self::enforceUnsynchronizedCaptchaBranches($form, $form, $unsyncMemo);
-            } finally {
-                self::clearRootProbeCache($form);
-            }
-        }, -1025);
+            $unsyncMemo = [];
+            self::enforceUnsynchronizedCaptchaBranches($form, $form, $unsyncMemo);
+        } finally {
+            self::clearRootProbeCache($form);
+        }
     }
 
     /**
@@ -843,6 +930,7 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
      *     probedObjects: array<int, object>,
      *     wipedCaptchaNodes: array<int, \WeakReference<FormInterface>>,
      *     nullPatchedScalarNodes: array<int, array{node: \WeakReference<FormInterface>, codes: list<string>}>,
+     *     checkedFields: list<array{form: \WeakReference<FormInterface>, code: string, key: string}>,
      *     hasSentinels: bool,
      *     cleanTreeAt256: bool,
      *     hadForeignPreSubmit: bool,
@@ -980,6 +1068,21 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
         $map[$rootForm] = $entry;
     }
 
+    /**
+     * @internal
+     */
+    public static function recordCheckedCaptchaField(FormInterface $rootForm, FormInterface $captchaForm, string $formCode, string $checkedKey): void
+    {
+        $map = self::rootStateMap();
+        $entry = $map[$rootForm] ?? self::defaultRootStateEntry();
+        $entry['checkedFields'][] = [
+            'form' => \WeakReference::create($captchaForm),
+            'code' => $formCode,
+            'key' => $checkedKey,
+        ];
+        $map[$rootForm] = $entry;
+    }
+
     private static function isSubmitRoot(FormInterface $form): bool
     {
         $parent = $form->getParent();
@@ -987,14 +1090,14 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
             return true;
         }
 
-        foreach ([16, self::BACKTRACE_DEPTH] as $limit) {
+        foreach ([16, self::BACKTRACE_DEPTH, 0] as $limit) {
             $frames = debug_backtrace(\DEBUG_BACKTRACE_PROVIDE_OBJECT | \DEBUG_BACKTRACE_IGNORE_ARGS, $limit);
             foreach ($frames as $frame) {
                 if (($frame['object'] ?? null) === $parent && $frame['function'] === 'submit') {
                     return false;
                 }
             }
-            if (count($frames) < $limit) {
+            if ($limit === 0 || count($frames) < $limit) {
                 break;
             }
         }
@@ -1012,10 +1115,17 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
         }
 
         $submitting = [];
-        foreach (debug_backtrace(\DEBUG_BACKTRACE_PROVIDE_OBJECT | \DEBUG_BACKTRACE_IGNORE_ARGS, self::BACKTRACE_DEPTH) as $frame) {
-            $obj = $frame['object'] ?? null;
-            if ($obj instanceof FormInterface && $frame['function'] === 'submit') {
-                $submitting[spl_object_id($obj)] = true;
+        foreach ([32, self::BACKTRACE_DEPTH, 0] as $limit) {
+            $frames = debug_backtrace(\DEBUG_BACKTRACE_PROVIDE_OBJECT | \DEBUG_BACKTRACE_IGNORE_ARGS, $limit);
+            $submitting = [];
+            foreach ($frames as $frame) {
+                $obj = $frame['object'] ?? null;
+                if ($obj instanceof FormInterface && $frame['function'] === 'submit') {
+                    $submitting[spl_object_id($obj)] = true;
+                }
+            }
+            if ($limit === 0 || count($frames) < $limit) {
+                break;
             }
         }
 
@@ -1113,7 +1223,7 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
 
     private static function isClearMissingFalse(FormInterface $form): bool
     {
-        foreach ([24, self::BACKTRACE_DEPTH] as $limit) {
+        foreach ([24, self::BACKTRACE_DEPTH, 0] as $limit) {
             $frames = debug_backtrace(\DEBUG_BACKTRACE_PROVIDE_OBJECT, $limit);
             foreach ($frames as $frame) {
                 if (($frame['object'] ?? null) === $form && $frame['function'] === 'submit') {
@@ -1122,7 +1232,7 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
                     return array_key_exists(1, $args) && $args[1] === false;
                 }
             }
-            if (count($frames) < $limit) {
+            if ($limit === 0 || count($frames) < $limit) {
                 break;
             }
         }
@@ -1180,6 +1290,7 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
      *     probedObjects: array<int, object>,
      *     wipedCaptchaNodes: array<int, \WeakReference<FormInterface>>,
      *     nullPatchedScalarNodes: array<int, array{node: \WeakReference<FormInterface>, codes: list<string>}>,
+     *     checkedFields: list<array{form: \WeakReference<FormInterface>, code: string, key: string}>,
      *     hasSentinels: bool,
      *     cleanTreeAt256: bool,
      *     hadForeignPreSubmit: bool,
@@ -1205,6 +1316,7 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
             'probedObjects' => [],
             'wipedCaptchaNodes' => [],
             'nullPatchedScalarNodes' => [],
+            'checkedFields' => [],
             'hasSentinels' => false,
             'cleanTreeAt256' => false,
             'hadForeignPreSubmit' => false,
@@ -1230,6 +1342,7 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
      *     probedObjects: array<int, object>,
      *     wipedCaptchaNodes: array<int, \WeakReference<FormInterface>>,
      *     nullPatchedScalarNodes: array<int, array{node: \WeakReference<FormInterface>, codes: list<string>}>,
+     *     checkedFields: list<array{form: \WeakReference<FormInterface>, code: string, key: string}>,
      *     hasSentinels: bool,
      *     cleanTreeAt256: bool,
      *     hadForeignPreSubmit: bool,
@@ -1257,6 +1370,7 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
              *     probedObjects: array<int, object>,
              *     wipedCaptchaNodes: array<int, \WeakReference<FormInterface>>,
              *     nullPatchedScalarNodes: array<int, array{node: \WeakReference<FormInterface>, codes: list<string>}>,
+             *     checkedFields: list<array{form: \WeakReference<FormInterface>, code: string, key: string}>,
              *     hasSentinels: bool,
              *     cleanTreeAt256: bool,
              *     hadForeignPreSubmit: bool,
@@ -1325,13 +1439,9 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
         return self::$preserveSentinel ??= new \stdClass();
     }
 
-    private static function isResizableCollectionWithDelete(FormInterface $child): bool
+    private static function isResizableCollection(FormInterface $child): bool
     {
-        $config = $child->getConfig();
-        if (!$config->hasOption('allow_delete') || $config->getOption('allow_delete') !== true) {
-            return false;
-        }
-        for ($type = $config->getType(); $type !== null; $type = $type->getParent()) {
+        for ($type = $child->getConfig()->getType(); $type !== null; $type = $type->getParent()) {
             $inner = $type->getInnerType();
             if ($inner instanceof CollectionType || is_a($inner, 'Symfony\\Component\\Form\\Extension\\Core\\Type\\PolymorphicCollectionType')) {
                 return true;
@@ -1339,6 +1449,16 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
         }
 
         return false;
+    }
+
+    private static function isResizableCollectionWithDelete(FormInterface $child): bool
+    {
+        $config = $child->getConfig();
+        if (!$config->hasOption('allow_delete') || $config->getOption('allow_delete') !== true) {
+            return false;
+        }
+
+        return self::isResizableCollection($child);
     }
 
     /**
@@ -1723,6 +1843,7 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
 
     private static function resolveFirstCaptchaFormCode(FormInterface $form): ?string
     {
+        self::initializeInheritedChildren($form);
         foreach ($form->all() as $child) {
             if ($child->isDisabled()) {
                 continue;
@@ -1749,6 +1870,7 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
      */
     private static function collectCaptchaFormCodes(FormInterface $form): array
     {
+        self::initializeInheritedChildren($form);
         $codes = [];
         foreach ($form->all() as $child) {
             if ($child->isDisabled()) {
@@ -1815,10 +1937,16 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
 
     private static function isInvokedByRequestHandler(): bool
     {
-        foreach (debug_backtrace(\DEBUG_BACKTRACE_IGNORE_ARGS, self::BACKTRACE_DEPTH) as $frame) {
-            $class = $frame['class'] ?? null;
-            if ($class !== null && $frame['function'] === 'handleRequest' && is_a($class, RequestHandlerInterface::class, true)) {
-                return true;
+        foreach ([32, self::BACKTRACE_DEPTH, 0] as $limit) {
+            $frames = debug_backtrace(\DEBUG_BACKTRACE_IGNORE_ARGS, $limit);
+            foreach ($frames as $frame) {
+                $class = $frame['class'] ?? null;
+                if ($class !== null && $frame['function'] === 'handleRequest' && is_a($class, RequestHandlerInterface::class, true)) {
+                    return true;
+                }
+            }
+            if ($limit === 0 || count($frames) < $limit) {
+                break;
             }
         }
 
@@ -1836,6 +1964,7 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
         if (!$form->isSynchronized() && !self::hasAnySubmittedChild($form)) {
             return;
         }
+        self::initializeInheritedChildren($form);
         foreach ($form->all() as $child) {
             if ($child->isDisabled()) {
                 continue;
@@ -1992,30 +2121,59 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
         return false;
     }
 
+    private static function initializeInheritedChildren(FormInterface $form): void
+    {
+        if (!$form->getConfig()->getInheritData()) {
+            return;
+        }
+        foreach ($form->all() as $inheritedChild) {
+            self::ensureChildInitialized($inheritedChild);
+        }
+    }
+
     /**
      * Form::add() skips mapDataToForms() for children of inherit_data forms, so their PRE_SET_DATA listeners
      * (which may add CaptchaType) have not run when PRE_SUBMIT inspects the tree. Mirror Form::add() to run them now.
      */
     private static function ensureChildInitialized(FormInterface $child): void
     {
-        if (!$child instanceof Form || $child->getConfig()->getInheritData()) {
+        if (!$child instanceof Form || $child->isDisabled() || $child->getConfig()->getInheritData()) {
             return;
         }
         try {
             if (self::readDefaultDataSet($child)) {
                 return;
             }
-            $owner = $child->getParent();
-            while ($owner !== null && $owner->getConfig()->getInheritData()) {
-                $owner = $owner->getParent();
+        } catch (\Throwable) {
+            return;
+        }
+
+        $owner = $child->getParent();
+        while ($owner !== null && $owner->getConfig()->getInheritData()) {
+            $owner = $owner->getParent();
+        }
+        if ($owner !== null) {
+            $ownerInitialized = true;
+            if ($owner instanceof Form) {
+                try {
+                    $ownerInitialized = self::readDefaultDataSet($owner);
+                } catch (\Throwable) {
+                    $ownerInitialized = false;
+                }
             }
-            $mapper = $owner?->getConfig()->getDataMapper();
-            if ($owner !== null && $mapper !== null) {
-                $mapper->mapDataToForms(
-                    $owner->getViewData(),
-                    new \RecursiveIteratorIterator(new InheritDataAwareIterator(new \ArrayIterator([$child->getName() => $child]))),
-                );
+            $mapper = $ownerInitialized ? $owner->getConfig()->getDataMapper() : null;
+            if ($mapper !== null) {
+                try {
+                    $mapper->mapDataToForms(
+                        $owner->getViewData(),
+                        new \RecursiveIteratorIterator(new InheritDataAwareIterator(new \ArrayIterator([$child->getName() => $child]))),
+                    );
+                } catch (\Throwable) {
+                }
             }
+        }
+
+        try {
             if (!self::readDefaultDataSet($child)) {
                 $child->getViewData();
             }
@@ -2056,11 +2214,7 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
         bool &$hitProbeBudget = false,
         bool &$hitTypeLimit = false,
     ): bool {
-        if ($form->getConfig()->getInheritData()) {
-            foreach ($form->all() as $inheritedChild) {
-                self::ensureChildInitialized($inheritedChild);
-            }
-        }
+        self::initializeInheritedChildren($form);
         foreach ($form->all() as $child) {
             if (self::isCaptchaOrHasDescendant($child, $includePrototypes, $probedTypes, $hitDepthLimit, $probeDepth, $probedObjects, $activeKeys, $cycleDeps, $probedCycleDeps, $activeTypeCounts, $probeCount, $hitProbeBudget, $hitTypeLimit)) {
                 return true;

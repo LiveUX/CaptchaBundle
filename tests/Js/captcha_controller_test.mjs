@@ -548,10 +548,14 @@ test('Stimulus controller executes solveAltcha, #setToken, reset, and disconnect
         configurable: true,
     });
     const crossRealmSub = Object.create(crossRealmBase);
+    Object.defineProperty(crossRealmSub, 'parentElement', {
+        set(_v) {},
+        configurable: true,
+    });
     const crossRealmNode = Object.create(crossRealmSub);
     crossRealmNode._realParent = { tagName: 'DIV' };
     Object.defineProperty(crossRealmNode, 'parentElement', { value: { clobbered: true }, configurable: true });
-    assert.equal(sandbox.getUnclobberedProp(crossRealmNode, 'parentElement', null), crossRealmNode._realParent, 'getUnclobberedProp() must walk prototype chain for cross-realm nodes');
+    assert.equal(sandbox.getUnclobberedProp(crossRealmNode, 'parentElement', null), crossRealmNode._realParent, 'getUnclobberedProp() must walk past setter-only prototype descriptors for cross-realm nodes');
 
     // Turnstile callback + timeout-callback must set and clear token cleanly
     capturedRenderOptions.callback('ts-solved-token');
@@ -5797,7 +5801,7 @@ test('Interactive playground index.html cancels in-flight ALTCHA worker solves o
 
         // 1. Synchronous onload clears promise so removing window.turnstile reloads api.js
         nextAppendBehavior = (s) => {
-            loaderCtx.window.turnstile = { id: 'sync-1' };
+            loaderCtx.window.turnstile = { id: 'sync-1', render: () => {} };
             s.onload();
         };
         const apiSync1 = await loaderCtx.loadTurnstile();
@@ -5814,13 +5818,13 @@ test('Interactive playground index.html cancels in-flight ALTCHA worker solves o
         const pAsync = loaderCtx.loadTurnstile();
         assert.equal(loadScriptCount, 2);
         assert.ok(vm.runInNewContext('turnstilePromise', loaderCtx) !== null, 'Async load must cache turnstilePromise while pending');
-        loaderCtx.window.turnstile = { id: 'async-2' };
+        loaderCtx.window.turnstile = { id: 'async-2', render: () => {} };
         pendingScript.onload();
         assert.equal((await pAsync).id, 'async-2');
         assert.equal(vm.runInNewContext('turnstilePromise', loaderCtx), null, 'Async onload must clear turnstilePromise');
 
-        // 3. onload without window.turnstile rejects, removes script, and clears promise/watchdog
-        loaderCtx.window.turnstile = undefined;
+        // 3. onload without window.turnstile (or with DOM-clobbered non-API object) rejects, removes script, and clears promise/watchdog
+        loaderCtx.window.turnstile = { nodeType: 1 };
         const prevClearedMissing = clearedWatchdogs;
         nextAppendBehavior = (s) => {
             s.onload();
@@ -5829,6 +5833,7 @@ test('Interactive playground index.html cancels in-flight ALTCHA worker solves o
         assert.equal(appendedScripts.at(-1).removed, true);
         assert.equal(vm.runInNewContext('turnstilePromise', loaderCtx), null);
         assert.equal(clearedWatchdogs, prevClearedMissing + 1);
+        loaderCtx.window.turnstile = undefined;
 
         // 4. onerror rejects, removes script, and clears promise
         nextAppendBehavior = (s) => {
@@ -10329,32 +10334,6 @@ test('Isolated regression tests for dataset throws, prototype chains, and CSP bl
         sandbox.window.__liveuxCaptchaTurnstilePromise = prevPromN;
     }
 
-    // 3. CSP blob: worker block is isolated to this fresh VM context and memoized across solves
-    const salt = `aabbccddeeff001122334455?expires=${Math.floor(Date.now() / 1000) + 300}&s=1&`;
-    const cspEl = createEl(['liveux-captcha']);
-    const cspTok = createEl();
-    const cspCtrl = new sandbox.CaptchaController(cspEl);
-    cspCtrl.providerValue = 'altcha';
-    cspCtrl.modeValue = 'checkbox';
-    cspCtrl.hasChallengeUrlValue = false;
-    cspCtrl.hasChallengeValue = true;
-    cspCtrl.challengeValue = JSON.stringify({
-        algorithm: 'SHA-256',
-        challenge: crypto.createHash('sha256').update(`${salt}4`).digest('hex'),
-        maxnumber: 50,
-        salt,
-        signature: 'a'.repeat(64),
-    });
-    cspCtrl.hasTokenInputTarget = true;
-    cspCtrl.tokenInputTarget = cspTok;
-    cspCtrl.connect();
-    assert.equal(await cspCtrl.solveAltcha(), true);
-    assert.equal(sandbox._workerAttempts, 1);
-    cspCtrl.reset();
-    assert.equal(await cspCtrl.solveAltcha(), true);
-    assert.equal(sandbox._workerAttempts, 1);
-    cspCtrl.disconnect();
-
     // 4. #syncLiveModelOnRebind() rejects malformed/foreign tokens; _onLiveConnect ignores _cachedForTurbo;
     //    Turnstile callback rejects whitespace/non-string tokens; load-error elements set role="alert".
     {
@@ -10718,6 +10697,47 @@ test('Isolated regression tests for dataset throws, prototype chains, and CSP bl
                 /Blocked script URL/,
                 'Trusted Types policy must block non-allowlisted script URLs',
             );
+
+            // DOM-clobbered window.trustedTypes (nodeType === 1) must be ignored cleanly without invoking createPolicy
+            let clobberCalled = false;
+            let rawStringSrc = null;
+            sandbox.window.trustedTypes = {
+                nodeType: 1,
+                createPolicy: () => {
+                    clobberCalled = true;
+                    throw new Error('clobbered trustedTypes must not be called');
+                },
+            };
+            sandbox.window.turnstile = undefined;
+            sandbox.window.__liveuxCaptchaTurnstilePromise = null;
+            sandbox.document.createElement = () => {
+                const s = createEl();
+                s.tagName = 'SCRIPT';
+                Object.defineProperty(s, 'src', {
+                    get() {
+                        return rawStringSrc || '';
+                    },
+                    set(v) {
+                        rawStringSrc = v;
+                    },
+                });
+                return s;
+            };
+            const clobberTtCtrl = new sandbox.CaptchaController(createEl(['liveux-captcha']));
+            try {
+                clobberTtCtrl.providerValue = 'turnstile';
+                clobberTtCtrl.hasSiteKeyValue = true;
+                clobberTtCtrl.siteKeyValue = '1x00000000000000000000AA';
+                clobberTtCtrl.hasTurnstileBoxTarget = true;
+                clobberTtCtrl.turnstileBoxTarget = createEl();
+                clobberTtCtrl.connect();
+                await new Promise((r) => setTimeout(r, 15));
+                assert.equal(clobberCalled, false, 'DOM-clobbered window.trustedTypes must not be invoked');
+                assert.equal(rawStringSrc, 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit');
+                assert.equal(clobberTtCtrl._widgetId, 'tt-wid-1');
+            } finally {
+                clobberTtCtrl.disconnect();
+            }
         } finally {
             ttCtrl.disconnect();
             sandbox.window.trustedTypes = prevTt;
@@ -10914,5 +10934,523 @@ test('Isolated regression tests for dataset throws, prototype chains, and CSP bl
             sandbox.window.turnstile = prevTsFrozen;
             sandbox.window.__liveuxCaptchaTurnstilePromise = prevPromFrozen;
         }
+
+        // (n) Stimulus ValueObserver pre-connect challengeValueChanged guard, connect() salt/token/short-TTL checks,
+        //     _pendingSubmitter cleanup, late external form _onReset rebind, OS matchMedia & post-expiry Turnstile theme drift,
+        //     and #syncLiveModelOnRebind error banner cleanup
+        {
+            // 1. challengeValueChanged() firing while _disconnected !== false (Stimulus ValueObserver.start() before connect())
+            const voSalt1 = `11223344556677889900aabb?expires=${Math.floor(Date.now() / 1000) + 300}&s=1&`;
+            const voChal1 = JSON.stringify({
+                algorithm: 'SHA-256',
+                challenge: crypto.createHash('sha256').update(`${voSalt1}2`).digest('hex'),
+                maxnumber: 20,
+                salt: voSalt1,
+                signature: 'a'.repeat(64),
+            });
+            const voSalt2 = `bb0099887766554433221100?expires=${Math.floor(Date.now() / 1000) + 300}&s=1&`;
+            const voChal2 = JSON.stringify({
+                algorithm: 'SHA-256',
+                challenge: crypto.createHash('sha256').update(`${voSalt2}3`).digest('hex'),
+                maxnumber: 20,
+                salt: voSalt2,
+                signature: 'b'.repeat(64),
+            });
+            const voEl = createEl(['liveux-captcha']);
+            const voTok = createEl();
+            const voCtrl = new sandbox.CaptchaController(voEl);
+            try {
+                voCtrl.providerValue = 'altcha';
+                voCtrl.modeValue = 'checkbox';
+                voCtrl.formValue = 'login';
+                voCtrl.hasChallengeValue = true;
+                voCtrl.challengeValue = voChal1;
+                voCtrl.hasChallengeUrlValue = false;
+                voCtrl.hasTokenInputTarget = true;
+                voCtrl.tokenInputTarget = voTok;
+                voCtrl.challengeValueChanged();
+                voCtrl.connect();
+                assert.equal(await voCtrl.solveAltcha(), true);
+                const spentVoToken = voTok.value;
+                assert.ok(spentVoToken !== '');
+                voCtrl._inlineChallengeSubmitted = true;
+                voCtrl._solvedTokenSubmitted = true;
+                voCtrl.disconnect();
+                // Stimulus ValueObserver.start() runs challengeValueChanged() BEFORE connect() on reconnect
+                voCtrl.challengeValueChanged();
+                voCtrl.connect();
+                assert.equal(voTok.value, '', 'Pre-connect challengeValueChanged() must not resurrect a spent single-use token');
+                assert.equal(voCtrl._inlineChallengeSubmitted, true);
+
+                // Cross-scope reconnect with a fresh challenge C2 must stay solvable even when challengeValueChanged() fires before connect()
+                voCtrl.disconnect();
+                voCtrl.formValue = 'contact';
+                voCtrl.challengeValue = voChal2;
+                voCtrl.challengeValueChanged();
+                voCtrl.connect();
+                assert.equal(voCtrl._inlineChallengeExpired, false, 'Fresh cross-scope challenge must not be expired on reconnect');
+                assert.equal(await voCtrl.solveAltcha(), true, 'Fresh cross-scope challenge must solve cleanly after reconnect');
+
+                // Foreign/mutated DOM token on reconnect or mismatched inline salt must be rejected without burning fresh inline challenge
+                const voSalt3 = `ccddeeff0011223344556677?expires=${Math.floor(Date.now() / 1000) + 300}&s=1&`;
+                const voChal3 = JSON.stringify({
+                    algorithm: 'SHA-256',
+                    challenge: crypto.createHash('sha256').update(`${voSalt3}1`).digest('hex'),
+                    maxnumber: 20,
+                    salt: voSalt3,
+                    signature: 'c'.repeat(64),
+                });
+                voCtrl.disconnect();
+                voCtrl.challengeValue = voChal3;
+                voEl.classList.add('liveux-captcha--verified');
+                voCtrl.connect();
+                assert.equal(voTok.value, '', 'Mismatched token from earlier inline challenge must be purged on reconnect');
+                assert.equal(voCtrl._inlineChallengeUsed, false, 'Fresh inline challenge C3 must not be burned by mismatched DOM token');
+                assert.equal(await voCtrl.solveAltcha(), true);
+            } finally {
+                voCtrl.disconnect();
+            }
+
+            // 2. Short-TTL (3s) remote ALTCHA token (_tokenExpiryLeadOverride === 0) survives disconnect -> connect, while submitted remote token is purged
+            const prevFetchShort = sandbox.fetch;
+            const shortEl = createEl(['liveux-captcha']);
+            const shortTok = createEl();
+            const shortCtrl = new sandbox.CaptchaController(shortEl);
+            try {
+                const shortSalt = `00112233445566778899aabb?expires=${Math.floor(Date.now() / 1000) + 3}&s=1&`;
+                sandbox.fetch = async () => ({
+                    ok: true,
+                    url: 'https://example.test/_captcha/altcha-challenge',
+                    headers: { get: (k) => (k === 'content-type' ? 'application/json' : null) },
+                    text: async () => JSON.stringify({
+                        algorithm: 'SHA-256',
+                        challenge: crypto.createHash('sha256').update(`${shortSalt}2`).digest('hex'),
+                        maxnumber: 10,
+                        salt: shortSalt,
+                        signature: 'd'.repeat(64),
+                    }),
+                });
+                shortCtrl.providerValue = 'altcha';
+                shortCtrl.modeValue = 'checkbox';
+                shortCtrl.hasChallengeUrlValue = true;
+                shortCtrl.challengeUrlValue = '/_captcha/altcha-challenge';
+                shortCtrl.hasChallengeValue = false;
+                shortCtrl.hasTokenInputTarget = true;
+                shortCtrl.tokenInputTarget = shortTok;
+                shortCtrl.connect();
+                assert.equal(await shortCtrl.solveAltcha(), true);
+                const shortSolved = shortTok.value;
+                assert.equal(shortCtrl._tokenExpiryLeadOverride, 0);
+                shortCtrl.disconnect();
+                shortCtrl.connect();
+                assert.equal(shortTok.value, shortSolved, 'Unsubmitted short-TTL (3s) remote token must survive DOM reparenting');
+                assert.equal(shortCtrl._tokenExpiryLeadOverride, 0);
+                // Once submitted, reparenting must purge the spent remote token
+                shortCtrl._onTurboSubmitStart({});
+                assert.equal(shortCtrl._solvedTokenSubmitted, true);
+                shortCtrl.disconnect();
+                shortCtrl.connect();
+                assert.equal(shortTok.value, '', 'Submitted remote ALTCHA token must be purged on reconnect');
+                assert.equal(shortCtrl._tokenExpiryLeadOverride, null, '#setToken("") must clear _tokenExpiryLeadOverride');
+            } finally {
+                shortCtrl.disconnect();
+                sandbox.fetch = prevFetchShort;
+            }
+
+            // 3. _pendingSubmitter cleared on formnovalidate skip and reset; late-mounted external <form id="..."> rebinds on liveux:captcha:reset
+            const lateForm = createEl();
+            lateForm.tagName = 'FORM';
+            lateForm.id = 'late-ext-form';
+            lateForm.isConnected = true;
+            const prevGetById = sandbox.document.getElementById;
+            let lateFormMounted = false;
+            const extEl = createEl(['liveux-captcha']);
+            const extTok = createEl();
+            extTok.setAttribute('form', 'late-ext-form');
+            const extCtrl = new sandbox.CaptchaController(extEl);
+            try {
+                sandbox.document.getElementById = (id) => (lateFormMounted && id === 'late-ext-form' ? lateForm : null);
+                extCtrl.providerValue = 'altcha';
+                extCtrl.modeValue = 'checkbox';
+                extCtrl.hasTokenInputTarget = true;
+                extCtrl.tokenInputTarget = extTok;
+                extCtrl.connect();
+                assert.equal(extCtrl._form, null);
+                extTok.value = 'to-be-reset';
+                lateFormMounted = true;
+                extCtrl._onReset({ target: lateForm });
+                assert.equal(extCtrl._form, lateForm, '_onReset must lazily rebind a late-mounted external <form id="...">');
+                assert.equal(extTok.value, '', '_onReset dispatched on late-mounted external form must reset the widget');
+
+                extCtrl._pendingAutoSubmit = true;
+                extCtrl._pendingSubmitter = { tagName: 'BUTTON', type: 'submit' };
+                extCtrl._onFormSubmit({
+                    defaultPrevented: false,
+                    submitter: { formNoValidate: true },
+                });
+                assert.equal(extCtrl._pendingAutoSubmit, false);
+                assert.equal(extCtrl._pendingSubmitter, null, 'formnovalidate skip must release _pendingSubmitter reference');
+            } finally {
+                extCtrl.disconnect();
+                sandbox.document.getElementById = prevGetById;
+            }
+
+            // 4. Turnstile theme="auto" OS matchMedia switch, _turnstileFailed guard, post-expiry theme drift remount, and post-cache observer revival
+            const prevMatchMedia = sandbox.matchMedia;
+            const prevTsTheme = sandbox.window.turnstile;
+            const tsThemeEl = createEl(['liveux-captcha']);
+            const tsThemeBox = createEl();
+            tsThemeBox.children = [];
+            tsThemeBox.replaceChildren = (...nodes) => {
+                tsThemeBox.children = nodes;
+            };
+            const tsThemeTok = createEl();
+            const tsThemeMsg = createEl();
+            const tsThemeCtrl = new sandbox.CaptchaController(tsThemeEl);
+            try {
+                let osDark = false;
+                let mediaListener = null;
+                sandbox.matchMedia = () => ({
+                    get matches() {
+                        return osDark;
+                    },
+                    addEventListener: (_ev, fn) => {
+                        mediaListener = fn;
+                    },
+                    removeEventListener: () => {
+                        mediaListener = null;
+                    },
+                });
+                const renderedThemes = [];
+                let lastCallbacks = null;
+                sandbox.window.turnstile = {
+                    render: (box, opts) => {
+                        renderedThemes.push({ theme: opts.theme, osDark });
+                        lastCallbacks = opts;
+                        box.children = [createEl()];
+                        return `wid-theme-${renderedThemes.length}`;
+                    },
+                    reset: () => {},
+                    remove: () => {},
+                };
+                tsThemeCtrl.providerValue = 'turnstile';
+                tsThemeCtrl.hasThemeValue = true;
+                tsThemeCtrl.themeValue = 'auto';
+                tsThemeCtrl.hasSiteKeyValue = true;
+                tsThemeCtrl.siteKeyValue = '1x00000000000000000000AA';
+                tsThemeCtrl.hasTurnstileBoxTarget = true;
+                tsThemeCtrl.turnstileBoxTarget = tsThemeBox;
+                tsThemeCtrl.hasTokenInputTarget = true;
+                tsThemeCtrl.tokenInputTarget = tsThemeTok;
+                tsThemeCtrl.hasMessageTarget = true;
+                tsThemeCtrl.messageTarget = tsThemeMsg;
+                tsThemeCtrl.turnstileErrorValue = 'Turnstile error';
+                tsThemeCtrl.connect();
+                await new Promise((r) => setTimeout(r, 10));
+                assert.equal(renderedThemes.length, 1);
+                assert.equal(typeof mediaListener, 'function');
+
+                // Unsolved OS dark-mode toggle re-renders Turnstile
+                osDark = true;
+                mediaListener();
+                await new Promise((r) => setTimeout(r, 10));
+                assert.equal(renderedThemes.length, 2, 'OS prefers-color-scheme change must re-render unsolved theme="auto" Turnstile');
+
+                // When _turnstileFailed is true, theme toggle must NOT wipe error alert or spam retries
+                lastCallbacks['error-callback']();
+                assert.equal(tsThemeCtrl._turnstileFailed, true);
+                assert.equal(tsThemeMsg.textContent, 'Turnstile error');
+                osDark = false;
+                mediaListener();
+                await new Promise((r) => setTimeout(r, 10));
+                assert.equal(renderedThemes.length, 2, '_turnstileFailed widget must not retry on theme change');
+                assert.equal(tsThemeMsg.textContent, 'Turnstile error');
+
+                // Solve in light mode, switch OS to dark while solved (kept), then expire -> must remount in dark mode
+                tsThemeCtrl.reset();
+                await new Promise((r) => setTimeout(r, 10));
+                assert.equal(renderedThemes.length, 3);
+                lastCallbacks.callback('valid-ts-tok');
+                assert.equal(tsThemeTok.value, 'valid-ts-tok');
+                osDark = true;
+                mediaListener();
+                await new Promise((r) => setTimeout(r, 10));
+                assert.equal(renderedThemes.length, 3, 'Solved Turnstile widget must not discard its token on theme switch');
+                lastCallbacks['expired-callback']();
+                await new Promise((r) => setTimeout(r, 10));
+                assert.equal(renderedThemes.length, 4, 'Expired Turnstile widget whose theme drifted while solved must re-render');
+
+                // Waking from turbo:before-cache via reset() (bfcache pageshow) must re-establish theme observer
+                tsThemeCtrl._onTurboBeforeCache();
+                assert.equal(mediaListener, null);
+                tsThemeCtrl.reset();
+                await new Promise((r) => setTimeout(r, 10));
+                assert.equal(typeof mediaListener, 'function', 'reset() after turbo:before-cache must restore theme observer');
+            } finally {
+                tsThemeCtrl.disconnect();
+                sandbox.matchMedia = prevMatchMedia;
+                sandbox.window.turnstile = prevTsTheme;
+            }
+
+            // 5. hasAttribute-only mock symmetry between readElementDataModel and elementHasDataModel
+            const hasOnlyMock = {
+                hasAttribute: (k) => k === 'data-model',
+            };
+            assert.equal(sandbox.readElementDataModel(hasOnlyMock), '');
+            assert.equal(sandbox.elementHasDataModel(hasOnlyMock), true);
+        }
+    }
+
+    // 3. CSP blob: worker block is isolated at the end of this VM context and memoized across solves
+    const salt = `aabbccddeeff001122334455?expires=${Math.floor(Date.now() / 1000) + 300}&s=1&`;
+    const cspEl = createEl(['liveux-captcha']);
+    const cspTok = createEl();
+    const cspCtrl = new sandbox.CaptchaController(cspEl);
+    cspCtrl.providerValue = 'altcha';
+    cspCtrl.modeValue = 'checkbox';
+    cspCtrl.hasChallengeUrlValue = false;
+    cspCtrl.hasChallengeValue = true;
+    cspCtrl.challengeValue = JSON.stringify({
+        algorithm: 'SHA-256',
+        challenge: crypto.createHash('sha256').update(`${salt}4`).digest('hex'),
+        maxnumber: 50,
+        salt,
+        signature: 'a'.repeat(64),
+    });
+    cspCtrl.hasTokenInputTarget = true;
+    cspCtrl.tokenInputTarget = cspTok;
+    cspCtrl.connect();
+    assert.equal(await cspCtrl.solveAltcha(), true);
+    assert.equal(sandbox._workerAttempts, 1);
+    cspCtrl.reset();
+    assert.equal(await cspCtrl.solveAltcha(), true);
+    assert.equal(sandbox._workerAttempts, 1);
+    cspCtrl.disconnect();
+});
+
+test('CaptchaController Web Worker PoW, Trusted Types blob URL scoping, and silent timeout memoization', async () => {
+    const transformed = sourceCode
+        .replace(/^import\s+\{\s*Controller\s*\}\s+from\s+['"]@hotwired\/stimulus['"];?\s*/m, '')
+        .replace(/^export\s+default\s+class\s+extends\s+Controller/m, 'class CaptchaController extends Controller')
+        .replace(/^export\s+/gm, '');
+
+    class MockTrustedScriptURL {
+        constructor(val) {
+            this._val = val;
+        }
+        toString() {
+            return this._val;
+        }
+    }
+
+    let workerMode = 'solve';
+    let workerConstructCount = 0;
+    let lastWorkerUrlArg = null;
+    let activePolicy = null;
+    let revokeShouldThrow = false;
+    let blobSeq = 0;
+
+    class WorkerUrl extends URL {
+        static createObjectURL(_blob) {
+            blobSeq += 1;
+            return `blob:https://example.test/pow-${blobSeq}`;
+        }
+        static revokeObjectURL(_u) {
+            if (revokeShouldThrow) {
+                throw new Error('revoke failed');
+            }
+        }
+    }
+
+    const sandbox = {
+        Controller: class BaseWorkerController {
+            constructor(el) {
+                this.element = el;
+            }
+        },
+        window: {
+            location: { href: 'https://example.test/form', origin: 'https://example.test' },
+            addEventListener: () => {},
+            removeEventListener: () => {},
+            trustedTypes: {
+                createPolicy: (_name, rules) => {
+                    activePolicy = {
+                        createScriptURL: (u) => new MockTrustedScriptURL(rules.createScriptURL(u)),
+                    };
+                    return activePolicy;
+                },
+            },
+        },
+        document: {
+            readyState: 'complete',
+            visibilityState: 'visible',
+            documentElement: { classList: { contains: () => false }, getAttribute: () => null },
+            addEventListener: () => {},
+            removeEventListener: () => {},
+            querySelectorAll: () => [],
+        },
+        location: { href: 'https://example.test/form', origin: 'https://example.test' },
+        Blob: class MockBlob {
+            constructor(parts, opts) {
+                this.parts = parts;
+                this.type = opts?.type || '';
+            }
+        },
+        URL: WorkerUrl,
+        Worker: class MockWorker {
+            constructor(scriptUrl) {
+                workerConstructCount += 1;
+                lastWorkerUrlArg = scriptUrl;
+                if (!(scriptUrl instanceof MockTrustedScriptURL)) {
+                    throw new TypeError('TrustedScriptURL required for Worker');
+                }
+                this.terminated = false;
+            }
+            postMessage(data) {
+                if (workerMode === 'silent-timeout') {
+                    return;
+                }
+                queueMicrotask(() => {
+                    if (this.terminated) {
+                        return;
+                    }
+                    this.onmessage?.({ data: { ready: true } });
+                    this.onmessage?.({ data: { progress: true } });
+                    let found = -1;
+                    for (let n = 0; n <= data.max; n += 1) {
+                        if (crypto.createHash('sha256').update(`${data.salt}${n}`).digest('hex') === data.challenge) {
+                            found = n;
+                            break;
+                        }
+                    }
+                    this.onmessage?.({ data: { found } });
+                });
+            }
+            terminate() {
+                this.terminated = true;
+            }
+        },
+        crypto: globalThis.crypto,
+        TextEncoder,
+        Uint8Array,
+        AbortController,
+        Event: class MockEvent {
+            constructor(type, init) {
+                this.type = type;
+                this.bubbles = Boolean(init?.bubbles);
+            }
+        },
+        CustomEvent: class MockCustomEvent {
+            constructor(type, init) {
+                this.type = type;
+                this.detail = init?.detail;
+            }
+        },
+        setTimeout: (fn, ms) => setTimeout(fn, ms === 1500 ? 15 : ms),
+        clearTimeout,
+        queueMicrotask,
+        Date,
+        Math,
+        JSON,
+        Number,
+        String,
+        Boolean,
+        Array,
+        Object,
+        Map,
+        Set,
+        WeakSet,
+        Promise,
+        RegExp,
+        Error,
+        TypeError,
+        btoa: (s) => Buffer.from(s, 'binary').toString('base64'),
+        atob: (s) => Buffer.from(s, 'base64').toString('binary'),
+    };
+    vm.createContext(sandbox);
+    vm.runInContext(`${transformed}\nthis.CaptchaController = CaptchaController;`, sandbox);
+
+    const makeEl = () => {
+        const attrs = new Map();
+        const classes = new Set(['liveux-captcha']);
+        return {
+            dataset: {},
+            classList: {
+                add: (...c) => c.forEach((x) => classes.add(x)),
+                remove: (...c) => c.forEach((x) => classes.delete(x)),
+                toggle: (c, f) => (f ? classes.add(c) : classes.delete(c)),
+                contains: (c) => classes.has(c),
+            },
+            setAttribute: (k, v) => attrs.set(k, String(v)),
+            getAttribute: (k) => (attrs.has(k) ? attrs.get(k) : null),
+            hasAttribute: (k) => attrs.has(k),
+            removeAttribute: (k) => attrs.delete(k),
+            addEventListener: () => {},
+            removeEventListener: () => {},
+            dispatchEvent: () => true,
+            closest: () => null,
+            value: '',
+        };
+    };
+
+    const makeChallenge = (num) => {
+        const s = `0123456789abcdef01234567?expires=${Math.floor(Date.now() / 1000) + 300}&s=1&`;
+        return JSON.stringify({
+            algorithm: 'SHA-256',
+            challenge: crypto.createHash('sha256').update(`${s}${num}`).digest('hex'),
+            maxnumber: 25,
+            salt: s,
+            signature: 'a'.repeat(64),
+        });
+    };
+
+    const el = makeEl();
+    const tok = makeEl();
+    const ctrl = new sandbox.CaptchaController(el);
+    try {
+        ctrl.providerValue = 'altcha';
+        ctrl.modeValue = 'checkbox';
+        ctrl.hasChallengeUrlValue = false;
+        ctrl.hasChallengeValue = true;
+        ctrl.challengeValue = makeChallenge(7);
+        ctrl.hasTokenInputTarget = true;
+        ctrl.tokenInputTarget = tok;
+        ctrl.connect();
+
+        // 1. Worker solve under Trusted Types + revokeObjectURL throwing inside finish()
+        revokeShouldThrow = true;
+        assert.equal(await ctrl.solveAltcha(), true, 'Web Worker PoW must succeed with TrustedScriptURL even if revokeObjectURL throws');
+        revokeShouldThrow = false;
+        assert.equal(workerConstructCount, 1);
+        assert.ok(lastWorkerUrlArg instanceof MockTrustedScriptURL);
+        const solvedJson = JSON.parse(Buffer.from(tok.value, 'base64').toString('utf8'));
+        assert.equal(solvedJson.number, 7);
+        assert.throws(
+            () => activePolicy.createScriptURL('blob:https://example.test/pow-1'),
+            /Blocked script URL/,
+            'Worker blob URL must be revoked from Trusted Types allowlist immediately after construction',
+        );
+
+        // 2. Two consecutive silent startup timeouts flip blobWorkerBlocked=true; third solve skips Worker construction
+        workerMode = 'silent-timeout';
+        ctrl.reset();
+        ctrl.challengeValue = makeChallenge(5);
+        ctrl.challengeValueChanged();
+        assert.equal(await ctrl.solveAltcha(), true, 'First silent worker timeout must fall back cleanly to main-thread PoW');
+        assert.equal(workerConstructCount, 2);
+
+        ctrl.reset();
+        ctrl.challengeValue = makeChallenge(6);
+        ctrl.challengeValueChanged();
+        assert.equal(await ctrl.solveAltcha(), true, 'Second silent worker timeout must fall back cleanly and memoize blobWorkerBlocked');
+        assert.equal(workerConstructCount, 3);
+
+        ctrl.reset();
+        ctrl.challengeValue = makeChallenge(8);
+        ctrl.challengeValueChanged();
+        assert.equal(await ctrl.solveAltcha(), true, 'Third solve after 2 silent timeouts must skip Worker construction');
+        assert.equal(workerConstructCount, 3, 'Worker must not be constructed once silentWorkerTimeouts >= 2');
+    } finally {
+        ctrl.disconnect();
     }
 });

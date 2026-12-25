@@ -5237,9 +5237,10 @@ final class CaptchaTypeTest extends TestCase
     public function testInheritDataLateChildAndDeleteEmptyPatchOmission(): void
     {
         $settings = new CaptchaSettings(provider: CaptchaProvider::ALTCHA, altchaDifficulty: 5000, enabledForms: ['contact'], honeypotEnabled: true);
+        $altcha = new AltchaService('inherit-delete-audit-secret', new ArrayAdapter(), 600);
         $verifier = new CaptchaVerifier(
             new StaticCaptchaSettingsProvider($settings),
-            new AltchaService('inherit-delete-audit-secret', new ArrayAdapter(), 600),
+            $altcha,
             new TurnstileService(new MockHttpClient()),
         );
         $requestStack = new RequestStack();
@@ -5306,6 +5307,161 @@ final class CaptchaTypeTest extends TestCase
         /** @var array{items: array<array-key, array<string, mixed>>} $postData */
         $postData = $postForm->getData();
         self::assertCount(1, $postData['items'], 'delete_empty must still remove client-submitted empty rows.');
+
+        // 4. Object/DTO-backed PATCH form with uninitialized inherit_data child (write-only setter, no getter on DTO) still runs PRE_SET_DATA via getViewData() fallback
+        $dto = new class {
+            public string $name = 'original';
+
+            public function setSub(mixed $value): void
+            {
+            }
+        };
+        $dtoPatchForm = $factory->createBuilder(FormType::class, $dto, ['method' => 'PATCH'])
+            ->add('name', TextType::class)
+            ->add('wrapper', FormType::class, ['inherit_data' => true])
+            ->getForm();
+        $dtoPatchForm->get('wrapper')->add('sub', $subType::class, ['by_reference' => false]);
+        $dtoPatchForm->submit(['name' => 'patched'], false);
+        self::assertTrue($dtoPatchForm->get('wrapper')->get('sub')->has('captcha'), 'getViewData() fallback must initialize inherit_data child when mapDataToForms() throws NoSuchPropertyException.');
+        self::assertFalse($dtoPatchForm->isValid(), 'Object-backed PATCH form with late inherit_data CaptchaType must fail closed.');
+
+        // 5. Late inherit_data child added during FormEvents::SUBMIT on PATCH (when wrapper was omitted and an earlier disabled CaptchaType sibling short-circuited PRE_SUBMIT) still fails closed in POST_SUBMIT
+        $submitAddedForm = $factory->createBuilder(FormType::class, null, ['method' => 'PATCH'])
+            ->add('name', TextType::class)
+            ->add('opt_captcha', CaptchaType::class, ['form_code' => 'disabled_code'])
+            ->add('wrapper', FormType::class, ['inherit_data' => true])
+            ->addEventListener(\Symfony\Component\Form\FormEvents::SUBMIT, static function (\Symfony\Component\Form\FormEvent $e) use ($subType): void {
+                $e->getForm()->get('wrapper')->add('sub', $subType::class, ['mapped' => false]);
+            })
+            ->getForm();
+        $submitAddedForm->submit(['name' => 'submitted', 'opt_captcha' => ''], false);
+        self::assertTrue($submitAddedForm->get('wrapper')->get('sub')->has('captcha'));
+        self::assertFalse($submitAddedForm->isValid(), 'enforceUnsubmittedEnabledCaptchaDescendants() must initialize late inherit_data children even when PRE_SUBMIT short-circuited on a sibling.');
+
+        // 6. TransformationFailedException thrown at SUBMIT priority 50 drains temporary delete_empty markers in POST_SUBMIT priority 1024
+        $txFailForm = $factory->createBuilder(FormType::class, ['bio' => 'old', 'items' => [['note' => '']]], ['method' => 'PATCH'])
+            ->add('bio', TextType::class)
+            ->add(
+                $factory->createNamedBuilder('items', \Symfony\Component\Form\Extension\Core\Type\CollectionType::class, [['note' => '']], [
+                    'entry_type' => $optEntry::class,
+                    'allow_add' => true,
+                    'allow_delete' => true,
+                    'delete_empty' => true,
+                ])->addEventListener(\Symfony\Component\Form\FormEvents::SUBMIT, static function (): void {
+                    throw new \Symfony\Component\Form\Exception\TransformationFailedException('Simulated priority-50 transformer failure.');
+                }, 50),
+            )
+            ->getForm();
+        $txFailForm->submit(['bio' => 'new'], false);
+        self::assertFalse($txFailForm->get('items')->isSynchronized());
+        self::assertSame([], iterator_to_array($txFailForm->get('items')->get('0')->getErrors(true)), 'Temporary delete_empty markers must be drained when SUBMIT priority 50 throws TransformationFailedException.');
+
+        // 7. allow_delete: false + delete_empty: true collection with [null] initial slot keeps untouched slot on omitted PATCH
+        $nullSlotForm = $factory->createBuilder(FormType::class, ['bio' => 'old', 'items' => [null]], ['method' => 'PATCH'])
+            ->add('bio', TextType::class)
+            ->add('items', \Symfony\Component\Form\Extension\Core\Type\CollectionType::class, [
+                'entry_type' => $optEntry::class,
+                'allow_add' => false,
+                'allow_delete' => false,
+                'delete_empty' => true,
+            ])
+            ->getForm();
+        $nullSlotForm->submit(['bio' => 'new'], false);
+        self::assertTrue($nullSlotForm->isValid());
+        /** @var array{items: array<int, mixed>} $nullSlotData */
+        $nullSlotData = $nullSlotForm->getData();
+        self::assertCount(1, $nullSlotData['items'], 'Omitted allow_delete: false + delete_empty collection must preserve untouched [null] slots on PATCH.');
+        self::assertSame([], iterator_to_array($nullSlotForm->get('items')->get('0')->getErrors(true)));
+
+        // 8. keep_as_list: true entry rename ('1' -> '0') updates _liveux_captcha_checked for fresh resetForm() instances, and finishView() enforces empty value
+        $valueMutatingExt = new class extends \Symfony\Component\Form\AbstractTypeExtension {
+            public static function getExtendedTypes(): iterable
+            {
+                yield CaptchaType::class;
+            }
+
+            public function buildView(\Symfony\Component\Form\FormView $view, \Symfony\Component\Form\FormInterface $form, array $options): void
+            {
+                if (($view->vars['captcha_token_used'] ?? false) === true) {
+                    $view->vars['value'] = 'reinjected-spent-token';
+                }
+            }
+        };
+        $req = new Request();
+        $requestStack->push($req);
+        try {
+            $contactEntry = new class extends \Symfony\Component\Form\AbstractType {
+                public function buildForm(\Symfony\Component\Form\FormBuilderInterface $builder, array $options): void
+                {
+                    $builder
+                        ->add('title', TextType::class)
+                        ->add('captcha', CaptchaType::class, ['form_code' => 'contact']);
+                }
+            };
+            $keepFactory = Forms::createFormFactoryBuilder()
+                ->addExtension(new PreloadedExtension([new CaptchaType($verifier, $requestStack), $contactEntry], [CaptchaType::class => [$valueMutatingExt]]))
+                ->addTypeExtension(new CaptchaFormTypeExtension(requestStack: $requestStack, captchaVerifier: $verifier))
+                ->getFormFactory();
+
+            $solved = $this->solveChallenge($altcha->createChallenge(5000, 'contact'));
+            self::assertNotNull($solved);
+
+            $orderSubmit = $keepFactory->createNamedBuilder('order', FormType::class, ['items' => [['title' => 'A'], ['title' => 'B']]])
+                ->add('items', \Symfony\Component\Form\Extension\Core\Type\CollectionType::class, [
+                    'entry_type' => $contactEntry::class,
+                    'allow_add' => true,
+                    'allow_delete' => true,
+                    'keep_as_list' => true,
+                ])
+                ->getForm();
+            $orderSubmit->submit(['items' => ['1' => ['title' => 'B-saved', 'captcha' => $solved]]]);
+            self::assertTrue($orderSubmit->isValid());
+
+            $freshResetOrder = $keepFactory->createNamedBuilder('order', FormType::class, ['items' => [['title' => 'B-saved']]])
+                ->add('items', \Symfony\Component\Form\Extension\Core\Type\CollectionType::class, [
+                    'entry_type' => $contactEntry::class,
+                    'allow_add' => true,
+                    'allow_delete' => true,
+                    'keep_as_list' => true,
+                ])
+                ->getForm();
+            $freshView = $freshResetOrder->createView();
+            self::assertTrue($freshView['items']['0']['captcha']->vars['captcha_token_used'], 'Renamed keep_as_list index 0 must be marked checked on fresh resetForm() instances.');
+            self::assertSame('', $freshView['items']['0']['captcha']->vars['value'], 'finishView() must guarantee spent token value stays empty.');
+        } finally {
+            $requestStack->pop();
+        }
+
+        // 9. Concrete LiveComponent subclass shadowing a private $form property still resolves ComponentWithFormTrait's declaring class property
+        $shadowComp = new ShadowedConcreteLiveFormComponentStub();
+        $liveReq = new Request();
+        $liveForm = $factory->createNamedBuilder('contact', FormType::class)
+            ->add('captcha', CaptchaType::class, ['form_code' => 'contact'])
+            ->getForm();
+        $shadowComp->bindTraitForm($liveForm);
+        self::assertSame('unrelated-shadowed-prop', $shadowComp->readShadow());
+        self::assertTrue($shadowComp->readTraitState());
+        $mounted = new class($shadowComp) {
+            public function __construct(private readonly object $comp)
+            {
+            }
+
+            public function getComponent(): object
+            {
+                return $this->comp;
+            }
+        };
+        $liveReq->attributes->set('_mounted_component', $mounted);
+        $requestStack->push($liveReq);
+        try {
+            $captchaTypeService = new CaptchaType($verifier, $requestStack);
+            self::assertTrue(
+                $captchaTypeService->isLiveComponentRootForm($liveForm),
+                'ComponentWithFormTrait private $form must be read from submitFormOnRender() declaring class even when shadowed in a subclass.',
+            );
+        } finally {
+            $requestStack->pop();
+        }
     }
 
     /**
@@ -5326,5 +5482,46 @@ final class CaptchaTypeTest extends TestCase
         }
 
         return null;
+    }
+}
+
+abstract class AbstractBaseLiveFormComponentStub
+{
+    /** @var array<string, mixed> */
+    private array $formValues = [];
+    private bool $isValidated = false;
+    private ?\Symfony\Component\Form\FormInterface $form = null;
+    private ?\Symfony\Component\Form\FormView $formView = null;
+
+    public function bindTraitForm(\Symfony\Component\Form\FormInterface $f, ?\Symfony\Component\Form\FormView $v = null): void
+    {
+        $this->form = $f;
+        $this->formValues = [];
+        $this->isValidated = false;
+        $this->formView = $v;
+    }
+
+    public function readTraitState(): bool
+    {
+        return $this->form !== null || $this->isValidated || $this->formValues !== [] || $this->formView !== null;
+    }
+
+    public function submitFormOnRender(): void
+    {
+    }
+
+    public function getFormName(): string
+    {
+        return 'contact';
+    }
+}
+
+final class ShadowedConcreteLiveFormComponentStub extends AbstractBaseLiveFormComponentStub
+{
+    private string $form = 'unrelated-shadowed-prop';
+
+    public function readShadow(): string
+    {
+        return $this->form;
     }
 }

@@ -17,6 +17,7 @@ use Symfony\Component\Console\Input\InputOption;
 use Symfony\Component\Console\Output\OutputInterface;
 use Symfony\Component\Console\Style\SymfonyStyle;
 use Symfony\Component\Routing\Exception\ExceptionInterface;
+use Symfony\Component\Routing\Exception\MissingMandatoryParametersException;
 use Symfony\Component\Routing\Exception\RouteNotFoundException;
 use Symfony\Component\Routing\Generator\UrlGeneratorInterface;
 
@@ -29,6 +30,8 @@ final class DoctorCommand extends Command
     private readonly bool $inlineChallenge;
     private readonly string $defaultMode;
     private readonly string $defaultSkin;
+    private readonly string $rawTokenField;
+    private readonly string $rawHoneypotField;
 
     /**
      * @var list<array{route: string, formCode: string}>
@@ -53,13 +56,18 @@ final class DoctorCommand extends Command
         private readonly bool $hasRateLimiter = false,
         private readonly ?TurnstileService $turnstileService = null,
         array $loginRoutes = [],
+        ?string $tokenField = '_captcha_token',
+        ?string $honeypotField = '_hp_website',
     ) {
         $this->inlineChallenge = $inlineChallenge ?? true;
         $cleanMode = strtolower(trim((string) $defaultMode));
         $this->defaultMode = in_array($cleanMode, ['checkbox', 'compact', 'auto', 'invisible'], true) ? $cleanMode : 'checkbox';
         $cleanSkin = strtolower(trim((string) $defaultSkin));
         $this->defaultSkin = in_array($cleanSkin, ['default', 'shadcn', 'bootstrap', 'minimal', 'unstyled'], true) ? $cleanSkin : 'default';
+        $this->rawTokenField = trim((string) $tokenField);
+        $this->rawHoneypotField = trim((string) $honeypotField);
         $loginEntries = [];
+        $seenExactEntries = [];
         $invalidRouteKeys = [];
         foreach ($loginRoutes as $route => $formCode) {
             if (!is_string($route)) {
@@ -74,9 +82,15 @@ final class DoctorCommand extends Command
                 $invalidRouteKeys[] = $cleanRoute;
                 continue;
             }
+            $cleanCode = is_string($formCode) ? trim($formCode) : '';
+            $exactKey = $cleanRoute . "\0" . $cleanCode;
+            if (isset($seenExactEntries[$exactKey])) {
+                continue;
+            }
+            $seenExactEntries[$exactKey] = true;
             $loginEntries[] = [
                 'route' => $cleanRoute,
-                'formCode' => is_string($formCode) ? trim($formCode) : '',
+                'formCode' => $cleanCode,
             ];
         }
         $this->loginRoutes = $loginEntries;
@@ -106,14 +120,25 @@ final class DoctorCommand extends Command
 
         $challengeRoute = 'not mounted (optional when inline_challenge is enabled)';
         $routeMounted = false;
+        $routeGenerationError = null;
         if ($this->urlGenerator !== null) {
             try {
                 $challengeRoute = $this->urlGenerator->generate('liveux_captcha_altcha_challenge');
                 $routeMounted = true;
             } catch (RouteNotFoundException) {
-            } catch (ExceptionInterface) {
-                $challengeRoute = 'mounted (parameterized route prefix)';
+            } catch (MissingMandatoryParametersException $e) {
+                $missingNonLocale = array_values(array_diff($e->getMissingParameters(), ['_locale']));
                 $routeMounted = true;
+                if ($missingNonLocale === []) {
+                    $challengeRoute = 'mounted (parameterized route prefix)';
+                } else {
+                    $challengeRoute = sprintf('mounted (missing mandatory parameters: %s)', implode(', ', $missingNonLocale));
+                    $routeGenerationError = $e->getMessage();
+                }
+            } catch (ExceptionInterface $e) {
+                $challengeRoute = sprintf('mounted (invalid route parameters: %s)', $e->getMessage());
+                $routeMounted = true;
+                $routeGenerationError = $e->getMessage();
             } catch (\Throwable $e) {
                 $challengeRoute = sprintf('error (%s)', $e->getMessage());
             }
@@ -231,6 +256,12 @@ final class DoctorCommand extends Command
             }
         }
 
+        $fieldErrors = $this->validateFieldConfiguration();
+        foreach ($fieldErrors as $fieldError) {
+            $io->error($fieldError);
+            $hasError = true;
+        }
+
         if ($routeMounted && !$this->hasRateLimiter) {
             $io->note('ALTCHA challenge route is mounted without a rate_limiter. Configure liveux_captcha.rate_limiter to protect against challenge floods.');
         }
@@ -241,6 +272,13 @@ final class DoctorCommand extends Command
                 $hasError = true;
             } else {
                 $io->note('altcha.inline_challenge is disabled and the "liveux_captcha_altcha_challenge" route is not mounted (only required when provider is "altcha").');
+            }
+        } elseif (!$this->inlineChallenge && $routeGenerationError !== null) {
+            if ($settings->provider === CaptchaProvider::ALTCHA) {
+                $io->error(sprintf('altcha.inline_challenge is disabled, and the "liveux_captcha_altcha_challenge" route cannot be generated without extra parameters: %s', $routeGenerationError));
+                $hasError = true;
+            } else {
+                $io->warning(sprintf('The "liveux_captcha_altcha_challenge" route requires extra parameters (%s) and will fail if provider is switched to "altcha".', $routeGenerationError));
             }
         }
 
@@ -284,6 +322,30 @@ final class DoctorCommand extends Command
         }
 
         return $hasError ? Command::FAILURE : Command::SUCCESS;
+    }
+
+    /**
+     * @return list<string>
+     */
+    private function validateFieldConfiguration(): array
+    {
+        $errors = [];
+        $validToken = $this->rawTokenField !== '' && preg_match('/^[a-zA-Z0-9_-]{1,64}\z/', $this->rawTokenField) === 1;
+        $validHoneypot = $this->rawHoneypotField !== '' && preg_match('/^[a-zA-Z0-9_-]{1,64}\z/', $this->rawHoneypotField) === 1;
+
+        if (!$validToken) {
+            $errors[] = sprintf('Invalid token_field "%s": must contain 1 to 64 alphanumeric, underscore, or hyphen characters.', $this->rawTokenField);
+        }
+        if (!$validHoneypot) {
+            $errors[] = sprintf('Invalid honeypot_field "%s": must contain 1 to 64 alphanumeric, underscore, or hyphen characters.', $this->rawHoneypotField);
+        } elseif (strtolower($this->rawHoneypotField) === 'cf-turnstile-response') {
+            $errors[] = 'Invalid honeypot_field "cf-turnstile-response": reserved by Cloudflare Turnstile for solved tokens.';
+        }
+        if ($validToken && $validHoneypot && $this->rawTokenField === $this->rawHoneypotField) {
+            $errors[] = sprintf('Invalid field configuration: token_field and honeypot_field must not both be "%s".', $this->rawTokenField);
+        }
+
+        return $errors;
     }
 
     /**

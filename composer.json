@@ -47,7 +47,8 @@
         "symfony/stimulus-bundle": "^2.20|^3.0",
         "symfony/translation-contracts": "^3.5",
         "symfony/twig-bundle": "^6.4|^7.0|^8.0",
-        "symfony/ux-twig-component": "^2.20|^3.0"
+        "symfony/ux-twig-component": "^2.25.1|^3.0",
+        "twig/twig": "^3.14|^4.0"
     },
     "suggest": {
         "ext-intl": "Required for internationalized (IDN) Turnstile allowed_hostnames validation and punycode conversion",
@@ -64,7 +65,7 @@
         "symfony/webpack-encore-bundle": "Supported alternative to AssetMapper for Webpack Encore + @symfony/stimulus-bridge builds"
     },
     "require-dev": {
-        "friendsofphp/php-cs-fixer": "^3.64",
+        "friendsofphp/php-cs-fixer": "^3.80",
         "phpstan/phpstan": "^2.0",
         "phpunit/phpunit": "^11.0|^12.0|^13.0",
         "symfony/asset-mapper": "^6.4|^7.0|^8.0",

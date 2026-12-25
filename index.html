@@ -711,7 +711,7 @@
         <span>$ composer require liveux/captcha-bundle</span>
       </button>
       <button type="button" class="btn btn--sm" id="langToggleBtn">TR / EN</button>
-      <button type="button" class="btn btn--sm" id="themeToggleBtn">Dark Mode</button>
+      <button type="button" class="btn btn--sm" id="themeToggleBtn" aria-pressed="false">Dark Mode</button>
       <a class="btn btn--sm" href="https://github.com/LiveUX/CaptchaBundle#readme" target="_blank" rel="noopener">Docs</a>
       <a class="btn btn--sm btn--primary" href="https://github.com/LiveUX/CaptchaBundle" target="_blank" rel="noopener">GitHub</a>
     </div>
@@ -727,20 +727,20 @@
       <div class="panel-body">
         <div class="field">
           <div class="field-label"><span data-i18n="providerLabel">Provider</span></div>
-          <div class="seg" id="providerSeg">
-            <button type="button" data-provider="altcha" class="active">ALTCHA</button>
-            <button type="button" data-provider="turnstile">Turnstile</button>
-            <button type="button" data-provider="disabled">Disabled</button>
+          <div class="seg" id="providerSeg" role="group" aria-label="Provider">
+            <button type="button" data-provider="altcha" class="active" aria-pressed="true">ALTCHA</button>
+            <button type="button" data-provider="turnstile" aria-pressed="false">Turnstile</button>
+            <button type="button" data-provider="disabled" aria-pressed="false">Disabled</button>
           </div>
         </div>
 
         <div class="field" id="modeField">
           <div class="field-label"><span data-i18n="modeLabel">Widget Mode</span></div>
-          <div class="seg seg--4" id="modeSeg">
-            <button type="button" data-mode="checkbox" class="active">checkbox</button>
-            <button type="button" data-mode="compact">compact</button>
-            <button type="button" data-mode="auto">auto</button>
-            <button type="button" data-mode="invisible">invisible</button>
+          <div class="seg seg--4" id="modeSeg" role="group" aria-label="Widget Mode">
+            <button type="button" data-mode="checkbox" class="active" aria-pressed="true">checkbox</button>
+            <button type="button" data-mode="compact" aria-pressed="false">compact</button>
+            <button type="button" data-mode="auto" aria-pressed="false">auto</button>
+            <button type="button" data-mode="invisible" aria-pressed="false">invisible</button>
           </div>
         </div>
 
@@ -847,7 +847,7 @@
           </div>
 
           <div class="form-row">
-            <span class="form-row-label" data-i18n="captchaRowLabel">Security</span>
+            <span class="form-row-label" id="captchaRowLbl" data-i18n="captchaRowLabel">Security</span>
             <div>
               <input type="hidden" id="captchaTokenInput" name="_captcha_token" value="" autocomplete="off" />
               <div id="widgetMount"></div>
@@ -900,10 +900,10 @@
         </div>
 
         <div class="field-label"><span data-i18n="codeLabel">Generated Symfony Code</span></div>
-        <div class="code-tabs" id="codeTabs">
-          <button type="button" data-tab="twig" class="active">Twig Component</button>
-          <button type="button" data-tab="form">FormType</button>
-          <button type="button" data-tab="yaml">YAML Config</button>
+        <div class="code-tabs" id="codeTabs" role="group" aria-label="Generated Symfony Code">
+          <button type="button" data-tab="twig" class="active" aria-pressed="true">Twig Component</button>
+          <button type="button" data-tab="form" aria-pressed="false">FormType</button>
+          <button type="button" data-tab="yaml" aria-pressed="false">YAML Config</button>
         </div>
         <div class="code-box">
           <button type="button" class="code-copy" id="copyCodeBtn" data-i18n="copyBtn">Copy</button>
@@ -970,6 +970,8 @@
           altchaStatusLoading: 'Running SHA-256 Web Worker',
           altchaVerified: 'Verified',
           altchaStatusVerified: 'Security check complete',
+          altchaError: 'Verification failed - Try again',
+          altchaStatusError: 'Connection or verification error',
           altchaMissing: 'Please complete the security verification.',
           tsLoading: 'Loading Cloudflare Turnstile...',
           tsError: 'Turnstile widget failed to load (blocked by browser or test fail key).',
@@ -1027,6 +1029,8 @@
           altchaStatusLoading: 'SHA-256 Web Worker çalışıyor',
           altchaVerified: 'Doğrulandı',
           altchaStatusVerified: 'Güvenlik kontrolü tamam',
+          altchaError: 'Doğrulama başarısız - Tekrar deneyin',
+          altchaStatusError: 'Bağlantı veya doğrulama hatası',
           altchaMissing: 'Lütfen güvenlik doğrulamasını tamamlayınız.',
           tsLoading: 'Cloudflare Turnstile yükleniyor...',
           tsError: 'Turnstile yüklenemedi veya hata test anahtarı tetiklendi.',
@@ -1317,7 +1321,7 @@
             }
             if (eq) return start + i;
           }
-          if ((start / batch) % 8 === 0) await new Promise((r) => setTimeout(r, 0));
+          if (start > 0 && (start / batch) % 8 === 0) await new Promise((r) => setTimeout(r, 0));
         }
         return -1;
       }
@@ -1462,8 +1466,12 @@
 
       // Cloudflare Turnstile loader
       let turnstilePromise = null;
+      function getTurnstileGlobal() {
+        return window.turnstile && typeof window.turnstile.render === 'function' ? window.turnstile : null;
+      }
       function loadTurnstile() {
-        if (window.turnstile) return Promise.resolve(window.turnstile);
+        const existing = getTurnstileGlobal();
+        if (existing) return Promise.resolve(existing);
         if (turnstilePromise) return turnstilePromise;
         let settledRejected = false;
         let settledResolved = false;
@@ -1482,12 +1490,13 @@
           const watchdog = setTimeout(() => fail(new Error('Load timeout')), 15000);
           s.onload = () => {
             if (settled) return;
-            if (window.turnstile) {
+            const api = getTurnstileGlobal();
+            if (api) {
               settled = true;
               settledResolved = true;
               clearTimeout(watchdog);
               turnstilePromise = null;
-              resolve(window.turnstile);
+              resolve(api);
             } else {
               fail(new Error('No turnstile'));
             }
@@ -1561,6 +1570,8 @@
         root.className = classes;
         root.dataset.liveuxTheme = state.theme;
         root.id = 'altchaRoot';
+        root.setAttribute('role', 'group');
+        root.setAttribute('aria-labelledby', 'captchaRowLbl');
 
         const btn = document.createElement('button');
         btn.type = 'button';
@@ -1690,7 +1701,7 @@
             } catch {
               if (!isCancelled()) {
                 $('captchaTokenInput').value = '';
-                setVisual('error', t('altchaIdle'), t('altchaMissing'));
+                setVisual('error', t('altchaError'), t('altchaStatusError'));
               }
               return false;
             } finally {
@@ -1729,8 +1740,11 @@
         $('honeypotHint').textContent = '';
         hideAlert();
 
-        if (state.turnstileWidgetId !== null && window.turnstile) {
-          try { window.turnstile.remove(state.turnstileWidgetId); } catch {}
+        const tsGlobal = getTurnstileGlobal();
+        if (state.turnstileWidgetId !== null && tsGlobal && typeof tsGlobal.remove === 'function') {
+          try { tsGlobal.remove(state.turnstileWidgetId); } catch {}
+          state.turnstileWidgetId = null;
+        } else {
           state.turnstileWidgetId = null;
         }
 
@@ -1755,6 +1769,8 @@
           root.dataset.liveuxTheme = state.theme;
           root.setAttribute('data-liveux--captcha-turnstile-size-value', state.tsSize);
           root.id = 'turnstileRoot';
+          root.setAttribute('role', 'group');
+          root.setAttribute('aria-labelledby', 'captchaRowLbl');
 
           const box = document.createElement('div');
           box.className = 'liveux-captcha__turnstile';
@@ -1762,7 +1778,18 @@
           loading.className = 'liveux-captcha__turnstile-loading';
           loading.textContent = t('tsLoading');
           box.appendChild(loading);
-          root.appendChild(box);
+
+          const msgEl = document.createElement('p');
+          msgEl.className = 'liveux-captcha__message';
+          msgEl.setAttribute('role', 'alert');
+          msgEl.hidden = true;
+          const setTsMsg = (txt) => {
+            msgEl.textContent = txt;
+            msgEl.hidden = txt === '';
+          };
+          root._setMessage = setTsMsg;
+
+          root.append(box, msgEl);
           mount.appendChild(root);
 
           try {
@@ -1786,6 +1813,7 @@
                   return;
                 }
                 root.classList.remove('liveux-captcha--error');
+                setTsMsg('');
                 root.classList.add('liveux-captcha--verified');
                 state.lastPayload = token;
                 $('captchaTokenInput').value = token;
@@ -1813,6 +1841,7 @@
                 if (seq !== mountSeq || !box.isConnected) return;
                 root.classList.remove('liveux-captcha--verified');
                 root.classList.add('liveux-captcha--error');
+                setTsMsg(t('tsError'));
                 state.lastPayload = null;
                 $('captchaTokenInput').value = '';
                 $('payloadPreview').style.display = 'none';
@@ -1831,6 +1860,7 @@
           } catch {
             if (seq !== mountSeq || !box.isConnected) return;
             root.classList.add('liveux-captcha--error');
+            setTsMsg('');
             const p = document.createElement('p');
             p.className = 'liveux-captcha__turnstile-error';
             p.setAttribute('role', 'alert');
@@ -1918,7 +1948,12 @@
               altchaRoot._setVisual('error', t('altchaIdle'), t('altchaMissing'));
             }
             const tsRoot = $('turnstileRoot');
-            if (tsRoot) tsRoot.classList.add('liveux-captcha--error');
+            if (tsRoot) {
+              tsRoot.classList.add('liveux-captcha--error');
+              if (tsRoot._setMessage && !tsRoot.querySelector('.liveux-captcha__turnstile-error')) {
+                tsRoot._setMessage(t('altchaMissing'));
+              }
+            }
           }
           showAlert('err', t('alertMissing'));
           addLog(false, overrideScope, state.provider, 'token_missing', 'Client submit guard + server rejected empty token', dt);
@@ -1930,6 +1965,13 @@
           if (seq !== mountSeq) return;
           const dt = performance.now() - started;
           if (!result.ok) {
+            if (overrideToken === null) {
+              $('captchaTokenInput').value = '';
+              const altchaRoot = $('altchaRoot');
+              if (altchaRoot && altchaRoot._setVisual) {
+                altchaRoot._setVisual('error', t('altchaError'), t('altchaStatusError'));
+              }
+            }
             const msg = result.reason === 'replay_blocked'
               ? t('alertReplay')
               : result.reason === 'scope_mismatch'
@@ -1971,6 +2013,7 @@
         $('themeToggleBtn').textContent = state.theme === 'light'
           ? (state.lang === 'tr' ? 'Koyu Tema' : 'Dark Mode')
           : (state.lang === 'tr' ? 'Açık Tema' : 'Light Mode');
+        $('themeToggleBtn').setAttribute('aria-pressed', state.theme === 'dark' ? 'true' : 'false');
       }
 
       // Wire Controls
@@ -1978,7 +2021,10 @@
         const btn = e.target.closest('button[data-provider]');
         if (!btn) return;
         state.provider = btn.dataset.provider;
-        $('providerSeg').querySelectorAll('button').forEach((b) => b.classList.toggle('active', b === btn));
+        $('providerSeg').querySelectorAll('button').forEach((b) => {
+          b.classList.toggle('active', b === btn);
+          b.setAttribute('aria-pressed', b === btn ? 'true' : 'false');
+        });
         $('modeField').style.display = state.provider === 'disabled' ? 'none' : 'block';
         $('altchaOptions').style.display = state.provider === 'altcha' ? 'block' : 'none';
         $('turnstileOptions').style.display = state.provider === 'turnstile' ? 'block' : 'none';
@@ -1989,7 +2035,10 @@
         const btn = e.target.closest('button[data-mode]');
         if (!btn) return;
         state.mode = btn.dataset.mode;
-        $('modeSeg').querySelectorAll('button').forEach((b) => b.classList.toggle('active', b === btn));
+        $('modeSeg').querySelectorAll('button').forEach((b) => {
+          b.classList.toggle('active', b === btn);
+          b.setAttribute('aria-pressed', b === btn ? 'true' : 'false');
+        });
         void mountWidget();
       });
 
@@ -2056,7 +2105,10 @@
         const btn = e.target.closest('button[data-tab]');
         if (!btn) return;
         state.codeTab = btn.dataset.tab;
-        $('codeTabs').querySelectorAll('button').forEach((b) => b.classList.toggle('active', b === btn));
+        $('codeTabs').querySelectorAll('button').forEach((b) => {
+          b.classList.toggle('active', b === btn);
+          b.setAttribute('aria-pressed', b === btn ? 'true' : 'false');
+        });
         updateBadgesAndCode();
       });
 
@@ -2130,32 +2182,34 @@
         $('liveux_hp_login').value = '';
       });
 
+      let replaySimInFlight = false;
       $('simReplayBtn').addEventListener('click', async () => {
-        if (state.provider === 'disabled') {
-          await handleVerifySubmit('login', '');
-          return;
-        }
-        const token = $('captchaTokenInput').value.trim() || state.lastPayload || '';
-        if (!token) {
-          showAlert('warn', t('alertNeedToken'));
-          return;
-        }
-        const seq = mountSeq;
-        let sigKey = state.provider === 'turnstile' ? `turnstile:${seq}:${token}` : token;
-        if (state.provider !== 'turnstile') {
-          try {
-            const decoded = JSON.parse(atob(token));
-            if (decoded && typeof decoded.signature === 'string') {
-              sigKey = decoded.signature;
-            }
-          } catch {}
-        }
-        // First call consumes it if not yet consumed; second call demonstrates replay rejection
-        if (!state.usedSignatures.has(sigKey)) {
+        if (replaySimInFlight) return;
+        replaySimInFlight = true;
+        try {
+          if (state.provider === 'disabled') {
+            await handleVerifySubmit('login', '');
+            return;
+          }
+          const token = $('captchaTokenInput').value.trim() || state.lastPayload || '';
+          if (!token) {
+            showAlert('warn', t('alertNeedToken'));
+            return;
+          }
+          const seq = mountSeq;
+          let sigKey = state.provider === 'turnstile' ? `turnstile:${seq}:${token}` : token;
+          if (state.provider !== 'turnstile') {
+            try {
+              const decoded = JSON.parse(atob(token));
+              if (decoded && typeof decoded.signature === 'string') sigKey = decoded.signature;
+            } catch {}
+          }
+          if (!state.usedSignatures.has(sigKey)) await handleVerifySubmit('login', token);
+          if (seq !== mountSeq) return;
           await handleVerifySubmit('login', token);
+        } finally {
+          replaySimInFlight = false;
         }
-        if (seq !== mountSeq) return;
-        await handleVerifySubmit('login', token);
       });
 
       $('simCrossFormBtn').addEventListener('click', async () => {

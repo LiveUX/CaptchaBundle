@@ -43,7 +43,9 @@ return static function (ContainerConfigurator $container): void {
     $services->set(CaptchaWidget::class)
         ->share(false)
         ->arg('$urlGenerator', service('router')->nullOnInvalid())
-        ->arg('$logger', service('logger')->nullOnInvalid());
+        ->arg('$logger', service('logger')->nullOnInvalid())
+        ->arg('$translator', service('translator')->nullOnInvalid())
+        ->arg('$requestStack', service('request_stack')->nullOnInvalid());
 
     $services->set(CaptchaExtension::class)
         ->arg('$logger', service('logger')->nullOnInvalid())

@@ -179,8 +179,10 @@ final readonly class LoginCaptchaSubscriber implements EventSubscriberInterface
                     $routeParams = [];
                     foreach ($parameters as $paramKey => $paramVal) {
                         if (is_string($paramKey)) {
-                            $effectiveRequest->attributes->set($paramKey, $paramVal);
-                            if ($paramKey !== '_route' && $paramKey !== '_controller') {
+                            if ($paramKey !== '_route_mapping') {
+                                $effectiveRequest->attributes->set($paramKey, $paramVal);
+                            }
+                            if (!\in_array($paramKey, ['_route', '_controller', '_route_mapping', '_query'], true)) {
                                 $routeParams[$paramKey] = $paramVal;
                             }
                         }

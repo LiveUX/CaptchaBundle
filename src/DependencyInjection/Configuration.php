@@ -249,7 +249,12 @@ final class Configuration implements ConfigurationInterface
                     }
                     $seen = [];
                     foreach ($routes as $route => $formCode) {
-                        if (!is_string($route) || !is_string($formCode) || self::isEnvPlaceholder($formCode, $container)) {
+                        if (
+                            !is_string($route)
+                            || !is_string($formCode)
+                            || self::containsEnvPlaceholder($route, $container)
+                            || self::isEnvPlaceholder($formCode, $container)
+                        ) {
                             continue;
                         }
                         $key = trim($route);

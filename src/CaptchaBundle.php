@@ -222,7 +222,7 @@ final class CaptchaBundle extends AbstractBundle
                     self::assertStandaloneEnvIfPresent($formCode, 'login_routes', $builder);
                     $cleanRoute = trim($route);
                     $cleanFormCode = trim($formCode);
-                    if (!Configuration::isEnvPlaceholder($cleanFormCode, $builder)) {
+                    if (!Configuration::containsEnvPlaceholder($cleanRoute, $builder) && !Configuration::isEnvPlaceholder($cleanFormCode, $builder)) {
                         $normalizedKey = str_starts_with($cleanRoute, '/')
                             ? LoginCaptchaSubscriber::normalizePath($cleanRoute)
                             : $cleanRoute;
@@ -286,6 +286,8 @@ final class CaptchaBundle extends AbstractBundle
                     '$defaultSkin' => $defaultSkin,
                     '$hasRateLimiter' => $rateLimiterRef !== null,
                     '$loginRoutes' => $loginRoutes,
+                    '$tokenField' => $tokenField,
+                    '$honeypotField' => $honeypotField,
                 ]);
         }
 

@@ -9,10 +9,15 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 jobs:
   qa:
     name: PHP ${{ matrix.php }} · Symfony ${{ matrix.symfony }}
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
@@ -58,9 +63,13 @@ jobs:
                 }
               }
             }
+            if ($target === "6.4.*") {
+              $data["require"]["symfony/stimulus-bundle"] = "^2.20";
+              $data["require"]["symfony/ux-twig-component"] = "^2.25.1";
+            }
             file_put_contents("composer.json", json_encode($data, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) . "\n");
           '
-          composer update --prefer-dist --no-interaction --no-progress
+          composer update --prefer-dist --prefer-stable --no-interaction --no-progress
 
       - name: Check coding standard
         run: composer cs:check

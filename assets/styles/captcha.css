@@ -519,6 +519,7 @@
 
 @media (forced-colors: active) {
     :where(.liveux-captcha) .liveux-captcha__icon--ok {
+        forced-color-adjust: none;
         border: 1px solid Highlight;
         background-color: Highlight;
         color: HighlightText;
@@ -527,6 +528,12 @@
     :where(.liveux-captcha).liveux-captcha--verified .liveux-captcha__altcha,
     :where(.liveux-captcha).liveux-captcha--verified .liveux-captcha__turnstile {
         border-color: Highlight;
+    }
+
+    :where(.liveux-captcha).liveux-captcha--error .liveux-captcha__altcha,
+    :where(.liveux-captcha).liveux-captcha--error .liveux-captcha__turnstile {
+        border-color: Mark;
+        border-style: dashed;
     }
 
     :where(.liveux-captcha) .liveux-captcha__altcha:focus-visible {

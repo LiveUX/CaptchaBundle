@@ -178,7 +178,7 @@ liveux_captcha:
     token_field: _captcha_token
     honeypot_field: _hp_website
 
-    # List of form codes where CAPTCHA is active.
+    # List of form codes where CAPTCHA is active (default: []).
     # Use ['*'] to enable on every form, or [] to disable on all forms.
     enabled_forms:
         - login
@@ -186,7 +186,7 @@ liveux_captcha:
         - forgot_password
         - contact
 
-    # Automatic protection for Symfony form_login routes (route_name: form_code)
+    # Automatic protection for Symfony form_login routes or check_path URLs (default: [])
     login_routes:
         app_login: login
 
@@ -206,8 +206,8 @@ liveux_captcha:
 
     # Cloudflare Turnstile settings
     turnstile:
-        site_key: '%env(default::TURNSTILE_SITE_KEY)%'
-        secret_key: '%env(default::TURNSTILE_SECRET_KEY)%'
+        site_key: '%env(default::TURNSTILE_SITE_KEY)%'     # default: null
+        secret_key: '%env(default::TURNSTILE_SECRET_KEY)%' # default: null
         timeout: 5.0           # HTTP timeout in seconds (1.0..30.0)
         allowed_hostnames: []  # Optional hostname allowlist verified against siteverify response
         enforce_action: false  # Reject responses missing a matching action (keep false for Cloudflare test keys)
@@ -379,9 +379,9 @@ ALTCHA supports four modes through `widget.mode` (global default) or the `mode` 
 
 When `theme="auto"` (default), dark colors activate automatically for:
 - OS dark mode (`prefers-color-scheme: dark`)
-- Tailwind / Shadcn dark mode (`.dark` class on `<html>` or `<body>`)
-- Bootstrap 5.3+ dark mode (`data-bs-theme="dark"`)
-- Generic dark theme (`data-theme="dark"`)
+- Tailwind / Shadcn dark mode (`.dark` class on `<html>`, `<body>`, or any ancestor container)
+- Bootstrap 5.3+ dark mode (`data-bs-theme="dark"` on `<html>`, `<body>`, or any ancestor container)
+- Generic dark theme (`data-theme="dark"` or `data-liveux-theme="dark"` on `<html>`, `<body>`, or any ancestor container; `.light`, `data-bs-theme="light"`, `data-theme="light"`, and `data-liveux-theme="light"` override dark ancestors)
 
 You can also force a theme per widget with `theme="light"` or `theme="dark"`.
 
@@ -438,8 +438,8 @@ final class ContactType extends AbstractType
         $builder
             ->add('email', EmailType::class)
             ->add('captcha', CaptchaType::class, [
-                'form_code' => 'contact',
-                // Optional overrides:
+                'form_code' => 'contact', // default: 'default'
+                // Optional overrides (defaults: null -> inherit global liveux_captcha config; label/mapped/required/trim default to false):
                 // 'mode' => 'compact',
                 // 'skin' => 'bootstrap',
                 // 'theme' => 'auto',
@@ -452,6 +452,8 @@ final class ContactType extends AbstractType
     }
 }
 ```
+
+> Secondary submit buttons such as "Cancel", "Save Draft", or multi-step "Previous" buttons can skip client-side CAPTCHA submit interception by adding `formnovalidate` or `data-liveux-captcha-skip` (Symfony `FormFlow` `PreviousFlowType` and `ResetFlowType` buttons also skip server-side `CaptchaType` verification automatically).
 
 Render it in Twig with standard `form_row()`:
 
@@ -469,7 +471,7 @@ If verification fails, `$form->isValid()` returns `false` and `form_errors(form.
 
 `login_routes` works for `form_login` and `json_login`. For `json_login`, send `_captcha_token` (and the honeypot field) in the JSON body.
 
-You do not need to write any PHP code for Symfony `form_login` pages. Map the login route name to a form code in `config/packages/liveux_captcha.yaml`:
+You do not need to write any PHP code for Symfony `form_login` pages. Map the login route name (including localized routes such as `app_login.en` / `app_login.tr`) or `check_path` URL path (starting with `/`, such as `'/api/login_check'`) to a form code in `config/packages/liveux_captcha.yaml`:
 
 ```yaml
 liveux_captcha:
@@ -557,7 +559,7 @@ public function save(CaptchaVerifier $captchaVerifier): void
     if ($error !== null) {
         $this->captchaError = $error;
         $this->captchaToken = '';
-        $this->dispatchBrowserEvent('liveux:captcha:reset');
+        $this->dispatchBrowserEvent('liveux:captcha:reset', ['form' => 'register']);
 
         return;
     }
@@ -616,13 +618,16 @@ final class DatabaseCaptchaSettingsProvider implements CaptchaSettingsProviderIn
         }
 
         $row = $this->repository->findDefault();
+        if ($row === null) {
+            return $this->cache = new CaptchaSettings();
+        }
 
         $this->cache = new CaptchaSettings(
             provider: CaptchaProvider::tryFrom($row->getCaptchaProvider()) ?? CaptchaProvider::DISABLED,
             turnstileSiteKey: $row->getTurnstileSiteKey(),
             turnstileSecretKey: $row->getTurnstileSecretKey(),
             altchaDifficulty: $row->getAltchaDifficulty(),
-            enabledForms: $row->getEnabledCaptchaForms(),
+            enabledForms: $row->getEnabledCaptchaForms() ?? [],
             honeypotEnabled: $row->isHoneypotEnabled(),
         );
 
@@ -655,6 +660,7 @@ Inspect your active/effective provider, lockout safety, routes, and run a live A
 
 ```bash
 php bin/console liveux:captcha:doctor
+php bin/console liveux:captcha:doctor --skip-self-test
 ```
 
 ### Twig Helper Functions
@@ -742,7 +748,7 @@ error:
 - Web Crypto API (`crypto.subtle`) is only available in secure contexts. The Stimulus controller includes a built-in pure-JS SHA-256 fallback, so ALTCHA continues working on local network HTTP addresses.
 
 **Submitting a LiveComponent form twice returns "invalid or expired".**
-- ALTCHA solutions are single-use to block replay attacks. Always clear `$this->captchaToken = ''` and call `$this->dispatchBrowserEvent('liveux:captcha:reset')` when form validation fails.
+- ALTCHA solutions are single-use to block replay attacks. Always clear `$this->captchaToken = ''` and call `$this->dispatchBrowserEvent('liveux:captcha:reset', ['form' => 'register'])` (or omit the payload to reset all CAPTCHA widgets on the page) when form validation fails.
 
 ---
 

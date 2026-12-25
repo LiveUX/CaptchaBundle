@@ -440,4 +440,70 @@ final class DoctorAndHelpersTest extends TestCase
             self::assertLessThan(1024 * 1024, $memDelta, 'Oversized request locale must be ignored in O(1) memory while still matching valid _locale.');
         }
     }
+
+    public function testDoctorReportsMandatoryNonLocaleRouteParamsInvalidFieldNamesAndDeduplicatesLoginRoutes(): void
+    {
+        $settingsProvider = new StaticCaptchaSettingsProvider(new CaptchaSettings(
+            provider: CaptchaProvider::ALTCHA,
+            enabledForms: ['login'],
+        ));
+        $altcha = new AltchaService('f4a9c2e81b7d0365a8e4c1902b7f6d31', new ArrayAdapter(), 600);
+
+        $tenantRoutes = new \Symfony\Component\Routing\RouteCollection();
+        $tenantRoutes->add('liveux_captcha_altcha_challenge', new \Symfony\Component\Routing\Route('/{tenant}/_captcha/altcha-challenge'));
+        $tenantUrlGen = new \Symfony\Component\Routing\Generator\UrlGenerator($tenantRoutes, new \Symfony\Component\Routing\RequestContext());
+
+        $tenantDoctor = new DoctorCommand(
+            settingsProvider: $settingsProvider,
+            altchaService: $altcha,
+            urlGenerator: $tenantUrlGen,
+            inlineChallenge: false,
+            loginRoutes: ['/login' => 'login', ' /login ' => 'login'],
+        );
+        $tenantTester = new CommandTester($tenantDoctor);
+        self::assertSame(
+            Command::FAILURE,
+            $tenantTester->execute(['--skip-self-test' => true]),
+            'Mandatory non-_locale route parameter must fail doctor when inline_challenge is disabled.',
+        );
+        $tenantDisplay = (string) preg_replace('/\s+/', ' ', $tenantTester->getDisplay());
+        self::assertStringContainsString('missing mandatory parameters: tenant', $tenantDisplay);
+        self::assertSame(1, substr_count($tenantDisplay, '/login -> login'), 'Identical trimmed login_routes entries must be listed once.');
+
+        $localeRoutes = new \Symfony\Component\Routing\RouteCollection();
+        $localeRoutes->add('liveux_captcha_altcha_challenge', new \Symfony\Component\Routing\Route('/{_locale}/_captcha/altcha-challenge'));
+        $localeUrlGen = new \Symfony\Component\Routing\Generator\UrlGenerator($localeRoutes, new \Symfony\Component\Routing\RequestContext());
+        $localeDoctor = new DoctorCommand(
+            settingsProvider: $settingsProvider,
+            altchaService: $altcha,
+            urlGenerator: $localeUrlGen,
+            inlineChallenge: false,
+        );
+        $localeTester = new CommandTester($localeDoctor);
+        self::assertSame(
+            Command::SUCCESS,
+            $localeTester->execute(['--skip-self-test' => true]),
+            'Route requiring only _locale (auto-populated from RequestContext at runtime) must pass doctor.',
+        );
+
+        foreach ([
+            ['', '_hp_website'],
+            ['bad.token', '_hp_website'],
+            ['_captcha_token', 'cf-turnstile-response'],
+            ['same_field', 'same_field'],
+        ] as [$tokField, $hpField]) {
+            $badFieldDoctor = new DoctorCommand(
+                settingsProvider: $settingsProvider,
+                altchaService: $altcha,
+                tokenField: $tokField,
+                honeypotField: $hpField,
+            );
+            $badFieldTester = new CommandTester($badFieldDoctor);
+            self::assertSame(
+                Command::FAILURE,
+                $badFieldTester->execute(['--skip-self-test' => true]),
+                sprintf('Invalid field pair (%s, %s) must fail doctor.', $tokField, $hpField),
+            );
+        }
+    }
 }

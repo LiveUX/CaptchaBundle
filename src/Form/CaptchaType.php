@@ -223,13 +223,8 @@ final class CaptchaType extends AbstractType
             self::$checkedForms[$form] = true;
             if ($request !== null) {
                 $key = self::checkedKey($form, $formCode);
-                $mainRequest = $this->requestStack->getMainRequest();
-                foreach ($mainRequest !== null && $mainRequest !== $request ? [$request, $mainRequest] : [$request] as $targetRequest) {
-                    $checked = $targetRequest->attributes->get(self::CHECKED_ATTRIBUTE);
-                    $checked = is_array($checked) ? $checked : [];
-                    $checked[$key] = true;
-                    $targetRequest->attributes->set(self::CHECKED_ATTRIBUTE, $checked);
-                }
+                CaptchaFormTypeExtension::recordCheckedCaptchaField($rootForm, $form, $formCode, $key);
+                self::recordCheckedKeyOnRequests($key, $request, $this->requestStack->getMainRequest());
             }
         }, 128);
     }
@@ -292,6 +287,13 @@ final class CaptchaType extends AbstractType
         }
     }
 
+    public function finishView(FormView $view, FormInterface $form, array $options): void
+    {
+        if (($view->vars['captcha_token_used'] ?? false) === true) {
+            $view->vars['value'] = '';
+        }
+    }
+
     private function isRequiredInSettings(\LiveUX\CaptchaBundle\Model\CaptchaSettings $settings, string $formCode): bool
     {
         $cleanCode = trim($formCode);
@@ -345,7 +347,10 @@ final class CaptchaType extends AbstractType
         }
     }
 
-    private static function checkedKey(FormInterface $form, string $formCode): string
+    /**
+     * @internal
+     */
+    public static function checkedKey(FormInterface $form, string $formCode): string
     {
         $segments = [];
         for ($cursor = $form; $cursor !== null; $cursor = $cursor->getParent()) {
@@ -353,6 +358,29 @@ final class CaptchaType extends AbstractType
         }
 
         return implode('.', array_reverse($segments)) . '|' . $formCode;
+    }
+
+    /**
+     * @internal
+     */
+    public static function recordCheckedKeyOnRequests(string $key, ?Request $request, ?Request $mainRequest): void
+    {
+        if ($request === null && $mainRequest === null) {
+            return;
+        }
+        $targets = [];
+        if ($request !== null) {
+            $targets[] = $request;
+        }
+        if ($mainRequest !== null && $mainRequest !== $request) {
+            $targets[] = $mainRequest;
+        }
+        foreach ($targets as $targetRequest) {
+            $checked = $targetRequest->attributes->get(self::CHECKED_ATTRIBUTE);
+            $checked = is_array($checked) ? $checked : [];
+            $checked[$key] = true;
+            $targetRequest->attributes->set(self::CHECKED_ATTRIBUTE, $checked);
+        }
     }
 
     /**
@@ -497,14 +525,20 @@ final class CaptchaType extends AbstractType
         }
 
         $reflection = new \ReflectionClass($class);
-        $valid = self::findHierarchyProperty($reflection, 'formValues') !== null
-            && self::findHierarchyProperty($reflection, 'isValidated') !== null;
+        $traitHost = $reflection->hasMethod('submitFormOnRender')
+            ? $reflection->getMethod('submitFormOnRender')->getDeclaringClass()
+            : $reflection;
+        $findProp = static fn (string $prop): ?\ReflectionProperty => self::findHierarchyProperty($traitHost, $prop)
+            ?? ($traitHost !== $reflection ? self::findHierarchyProperty($reflection, $prop) : null);
+
+        $valid = $findProp('formValues') !== null
+            && $findProp('isValidated') !== null;
 
         $meta = [
             'valid' => $valid,
-            'form' => $valid ? self::findHierarchyProperty($reflection, 'form') : null,
-            'formView' => $valid ? self::findHierarchyProperty($reflection, 'formView') : null,
-            'formName' => $valid ? self::findHierarchyProperty($reflection, 'formName') : null,
+            'form' => $valid ? $findProp('form') : null,
+            'formView' => $valid ? $findProp('formView') : null,
+            'formName' => $valid ? $findProp('formName') : null,
         ];
         self::$liveComponentPropsCache[$class] = $meta;
 

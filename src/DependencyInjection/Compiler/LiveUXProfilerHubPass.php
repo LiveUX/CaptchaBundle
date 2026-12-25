@@ -722,8 +722,18 @@ final class LiveUXProfilerHubPass implements CompilerPassInterface
 
     private static function isRequiredClearCacheResetSpec(mixed $spec): bool
     {
-        return $spec === 'clearCache'
-            || (\is_array($spec) && ($spec[0] ?? null) === 'clearCache' && ($spec[1] ?? null) === false);
+        if ($spec === 'clearCache') {
+            return true;
+        }
+        if (!\is_array($spec)) {
+            return false;
+        }
+        if (isset($spec[0]) && is_string($spec[0])) {
+            return $spec[0] === 'clearCache' && ($spec[1] ?? null) === false;
+        }
+        $firstKey = array_key_first($spec);
+
+        return $firstKey === 'clearCache';
     }
 
     /**
@@ -875,6 +885,8 @@ final class LiveUXProfilerHubPass implements CompilerPassInterface
                 $result[] = 'clearCache';
             } elseif ($verified && \is_array($spec) && ($spec[0] ?? null) === 'clearCache' && ($spec[1] ?? null) === true) {
                 $result[] = ['clearCache', false, $spec[2] ?? null];
+            } elseif ($verified && \is_array($spec) && !isset($spec[0]) && array_key_first($spec) === '?clearCache') {
+                $result[] = ['clearCache' => reset($spec)];
             } else {
                 $result[] = $spec;
             }

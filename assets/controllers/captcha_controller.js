@@ -271,34 +271,6 @@ function getActiveElementFor(el) {
     return getDocProp('activeElement');
 }
 
-function elementHasDataModel(el) {
-    if (!el) {
-        return false;
-    }
-    const elemProto = typeof Element !== 'undefined' ? Element : null;
-    const hasAttrFn = getUnclobberedMethod(el, 'hasAttribute', elemProto);
-    if (hasAttrFn) {
-        if (hasAttrFn.call(el, 'data-model')) {
-            return true;
-        }
-        if (elemProto && el instanceof elemProto) {
-            return false;
-        }
-    }
-    const getAttrFn = getUnclobberedMethod(el, 'getAttribute', elemProto);
-    if (getAttrFn) {
-        const attrVal = getAttrFn.call(el, 'data-model');
-        if (attrVal !== null && attrVal !== undefined) {
-            return true;
-        }
-        if (elemProto && el instanceof elemProto) {
-            return false;
-        }
-    }
-    const ds = getSafeDataset(el);
-    return Boolean(ds && 'model' in ds && ds.model !== undefined);
-}
-
 function readElementDataModel(el) {
     if (!el) {
         return null;
@@ -310,16 +282,24 @@ function readElementDataModel(el) {
         if (attrVal !== null && attrVal !== undefined) {
             return String(attrVal);
         }
-        const hasAttrFn = getUnclobberedMethod(el, 'hasAttribute', elemProto);
-        if (hasAttrFn && hasAttrFn.call(el, 'data-model')) {
+    }
+    const hasAttrFn = getUnclobberedMethod(el, 'hasAttribute', elemProto);
+    if (hasAttrFn) {
+        if (hasAttrFn.call(el, 'data-model')) {
             return '';
         }
         if (elemProto && el instanceof elemProto) {
             return null;
         }
+    } else if (getAttrFn && elemProto && el instanceof elemProto) {
+        return null;
     }
     const ds = getSafeDataset(el);
     return ds && 'model' in ds && ds.model !== undefined ? String(ds.model) : null;
+}
+
+function elementHasDataModel(el) {
+    return readElementDataModel(el) !== null;
 }
 
 function loadTurnstileScript() {
@@ -916,6 +896,7 @@ export default class extends Controller {
         if (this._disconnected === false) {
             this._cachedForTurbo = false;
             this._pendingAutoSubmit = false;
+            this._pendingSubmitter = null;
             this._preserveResetError = false;
             this._hasActiveServerError = false;
             this.#disarmAutoFocusListeners();
@@ -956,13 +937,12 @@ export default class extends Controller {
                     || this._mountGen !== mountGen
                     || (this._resetSeq || 0) !== resetSeq
                     || this._solvePromise !== null
-                    || this._preserveResetError
                     || this._altchaError
                 ) {
                     return;
                 }
             }
-            if (!this._hasActiveServerError && !this._preserveResetError) {
+            if (!this._hasActiveServerError) {
                 this.#showMessage('');
                 elRemoveClass(this.element, 'liveux-captcha--error');
             }
@@ -971,7 +951,7 @@ export default class extends Controller {
                 'liveux-captcha--verified'
             );
             if (this.#resolvedProvider() === 'altcha' || this.#hasAltchaTargets()) {
-                const preserveError = this._hasActiveServerError || this._preserveResetError;
+                const preserveError = this._hasActiveServerError;
                 this.#setAltchaState('idle', this.labelIdleValue, this.statusIdleValue);
                 if (preserveError) {
                     elAddClass(this.element, 'liveux-captcha--error');
@@ -1003,7 +983,6 @@ export default class extends Controller {
                             || this.#isDisabled()
                             || this._inlineChallengeExpired
                             || this._hasActiveServerError
-                            || this._preserveResetError
                             || this._altchaError
                             || this._solvePromise !== null
                         ) {
@@ -1026,8 +1005,10 @@ export default class extends Controller {
             }
             this._activeFormScope = nextForm;
             this._formDynamicChanged = true;
+            const wasCached = Boolean(this._cachedForTurbo);
             this._cachedForTurbo = false;
             this._pendingAutoSubmit = false;
+            this._pendingSubmitter = null;
             this._preserveResetError = false;
             this._hasActiveServerError = false;
             this.#disarmAutoFocusListeners();
@@ -1089,7 +1070,6 @@ export default class extends Controller {
                     || this._mountGen !== mountGen
                     || (this._resetSeq || 0) !== resetSeq
                     || this._solvePromise !== null
-                    || this._preserveResetError
                     || this._altchaError
                 ) {
                     return;
@@ -1098,7 +1078,7 @@ export default class extends Controller {
             if ((prevWidgetId !== null || hadFailedWithoutWidget) && this.hasTurnstileBoxTarget) {
                 this.turnstileBoxTarget.replaceChildren();
             }
-            if (!this._hasActiveServerError && !this._preserveResetError) {
+            if (!this._hasActiveServerError) {
                 this.#showMessage('');
                 elRemoveClass(this.element, 'liveux-captcha--error');
             }
@@ -1108,7 +1088,7 @@ export default class extends Controller {
             );
             const initialProvider = this.#resolvedProvider();
             if (initialProvider === 'altcha' || this.#hasAltchaTargets()) {
-                const preserveErr = this._hasActiveServerError || this._preserveResetError;
+                const preserveErr = this._hasActiveServerError;
                 this.#setAltchaState('idle', this.labelIdleValue, this.statusIdleValue);
                 if (preserveErr) {
                     elAddClass(this.element, 'liveux-captcha--error');
@@ -1123,6 +1103,9 @@ export default class extends Controller {
                 || (this._resetSeq || 0) !== resetSeq
             ) {
                 return;
+            }
+            if (wasCached) {
+                this.#syncThemeObserver();
             }
             const provider = this.#resolvedProvider();
             if (provider === 'turnstile') {
@@ -1139,6 +1122,9 @@ export default class extends Controller {
     }
 
     challengeValueChanged() {
+        if (this._disconnected !== false) {
+            return;
+        }
         const wasInlineExpired = Boolean(this._inlineChallengeExpired);
         const nextChallenge = this.hasChallengeValue ? this.challengeValue : '';
         if (this._preConsumedInlineChallenge !== undefined && nextChallenge === this._preConsumedInlineChallenge) {
@@ -1197,7 +1183,11 @@ export default class extends Controller {
 
     siteKeyValueChanged() {
         if (this._disconnected === false && this.#resolvedProvider() === 'turnstile') {
+            const wasCached = Boolean(this._cachedForTurbo);
             this._cachedForTurbo = false;
+            if (wasCached) {
+                this.#syncThemeObserver();
+            }
             elRemoveClass(this.element, 'liveux-captcha--verified');
             this.#setToken('');
             void this.#mountTurnstile();
@@ -1208,7 +1198,11 @@ export default class extends Controller {
         if (this._disconnected === false) {
             const provider = this.#resolvedProvider();
             if (provider === 'turnstile') {
+                const wasCached = Boolean(this._cachedForTurbo);
                 this._cachedForTurbo = false;
+                if (wasCached) {
+                    this.#syncThemeObserver();
+                }
                 void this.#mountTurnstile();
             } else if (provider === 'altcha') {
                 this.#scheduleAltchaTextRefresh();
@@ -1258,14 +1252,22 @@ export default class extends Controller {
 
     turnstileSizeValueChanged() {
         if (this._disconnected === false && this.#resolvedProvider() === 'turnstile') {
+            const wasCached = Boolean(this._cachedForTurbo);
             this._cachedForTurbo = false;
+            if (wasCached) {
+                this.#syncThemeObserver();
+            }
             void this.#mountTurnstile();
         }
     }
 
     modeValueChanged(value, previousValue) {
         if (this._disconnected === false) {
+            const wasCached = Boolean(this._cachedForTurbo);
             this._cachedForTurbo = false;
+            if (wasCached) {
+                this.#syncThemeObserver();
+            }
             this.#disarmAutoFocusListeners();
             const prevMode = previousValue !== undefined ? this.#resolvedMode(previousValue) : this._lastResolvedMode;
             const resolvedMode = this.#syncRootModeClasses(value);
@@ -1694,6 +1696,16 @@ export default class extends Controller {
         const prevInlineChallengeUsed = Boolean(this._inlineChallengeUsed);
         const prevInlineChallengeSubmitted = Boolean(this._inlineChallengeSubmitted);
         const prevInlineChallengeExpired = Boolean(this._inlineChallengeExpired);
+        const prevLastSolvedToken = isReconnect ? (this._lastSolvedToken || '') : '';
+        const prevSolvedTokenSubmitted = isReconnect && Boolean(this._solvedTokenSubmitted);
+        const prevTokenExpiryLeadOverride = (
+            isReconnect
+            && prevLastSolvedToken !== ''
+            && this.hasTokenInputTarget
+            && this.tokenInputTarget.value === prevLastSolvedToken
+        )
+            ? this._tokenExpiryLeadOverride
+            : null;
         this._lifecycleGen = (this._lifecycleGen || 0) + 1;
         this._mountGen = (this._mountGen || 0) + 1;
         this._disconnected = false;
@@ -1713,6 +1725,7 @@ export default class extends Controller {
         this._expiryTimer = null;
         this._tokenExpiresAt = null;
         this._lastSolvedToken = '';
+        this._solvedTokenSubmitted = false;
         this._preConsumedInlineChallenge = undefined;
         const nextFormScope = (this.formValue || '').trim();
         const nextInlineChallenge = this.hasChallengeValue ? this.challengeValue : '';
@@ -1758,9 +1771,11 @@ export default class extends Controller {
         this._themeLinks = [];
         this._pendingMorphTurnstileReset = false;
         this._onDomReady = null;
-        this._tokenExpiryLeadOverride = null;
+        this._tokenExpiryLeadOverride = prevTokenExpiryLeadOverride;
         if (!sameInlineChallenge) {
-            this._inlineChallengeExpired = false;
+            this._inlineChallengeExpired = isReconnect && nextInlineChallenge === '' && !this.#hasChallengeEndpoint()
+                ? prevInlineChallengeExpired
+                : false;
         }
         this.#revealBody();
         this.#syncRootThemeAttribute();
@@ -2110,6 +2125,16 @@ export default class extends Controller {
                     return;
                 }
             } else {
+                const nodeProto = typeof Node !== 'undefined' ? Node : null;
+                if (
+                    (this._hasExplicitFormAttr || this.hasTokenInputTarget)
+                    && (!this._form || getUnclobberedProp(this._form, 'isConnected', nodeProto) === false)
+                ) {
+                    this.#tryRebindExternalForm(false);
+                    if (this._disconnected || this._cachedForTurbo) {
+                        return;
+                    }
+                }
                 const target = (typeof event?.composedPath === 'function' ? event.composedPath()[0] : null) || event?.target;
                 if (
                     target
@@ -2200,6 +2225,7 @@ export default class extends Controller {
                 || (this._formChangeSeq || 0) !== morphFormChangeSeq
             );
             this._pendingAutoSubmit = false;
+            this._pendingSubmitter = null;
             const hadTurnstileFailed = Boolean(this._turnstileFailed);
             const hadAltchaError = Boolean(this._altchaError);
             const wasSolvedTokenExpired = this.#isSolvedTokenExpired();
@@ -2290,7 +2316,7 @@ export default class extends Controller {
                                 elRemoveClass(this.element, 'liveux-captcha--verified');
                                 const turnstile = getTurnstileApi();
                                 const prevWidgetId = this._widgetId;
-                                if (turnstile && typeof turnstile.reset === 'function') {
+                                if (turnstile && typeof turnstile.reset === 'function' && !this.#hasTurnstileThemeDrifted()) {
                                     const mountGen = this._mountGen;
                                     try {
                                         turnstile.reset(prevWidgetId);
@@ -2313,7 +2339,16 @@ export default class extends Controller {
                                     }
                                 } else {
                                     this._widgetId = null;
-                                    void this.#mountTurnstile();
+                                    if (prevWidgetId !== null && turnstile && typeof turnstile.remove === 'function') {
+                                        try {
+                                            turnstile.remove(prevWidgetId);
+                                        } catch {
+                                            // ignore cleanup errors
+                                        }
+                                    }
+                                    if (!isMorphStale() && this.#resolvedProvider() === 'turnstile') {
+                                        void this.#mountTurnstile();
+                                    }
                                 }
                             }
                         }
@@ -2480,6 +2515,7 @@ export default class extends Controller {
             if (skipSubmitter) {
                 if (this._pendingAutoSubmit) {
                     this._pendingAutoSubmit = false;
+                    this._pendingSubmitter = null;
                     this._autoSubmitSeq = (this._autoSubmitSeq || 0) + 1;
                 }
                 return;
@@ -2514,24 +2550,25 @@ export default class extends Controller {
                 mode = this.#resolvedMode();
             }
             if (!this.hasTokenInputTarget || this.tokenInputTarget.value !== '') {
-                if (provider === 'altcha' && this._inlineChallengeUsed) {
-                    const submittedChallenge = this._lastInlineChallenge;
-                    this._pendingSubmits.push({ event, challenge: submittedChallenge });
+                if (provider === 'altcha') {
+                    const submittedChallenge = this._inlineChallengeUsed ? this._lastInlineChallenge : null;
+                    const submittedToken = this.hasTokenInputTarget ? this.tokenInputTarget.value : '';
+                    this._pendingSubmits.push({ event, challenge: submittedChallenge, token: submittedToken });
                     if (this._submitCheckTimer === null) {
                         this._submitCheckTimer = setTimeout(() => {
                             this._submitCheckTimer = null;
                             const pending = this._pendingSubmits.splice(0);
-                            if (this._disconnected || this._cachedForTurbo || this.#resolvedProvider() !== 'altcha' || !this._inlineChallengeUsed) {
+                            if (this._disconnected || this._cachedForTurbo || this.#resolvedProvider() !== 'altcha') {
                                 return;
                             }
                             for (const entry of pending) {
-                                if (
-                                    !entry.event.defaultPrevented
-                                    && !BLOCKED_SUBMIT_EVENTS.has(entry.event)
-                                    && this._lastInlineChallenge === entry.challenge
-                                ) {
-                                    this._inlineChallengeSubmitted = true;
-                                    break;
+                                if (!entry.event.defaultPrevented && !BLOCKED_SUBMIT_EVENTS.has(entry.event)) {
+                                    if (entry.challenge !== null && this._inlineChallengeUsed && this._lastInlineChallenge === entry.challenge) {
+                                        this._inlineChallengeSubmitted = true;
+                                    }
+                                    if (entry.token !== '' && this._lastSolvedToken === entry.token) {
+                                        this._solvedTokenSubmitted = true;
+                                    }
                                 }
                             }
                         }, 0);
@@ -2584,8 +2621,13 @@ export default class extends Controller {
                                     }
                                 }
                             } else if (submitFn) {
-                                if (this.#resolvedProvider() === 'altcha' && this._inlineChallengeUsed) {
-                                    this._inlineChallengeSubmitted = true;
+                                if (this.#resolvedProvider() === 'altcha') {
+                                    if (this._inlineChallengeUsed) {
+                                        this._inlineChallengeSubmitted = true;
+                                    }
+                                    if (this._lastSolvedToken !== '') {
+                                        this._solvedTokenSubmitted = true;
+                                    }
                                 }
                                 submitFn.call(submittedForm);
                             }
@@ -2662,8 +2704,13 @@ export default class extends Controller {
             ) {
                 return;
             }
-            if (this.#resolvedProvider() === 'altcha' && this._inlineChallengeUsed && (!this.hasTokenInputTarget || this.tokenInputTarget.value !== '')) {
-                this._inlineChallengeSubmitted = true;
+            if (this.#resolvedProvider() === 'altcha' && (!this.hasTokenInputTarget || this.tokenInputTarget.value !== '')) {
+                if (this._inlineChallengeUsed) {
+                    this._inlineChallengeSubmitted = true;
+                }
+                if (this._lastSolvedToken !== '') {
+                    this._solvedTokenSubmitted = true;
+                }
             }
         };
         if (this._form) {
@@ -2688,12 +2735,36 @@ export default class extends Controller {
             this.#mountTurnstile();
         } else if (provider === 'altcha') {
             if (this.hasTokenInputTarget && this.tokenInputTarget.value !== '') {
+                const candidateToken = this.tokenInputTarget.value;
                 const existingSalt = elementHasClass(this.element, 'liveux-captcha--verified')
-                    ? this.#extractSaltFromPayload(this.tokenInputTarget.value)
+                    ? this.#extractSaltFromPayload(candidateToken)
                     : null;
-                if (!this._inlineChallengeSubmitted && !scopeChangedAcrossDisconnect && this.#isRestoredAltchaSaltAcceptable(existingSalt)) {
-                    this._lastSolvedToken = this.tokenInputTarget.value;
-                    if (this._lastInlineChallenge) {
+                const hasEndpoint = this.#hasChallengeEndpoint();
+                const currentInlineSalt = this.#extractInlineChallengeSalt(this._lastInlineChallenge);
+                const prevInlineSalt = isReconnect ? this.#extractInlineChallengeSalt(prevLastInlineChallenge) : null;
+                const matchesCurrentInline = currentInlineSalt !== null && existingSalt === currentInlineSalt;
+                const matchesPrevInline = prevInlineSalt !== null && existingSalt === prevInlineSalt;
+                const matchesReconnectToken = !isReconnect || (prevLastSolvedToken !== '' && candidateToken === prevLastSolvedToken);
+                const isSpentToken = prevSolvedTokenSubmitted
+                    || (this._inlineChallengeSubmitted && matchesCurrentInline)
+                    || (prevInlineChallengeSubmitted && matchesPrevInline);
+                const inlineSourceValid = hasEndpoint
+                    ? (isReconnect
+                        ? !(nextInlineChallenge !== prevLastInlineChallenge && matchesPrevInline)
+                        : (this._lastInlineChallenge === '' || matchesCurrentInline))
+                    : (this._lastInlineChallenge !== ''
+                        ? matchesCurrentInline
+                        : (isReconnect && !prevInlineChallengeSubmitted && !prevInlineChallengeExpired));
+                if (
+                    existingSalt !== null
+                    && matchesReconnectToken
+                    && !isSpentToken
+                    && !scopeChangedAcrossDisconnect
+                    && inlineSourceValid
+                    && this.#isRestoredAltchaSaltAcceptable(existingSalt)
+                ) {
+                    this._lastSolvedToken = candidateToken;
+                    if (matchesCurrentInline) {
                         this._inlineChallengeUsed = true;
                     }
                     this.#scheduleTokenExpiry(existingSalt);
@@ -2742,6 +2813,7 @@ export default class extends Controller {
         this._tokenSeq = (this._tokenSeq || 0) + 1;
         this._disconnected = true;
         this._pendingAutoSubmit = false;
+        this._pendingSubmitter = null;
         this._remountTurnstileQueued = false;
         if (this._submitCheckTimer !== null) {
             clearTimeout(this._submitCheckTimer);
@@ -2841,8 +2913,10 @@ export default class extends Controller {
 
     reset() {
         const resetSeq = (this._resetSeq = (this._resetSeq || 0) + 1);
+        const wasCached = Boolean(this._cachedForTurbo);
         this._cachedForTurbo = false;
         this._pendingAutoSubmit = false;
+        this._pendingSubmitter = null;
         this._pendingMorphTurnstileReset = false;
         this._preserveResetError = false;
         this._hasActiveServerError = false;
@@ -2856,6 +2930,9 @@ export default class extends Controller {
         }
         this.#disarmAutoFocusListeners();
         this.#abortInFlight();
+        if (wasCached && !this._disconnected) {
+            this.#syncThemeObserver();
+        }
         const initialProvider = this.#resolvedProvider();
         const initialMountGen = this._mountGen;
         const initialProviderChangeSeq = this._providerChangeSeq || 0;
@@ -2884,7 +2961,7 @@ export default class extends Controller {
         if (initialProvider === 'turnstile') {
             const turnstile = getTurnstileApi();
             const boxMounted = this.#turnstileBoxHasMountedWidget();
-            if (this._widgetId !== null && boxMounted && turnstile && typeof turnstile.reset === 'function') {
+            if (this._widgetId !== null && boxMounted && turnstile && typeof turnstile.reset === 'function' && !this.#hasTurnstileThemeDrifted()) {
                 const prevWidgetId = this._widgetId;
                 try {
                     turnstile.reset(prevWidgetId);
@@ -2966,15 +3043,15 @@ export default class extends Controller {
             this._submitCheckTimer = null;
         }
         const pendingSubmits = this._pendingSubmits ? this._pendingSubmits.splice(0) : [];
-        if (this.#resolvedProvider() === 'altcha' && this._inlineChallengeUsed) {
+        if (this.#resolvedProvider() === 'altcha') {
             for (const entry of pendingSubmits) {
-                if (
-                    !entry.event.defaultPrevented
-                    && !BLOCKED_SUBMIT_EVENTS.has(entry.event)
-                    && this._lastInlineChallenge === entry.challenge
-                ) {
-                    this._inlineChallengeSubmitted = true;
-                    break;
+                if (!entry.event.defaultPrevented && !BLOCKED_SUBMIT_EVENTS.has(entry.event)) {
+                    if (entry.challenge !== null && this._inlineChallengeUsed && this._lastInlineChallenge === entry.challenge) {
+                        this._inlineChallengeSubmitted = true;
+                    }
+                    if (entry.token !== '' && this._lastSolvedToken === entry.token) {
+                        this._solvedTokenSubmitted = true;
+                    }
                 }
             }
         }
@@ -2987,6 +3064,7 @@ export default class extends Controller {
         const cacheGen = (this._mountGen = (this._mountGen || 0) + 1);
         this._mountingTurnstile = false;
         this._pendingAutoSubmit = false;
+        this._pendingSubmitter = null;
         this._pendingMorphTurnstileReset = false;
         this._remountTurnstileQueued = false;
         this._preserveResetError = false;
@@ -3092,6 +3170,18 @@ export default class extends Controller {
             return this.#isChallengeFresh(existingSalt, this._tokenExpiryLeadOverride === 0 ? 0 : 5);
         }
         return this.#isChallengeFresh(existingSalt, 0) || !this.#hasFreshUnusedInlineChallenge();
+    }
+
+    #extractInlineChallengeSalt(rawChallenge) {
+        if (typeof rawChallenge !== 'string' || rawChallenge === '') {
+            return null;
+        }
+        try {
+            const parsed = JSON.parse(rawChallenge);
+            return parsed && typeof parsed.salt === 'string' && parsed.salt !== '' ? parsed.salt : null;
+        } catch {
+            return null;
+        }
     }
 
     #hasFreshUnusedInlineChallenge() {
@@ -4069,6 +4159,36 @@ export default class extends Controller {
         this._themeObserver = observer;
     }
 
+    #isOsDarkScheme() {
+        if (this._themeMediaQuery && typeof this._themeMediaQuery.matches === 'boolean') {
+            return this._themeMediaQuery.matches;
+        }
+        if (typeof matchMedia === 'function') {
+            try {
+                const mq = matchMedia('(prefers-color-scheme: dark)');
+                return mq && typeof mq.matches === 'boolean' ? mq.matches : null;
+            } catch {
+                return null;
+            }
+        }
+        return null;
+    }
+
+    #hasTurnstileThemeDrifted() {
+        if (this.#resolvedTheme() !== 'auto' || this._renderedTurnstileTheme === undefined) {
+            return false;
+        }
+        const nextTheme = this.#resolveTurnstileTheme();
+        if (nextTheme !== this._renderedTurnstileTheme) {
+            return true;
+        }
+        if (nextTheme === 'auto' && this._renderedTurnstileOsDark !== null && this._renderedTurnstileOsDark !== undefined) {
+            const currentOsDark = this.#isOsDarkScheme();
+            return currentOsDark !== null && currentOsDark !== this._renderedTurnstileOsDark;
+        }
+        return false;
+    }
+
     #onThemeSignal() {
         if (this._disconnected || this._cachedForTurbo) {
             return;
@@ -4080,14 +4200,14 @@ export default class extends Controller {
         if (
             this.#resolvedProvider() !== 'turnstile'
             || this._mountingTurnstile
+            || this._turnstileFailed
             || this._widgetId === null
             || (this.hasTokenInputTarget && this.tokenInputTarget.value !== '')
         ) {
             // Keep a solved widget: re-rendering would discard its token.
             return;
         }
-        const nextTheme = this.#resolveTurnstileTheme();
-        if (this._renderedTurnstileTheme !== undefined && nextTheme !== this._renderedTurnstileTheme) {
+        if (this.#hasTurnstileThemeDrifted()) {
             void this.#mountTurnstile();
         }
     }
@@ -4108,6 +4228,7 @@ export default class extends Controller {
     #unbindFormListeners() {
         if (this._pendingAutoSubmit) {
             this._pendingAutoSubmit = false;
+            this._pendingSubmitter = null;
             this._autoSubmitSeq = (this._autoSubmitSeq || 0) + 1;
         }
         if (this._resetCheckTimer !== null) {
@@ -4325,6 +4446,10 @@ export default class extends Controller {
             this._turnstileFailed = false;
             this._turnstileMissingError = false;
             elRemoveClass(this.element, 'liveux-captcha--verified');
+            if (!this._preserveResetError && !this._hasActiveServerError) {
+                elRemoveClass(this.element, 'liveux-captcha--error');
+                this.#showMessage('');
+            }
             if (this.hasTurnstileBoxTarget) {
                 this.turnstileBoxTarget.replaceChildren();
             }
@@ -4740,6 +4865,7 @@ export default class extends Controller {
             }
             this.turnstileBoxTarget.replaceChildren();
             const cleanAction = this.#resolveTurnstileAction(this.formValue);
+            this._renderedTurnstileOsDark = this.#isOsDarkScheme();
             const renderOptions = {
                 sitekey: cleanSiteKey,
                 theme: (this._renderedTurnstileTheme = this.#resolveTurnstileTheme()),
@@ -4764,6 +4890,9 @@ export default class extends Controller {
                     }
                     elRemoveClass(this.element, 'liveux-captcha--verified');
                     this.#setToken('');
+                    if (!this._disconnected && !this._cachedForTurbo && this._mountGen === gen && this.#resolvedProvider() === 'turnstile' && this.#hasTurnstileThemeDrifted()) {
+                        void this.#mountTurnstile();
+                    }
                 },
                 'timeout-callback': () => {
                     if (this._disconnected || this._mountGen !== gen) {
@@ -4771,6 +4900,9 @@ export default class extends Controller {
                     }
                     elRemoveClass(this.element, 'liveux-captcha--verified');
                     this.#setToken('');
+                    if (!this._disconnected && !this._cachedForTurbo && this._mountGen === gen && this.#resolvedProvider() === 'turnstile' && this.#hasTurnstileThemeDrifted()) {
+                        void this.#mountTurnstile();
+                    }
                 },
                 'error-callback': () => {
                     if (this._disconnected || this._mountGen !== gen) {
@@ -5069,6 +5201,10 @@ export default class extends Controller {
     }
 
     #setToken(token, forceNotify = false) {
+        this._solvedTokenSubmitted = false;
+        if (!token) {
+            this._tokenExpiryLeadOverride = null;
+        }
         if (token) {
             this._preserveResetError = false;
             this._hasActiveServerError = false;
