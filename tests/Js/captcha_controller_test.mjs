@@ -8056,6 +8056,54 @@ test('External form_attr rebinds after DOMContentLoaded, theme observer tracks h
         assert.equal(autoSubRequests, 0, 'Cancelled forward auto-submit must not fire requestSubmit when slow solve settles');
         skipAutoCtrl.disconnect();
 
+        // 7b. A second submit button clicked while the solve is in flight becomes the submitter of the deferred requestSubmit()
+        const multiSubmitters = [];
+        let resolveMultiSolve = null;
+        const multiForm = createEl();
+        multiForm.tagName = 'FORM';
+        multiForm.isConnected = true;
+        multiForm.requestSubmit = (btn) => {
+            multiSubmitters.push(btn);
+        };
+        const multiTok = createEl();
+        multiTok.form = multiForm;
+        const multiCtrl = new sandbox.CaptchaController(createEl(['liveux-captcha']));
+        try {
+            multiCtrl.providerValue = 'altcha';
+            multiCtrl.hasModeValue = true;
+            multiCtrl.modeValue = 'invisible';
+            multiCtrl.hasTokenInputTarget = true;
+            multiCtrl.tokenInputTarget = multiTok;
+            multiCtrl.solveAltcha = () => new Promise((res) => {
+                resolveMultiSolve = res;
+            });
+            multiCtrl.connect();
+            const makeSubmitBtn = (value) => {
+                const btn = createEl();
+                btn.type = 'submit';
+                btn.value = value;
+                btn.isConnected = true;
+                btn.form = multiForm;
+                return btn;
+            };
+            const draftBtn = makeSubmitBtn('draft');
+            const publishBtn = makeSubmitBtn('publish');
+            for (const btn of [draftBtn, publishBtn]) {
+                multiForm.listeners.get('submit')({
+                    submitter: btn,
+                    defaultPrevented: false,
+                    preventDefault() { this.defaultPrevented = true; },
+                    stopImmediatePropagation() {},
+                });
+            }
+            resolveMultiSolve(true);
+            await new Promise((r) => setTimeout(r, 0));
+            assert.equal(multiSubmitters.length, 1, 'Only one deferred requestSubmit() may run');
+            assert.equal(multiSubmitters[0], publishBtn, 'The last clicked submit button must be used for the deferred submit');
+        } finally {
+            multiCtrl.disconnect();
+        }
+
         // 8. formValueChanged() rewrites challengeUrl ?form= parameter, invalidates old-scope inline challenges, and handles challengeValueChanged ordering
         const fetchedChallengeUrls = [];
         const prevFetchForForm = sandbox.fetch;

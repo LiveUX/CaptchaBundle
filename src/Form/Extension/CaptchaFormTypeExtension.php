@@ -22,6 +22,7 @@ use Symfony\Component\Form\FormEvents;
 use Symfony\Component\Form\FormInterface;
 use Symfony\Component\Form\FormTypeInterface;
 use Symfony\Component\Form\RequestHandlerInterface;
+use Symfony\Component\Form\Util\InheritDataAwareIterator;
 use Symfony\Component\Form\Util\ServerParams;
 use Symfony\Component\HttpFoundation\RequestStack;
 
@@ -90,6 +91,15 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
     private static ?object $preserveSentinel = null;
     private static ?\ReflectionProperty $formExtraDataProp = null;
     private static ?\ReflectionProperty $formErrorsProp = null;
+    private static ?\ReflectionProperty $formDefaultDataSetProp = null;
+    /**
+     * @var ?\WeakMap<FormInterface, list<string>>
+     */
+    private static ?\WeakMap $deleteEmptyGuards = null;
+    /**
+     * @var ?\WeakMap<FormInterface, list<array{\WeakReference<Form>, FormError}>>
+     */
+    private static ?\WeakMap $activeDeleteEmptyMarkers = null;
 
     private readonly ServerParams $serverParams;
     private readonly ?RequestStack $requestStack;
@@ -180,6 +190,9 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
             }
             if (self::$synthesizedNullEntries !== null) {
                 unset(self::$synthesizedNullEntries[$form]);
+            }
+            if (self::$deleteEmptyGuards !== null) {
+                unset(self::$deleteEmptyGuards[$form]);
             }
             $root = self::resolveSubmitRoot($form);
             if ($root !== $form) {
@@ -324,6 +337,7 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
             }
             $emittedSentinel = false;
             $nullEntryKeys = [];
+            $originalData = $data;
             $placeholder = self::missingCompoundPlaceholder($form, $emittedSentinel, $nullEntryKeys);
             if ($wasNullPatched && is_array($data)) {
                 $reinjected = false;
@@ -352,10 +366,68 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
                 $entry['hasSentinels'] = true;
                 $map[$root] = $entry;
             }
+            $config = $form->getConfig();
+            if ($config->hasOption('delete_empty') && $config->getOption('delete_empty') !== false) {
+                $guardKeys = [];
+                foreach ($placeholder as $entryKey => $entryPlaceholder) {
+                    if ($entryPlaceholder !== self::$preserveSentinel && !(is_array($originalData) && array_key_exists($entryKey, $originalData))) {
+                        $guardKeys[] = (string) $entryKey;
+                    }
+                }
+                if ($guardKeys !== []) {
+                    self::$deleteEmptyGuards ??= new \WeakMap();
+                    self::$deleteEmptyGuards[$form] = $guardKeys;
+                }
+            }
             $event->setData($placeholder);
         };
         self::registerOwnPreSubmitListener($preSubmit0);
         $builder->addEventListener(FormEvents::PRE_SUBMIT, $preSubmit0, 0);
+
+        // ResizeFormListener::onSubmit() (SUBMIT priority 50) deletes submitted empty entries when delete_empty is set.
+        // Entries synthesized only to enforce CAPTCHA on an omitted PATCH collection were never sent by the client, so hide them from that check.
+        if (($options['allow_delete'] ?? false) === true && ($options['delete_empty'] ?? false) !== false) {
+            $builder->addEventListener(FormEvents::SUBMIT, static function (FormEvent $event): void {
+                $form = $event->getForm();
+                if (self::$deleteEmptyGuards === null || !isset(self::$deleteEmptyGuards[$form])) {
+                    return;
+                }
+                $guardKeys = self::$deleteEmptyGuards[$form];
+                unset(self::$deleteEmptyGuards[$form]);
+                $guarded = [];
+                foreach ($guardKeys as $guardKey) {
+                    if (!$form->has($guardKey)) {
+                        continue;
+                    }
+                    $entryForm = $form->get($guardKey);
+                    if (!$entryForm instanceof Form || !$entryForm->isSubmitted()) {
+                        continue;
+                    }
+                    $marker = new FormError('');
+                    if (self::pushRawFormError($entryForm, $marker)) {
+                        $guarded[] = [\WeakReference::create($entryForm), $marker];
+                    }
+                }
+                if ($guarded !== []) {
+                    self::$activeDeleteEmptyMarkers ??= new \WeakMap();
+                    self::$activeDeleteEmptyMarkers[$form] = $guarded;
+                }
+            }, 51);
+            $builder->addEventListener(FormEvents::SUBMIT, static function (FormEvent $event): void {
+                $form = $event->getForm();
+                if (self::$activeDeleteEmptyMarkers === null || !isset(self::$activeDeleteEmptyMarkers[$form])) {
+                    return;
+                }
+                $guarded = self::$activeDeleteEmptyMarkers[$form];
+                unset(self::$activeDeleteEmptyMarkers[$form]);
+                foreach ($guarded as [$entryRef, $marker]) {
+                    $entryForm = $entryRef->get();
+                    if ($entryForm instanceof Form) {
+                        self::removeRawFormError($entryForm, $marker);
+                    }
+                }
+            }, 49);
+        }
 
         // Run at priority -256 so dynamic CaptchaType fields added by user PRE_SUBMIT listeners (priority 0) are also enforced on PATCH.
         $preSubmitNeg256 = static function (FormEvent $event) use ($serverParams, $tokenField, $honeypotField): void {
@@ -956,6 +1028,35 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
         }
 
         return $submitRoot;
+    }
+
+    private static function pushRawFormError(Form $form, FormError $error): bool
+    {
+        try {
+            self::$formErrorsProp ??= new \ReflectionProperty(Form::class, 'errors');
+            $errors = self::$formErrorsProp->getValue($form);
+            if (!is_array($errors)) {
+                return false;
+            }
+            $errors[] = $error;
+            self::$formErrorsProp->setValue($form, $errors);
+
+            return true;
+        } catch (\Throwable) {
+            return false;
+        }
+    }
+
+    private static function removeRawFormError(Form $form, FormError $error): void
+    {
+        try {
+            self::$formErrorsProp ??= new \ReflectionProperty(Form::class, 'errors');
+            $errors = self::$formErrorsProp->getValue($form);
+            if (is_array($errors)) {
+                self::$formErrorsProp->setValue($form, array_values(array_filter($errors, static fn (mixed $candidate): bool => $candidate !== $error)));
+            }
+        } catch (\Throwable) {
+        }
     }
 
     private static function addErrorToSubmitRoot(FormInterface $submitRoot, FormError $error): void
@@ -1892,6 +1993,44 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
     }
 
     /**
+     * Form::add() skips mapDataToForms() for children of inherit_data forms, so their PRE_SET_DATA listeners
+     * (which may add CaptchaType) have not run when PRE_SUBMIT inspects the tree. Mirror Form::add() to run them now.
+     */
+    private static function ensureChildInitialized(FormInterface $child): void
+    {
+        if (!$child instanceof Form || $child->getConfig()->getInheritData()) {
+            return;
+        }
+        try {
+            if (self::readDefaultDataSet($child)) {
+                return;
+            }
+            $owner = $child->getParent();
+            while ($owner !== null && $owner->getConfig()->getInheritData()) {
+                $owner = $owner->getParent();
+            }
+            $mapper = $owner?->getConfig()->getDataMapper();
+            if ($owner !== null && $mapper !== null) {
+                $mapper->mapDataToForms(
+                    $owner->getViewData(),
+                    new \RecursiveIteratorIterator(new InheritDataAwareIterator(new \ArrayIterator([$child->getName() => $child]))),
+                );
+            }
+            if (!self::readDefaultDataSet($child)) {
+                $child->getViewData();
+            }
+        } catch (\Throwable) {
+        }
+    }
+
+    private static function readDefaultDataSet(Form $form): bool
+    {
+        self::$formDefaultDataSetProp ??= new \ReflectionProperty(Form::class, 'defaultDataSet');
+
+        return self::$formDefaultDataSetProp->getValue($form) === true;
+    }
+
+    /**
      * @param array<string, int>                 $probedTypes
      * @param array<int, object>                 $probedObjects
      * @param array<string, true>                $activeKeys
@@ -1914,6 +2053,11 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
         bool &$hitProbeBudget = false,
         bool &$hitTypeLimit = false,
     ): bool {
+        if ($form->getConfig()->getInheritData()) {
+            foreach ($form->all() as $inheritedChild) {
+                self::ensureChildInitialized($inheritedChild);
+            }
+        }
         foreach ($form->all() as $child) {
             if (self::isCaptchaOrHasDescendant($child, $includePrototypes, $probedTypes, $hitDepthLimit, $probeDepth, $probedObjects, $activeKeys, $cycleDeps, $probedCycleDeps, $activeTypeCounts, $probeCount, $hitProbeBudget, $hitTypeLimit)) {
                 return true;

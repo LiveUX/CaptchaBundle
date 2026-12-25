@@ -5234,6 +5234,80 @@ final class CaptchaTypeTest extends TestCase
         }
     }
 
+    public function testInheritDataLateChildAndDeleteEmptyPatchOmission(): void
+    {
+        $settings = new CaptchaSettings(provider: CaptchaProvider::ALTCHA, altchaDifficulty: 5000, enabledForms: ['contact'], honeypotEnabled: true);
+        $verifier = new CaptchaVerifier(
+            new StaticCaptchaSettingsProvider($settings),
+            new AltchaService('inherit-delete-audit-secret', new ArrayAdapter(), 600),
+            new TurnstileService(new MockHttpClient()),
+        );
+        $requestStack = new RequestStack();
+        $subType = new class extends \Symfony\Component\Form\AbstractType {
+            public function buildForm(\Symfony\Component\Form\FormBuilderInterface $builder, array $options): void
+            {
+                $builder->add('note', TextType::class, ['required' => false]);
+                $builder->addEventListener(\Symfony\Component\Form\FormEvents::PRE_SET_DATA, static function (\Symfony\Component\Form\FormEvent $e): void {
+                    $e->getForm()->add('captcha', CaptchaType::class, ['form_code' => 'contact', 'mapped' => false]);
+                });
+            }
+        };
+        $optEntry = new class extends \Symfony\Component\Form\AbstractType {
+            public function buildForm(\Symfony\Component\Form\FormBuilderInterface $builder, array $options): void
+            {
+                $builder
+                    ->add('note', TextType::class, ['required' => false])
+                    ->add('captcha', CaptchaType::class, ['form_code' => 'disabled_code']);
+            }
+        };
+        $factory = Forms::createFormFactoryBuilder()
+            ->addExtension(new PreloadedExtension([new CaptchaType($verifier, $requestStack), $subType, $optEntry], []))
+            ->addTypeExtension(new CaptchaFormTypeExtension(requestStack: $requestStack, captchaVerifier: $verifier))
+            ->getFormFactory();
+
+        // 1. A child added to an inherit_data form after getForm() has not run PRE_SET_DATA yet; omitting it on PATCH must not skip its CaptchaType
+        $form = $factory->createBuilder(FormType::class, null, ['method' => 'PATCH'])
+            ->add('name', TextType::class)
+            ->add('wrapper', FormType::class, ['inherit_data' => true])
+            ->getForm();
+        $form->get('wrapper')->add('sub', $subType::class, ['mapped' => false]);
+        $form->submit(['name' => 'patched'], false);
+        self::assertTrue($form->get('wrapper')->get('sub')->has('captcha'));
+        self::assertFalse($form->isValid(), 'Uninitialized inherit_data child must still enforce CAPTCHA on PATCH.');
+
+        // 2. Omitting a delete_empty collection on PATCH must keep its existing empty rows
+        $deleteEmptyForm = $factory->createBuilder(FormType::class, ['bio' => 'old', 'items' => [['note' => '']]], ['method' => 'PATCH'])
+            ->add('bio', TextType::class)
+            ->add('items', \Symfony\Component\Form\Extension\Core\Type\CollectionType::class, [
+                'entry_type' => $optEntry::class,
+                'allow_add' => true,
+                'allow_delete' => true,
+                'delete_empty' => static fn (?array $item): bool => ($item['note'] ?? '') === '',
+            ])
+            ->getForm();
+        $deleteEmptyForm->submit(['bio' => 'new'], false);
+        self::assertTrue($deleteEmptyForm->isValid());
+        /** @var array{items: list<array<string, mixed>>} $patchedData */
+        $patchedData = $deleteEmptyForm->getData();
+        self::assertCount(1, $patchedData['items'], 'Omitted delete_empty collection must keep untouched empty rows on PATCH.');
+        self::assertSame([], iterator_to_array($deleteEmptyForm->get('items')->get('0')->getErrors(true)), 'Temporary delete_empty guard markers must be removed.');
+
+        // 3. Client-submitted empty rows are still deleted by delete_empty
+        $postForm = $factory->createBuilder(FormType::class, ['bio' => 'old', 'items' => [['note' => 'keep'], ['note' => 'x']]])
+            ->add('bio', TextType::class)
+            ->add('items', \Symfony\Component\Form\Extension\Core\Type\CollectionType::class, [
+                'entry_type' => $optEntry::class,
+                'allow_add' => true,
+                'allow_delete' => true,
+                'delete_empty' => static fn (?array $item): bool => ($item['note'] ?? '') === '',
+            ])
+            ->getForm();
+        $postForm->submit(['bio' => 'new', 'items' => [['note' => 'keep', 'captcha' => ''], ['note' => '', 'captcha' => '']]]);
+        /** @var array{items: array<array-key, array<string, mixed>>} $postData */
+        $postData = $postForm->getData();
+        self::assertCount(1, $postData['items'], 'delete_empty must still remove client-submitted empty rows.');
+    }
+
     /**
      * @param array{algorithm: string, challenge: string, maxnumber: int, salt: string, signature: string} $challenge
      */

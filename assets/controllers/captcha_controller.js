@@ -1698,6 +1698,7 @@ export default class extends Controller {
         this._disconnected = false;
         this._cachedForTurbo = false;
         this._pendingAutoSubmit = false;
+        this._pendingSubmitter = null;
         this._mountingTurnstile = false;
         this._remountTurnstileQueued = false;
         this._turnstileFailed = false;
@@ -2543,26 +2544,31 @@ export default class extends Controller {
                 event.preventDefault();
                 event.stopImmediatePropagation();
                 if (this._pendingAutoSubmit) {
+                    // Submit with the button the user clicked last once the in-flight solve finishes.
+                    this._pendingSubmitter = submitter;
                     return;
                 }
                 const submitSeq = (this._autoSubmitSeq = (this._autoSubmitSeq || 0) + 1);
                 const submittedForm = this._form;
                 this._pendingAutoSubmit = true;
+                this._pendingSubmitter = submitter;
                 this.solveAltcha()
                     .then((ok) => {
                         if (!this._pendingAutoSubmit || this._autoSubmitSeq !== submitSeq || this._cachedForTurbo || this._disconnected || this.#isDisabled() || this.#resolvedProvider() !== 'altcha') {
                             return;
                         }
                         this._pendingAutoSubmit = false;
+                        const activeSubmitter = this._pendingSubmitter;
+                        this._pendingSubmitter = null;
                         const nodeProto = typeof Node !== 'undefined' ? Node : null;
                         if (ok && submittedForm && this._form === submittedForm && getUnclobberedProp(submittedForm, 'isConnected', nodeProto) !== false) {
-                            const validSubmitter = submitter
-                                && submitter.isConnected
-                                && !submitter.disabled
-                                && !getUnclobberedMethod(submitter, 'matches', elemProto)?.call(submitter, ':disabled')
-                                && submitter.form === submittedForm
-                                && (submitter.type === 'submit' || submitter.type === 'image')
-                                ? submitter
+                            const validSubmitter = activeSubmitter
+                                && activeSubmitter.isConnected
+                                && !activeSubmitter.disabled
+                                && !getUnclobberedMethod(activeSubmitter, 'matches', elemProto)?.call(activeSubmitter, ':disabled')
+                                && activeSubmitter.form === submittedForm
+                                && (activeSubmitter.type === 'submit' || activeSubmitter.type === 'image')
+                                ? activeSubmitter
                                 : undefined;
                             const formProto = typeof HTMLFormElement !== 'undefined' ? HTMLFormElement : null;
                             const reqSubmitFn = getUnclobberedMethod(submittedForm, 'requestSubmit', formProto);
@@ -2590,6 +2596,7 @@ export default class extends Controller {
                     .finally(() => {
                         if (this._autoSubmitSeq === submitSeq) {
                             this._pendingAutoSubmit = false;
+                            this._pendingSubmitter = null;
                         }
                     });
                 return;
@@ -3079,7 +3086,8 @@ export default class extends Controller {
             return false;
         }
         if (this.#hasChallengeEndpoint()) {
-            return this.#isChallengeFresh(existingSalt, 5);
+            // #scheduleTokenExpiry() sets a 0-second lead for short-TTL remote tokens; keep them until their real expiry.
+            return this.#isChallengeFresh(existingSalt, this._tokenExpiryLeadOverride === 0 ? 0 : 5);
         }
         return this.#isChallengeFresh(existingSalt, 0) || !this.#hasFreshUnusedInlineChallenge();
     }
