@@ -1581,7 +1581,7 @@ final class CaptchaBundleCompilationTest extends TestCase
             }
         };
 
-        $resetterClass = new class([]) {
+        $resetterClass = (new class([]) {
             /**
              * @param iterable<string, object>                 $services
              * @param array<string, list<string|array<mixed>>> $methods
@@ -1591,7 +1591,7 @@ final class CaptchaBundleCompilationTest extends TestCase
                 public array $methods = [],
             ) {
             }
-        }::class;
+        })::class;
 
         $container = $this->createBaseContainer();
         $container->register('app.magic_explicit', $magicProxy::class)
