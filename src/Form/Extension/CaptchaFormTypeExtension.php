@@ -2023,6 +2023,9 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
         }
     }
 
+    /**
+     * @phpstan-impure
+     */
     private static function readDefaultDataSet(Form $form): bool
     {
         self::$formDefaultDataSetProp ??= new \ReflectionProperty(Form::class, 'defaultDataSet');
