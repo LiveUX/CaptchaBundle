@@ -52,6 +52,7 @@ jobs:
       - name: Install dependencies
         env:
           SYMFONY_REQUIRE: ${{ matrix.symfony }}
+          COMPOSER_AUTH: '{"github-oauth":{"github.com":"${{ secrets.GITHUB_TOKEN }}"}}'
         run: |
           php -r '
             $data = json_decode(file_get_contents("composer.json"), true, 512, JSON_THROW_ON_ERROR);
