@@ -5406,28 +5406,42 @@ final class CaptchaTypeTest extends TestCase
             $solved = $this->solveChallenge($altcha->createChallenge(5000, 'contact'));
             self::assertNotNull($solved);
 
-            $orderSubmit = $keepFactory->createNamedBuilder('order', FormType::class, ['items' => [['title' => 'A'], ['title' => 'B']]])
-                ->add('items', \Symfony\Component\Form\Extension\Core\Type\CollectionType::class, [
-                    'entry_type' => $contactEntry::class,
-                    'allow_add' => true,
-                    'allow_delete' => true,
-                    'keep_as_list' => true,
-                ])
+            $plainFinishForm = $keepFactory->createNamedBuilder('contact', FormType::class)
+                ->add('captcha', CaptchaType::class, ['form_code' => 'contact'])
                 ->getForm();
-            $orderSubmit->submit(['items' => ['1' => ['title' => 'B-saved', 'captcha' => $solved]]]);
-            self::assertTrue($orderSubmit->isValid());
+            $plainFinishForm->submit(['captcha' => $solved]);
+            self::assertTrue($plainFinishForm->isValid());
+            self::assertSame('', $plainFinishForm->createView()['captcha']->vars['value'], 'finishView() must guarantee spent token value stays empty across all Symfony versions.');
 
-            $freshResetOrder = $keepFactory->createNamedBuilder('order', FormType::class, ['items' => [['title' => 'B-saved']]])
-                ->add('items', \Symfony\Component\Form\Extension\Core\Type\CollectionType::class, [
-                    'entry_type' => $contactEntry::class,
-                    'allow_add' => true,
-                    'allow_delete' => true,
-                    'keep_as_list' => true,
-                ])
-                ->getForm();
-            $freshView = $freshResetOrder->createView();
-            self::assertTrue($freshView['items']['0']['captcha']->vars['captcha_token_used'], 'Renamed keep_as_list index 0 must be marked checked on fresh resetForm() instances.');
-            self::assertSame('', $freshView['items']['0']['captcha']->vars['value'], 'finishView() must guarantee spent token value stays empty.');
+            $collectionOptions = new \Symfony\Component\OptionsResolver\OptionsResolver();
+            (new \Symfony\Component\Form\Extension\Core\Type\CollectionType())->configureOptions($collectionOptions);
+            if ($collectionOptions->isDefined('keep_as_list')) {
+                $solvedKeep = $this->solveChallenge($altcha->createChallenge(5000, 'contact'));
+                self::assertNotNull($solvedKeep);
+
+                $orderSubmit = $keepFactory->createNamedBuilder('order', FormType::class, ['items' => [['title' => 'A'], ['title' => 'B']]])
+                    ->add('items', \Symfony\Component\Form\Extension\Core\Type\CollectionType::class, [
+                        'entry_type' => $contactEntry::class,
+                        'allow_add' => true,
+                        'allow_delete' => true,
+                        'keep_as_list' => true,
+                    ])
+                    ->getForm();
+                $orderSubmit->submit(['items' => ['1' => ['title' => 'B-saved', 'captcha' => $solvedKeep]]]);
+                self::assertTrue($orderSubmit->isValid());
+
+                $freshResetOrder = $keepFactory->createNamedBuilder('order', FormType::class, ['items' => [['title' => 'B-saved']]])
+                    ->add('items', \Symfony\Component\Form\Extension\Core\Type\CollectionType::class, [
+                        'entry_type' => $contactEntry::class,
+                        'allow_add' => true,
+                        'allow_delete' => true,
+                        'keep_as_list' => true,
+                    ])
+                    ->getForm();
+                $freshView = $freshResetOrder->createView();
+                self::assertTrue($freshView['items']['0']['captcha']->vars['captcha_token_used'], 'Renamed keep_as_list index 0 must be marked checked on fresh resetForm() instances.');
+                self::assertSame('', $freshView['items']['0']['captcha']->vars['value'], 'finishView() must guarantee spent token value stays empty.');
+            }
         } finally {
             $requestStack->pop();
         }
