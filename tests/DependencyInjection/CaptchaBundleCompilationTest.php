@@ -174,6 +174,29 @@ final class CaptchaBundleCompilationTest extends TestCase
         $firstLegacyFwConfig = $legacyFwConfigs[0];
         self::assertArrayHasKey('asset_mapper', $firstLegacyFwConfig);
 
+        // 2b. Symfony 6.4/7.4 app without AssetMapperBundle: FrameworkBundle ships Resources/config/asset_mapper.php and symfony/asset-mapper is installed
+        $fakeFrameworkDir = sys_get_temp_dir() . '/liveux_fw_' . bin2hex(random_bytes(6));
+        mkdir($fakeFrameworkDir . '/Resources/config', 0o777, true);
+        file_put_contents($fakeFrameworkDir . '/Resources/config/asset_mapper.php', "<?php\n");
+        try {
+            $fwAmContainer = $this->createBaseContainer();
+            $fwAmContainer->setParameter('kernel.bundles_metadata', [
+                'FrameworkBundle' => ['path' => $fakeFrameworkDir],
+            ]);
+            $fwAmContainer->registerExtension($this->dummyExtension('framework'));
+            $extension->prepend($fwAmContainer);
+            $fwAmConfigs = $fwAmContainer->getExtensionConfig('framework');
+            self::assertCount(1, $fwAmConfigs, 'FrameworkBundle asset_mapper.php with symfony/asset-mapper installed must prepend framework.asset_mapper.');
+            /** @var array<string, mixed> $firstFwAmConfig */
+            $firstFwAmConfig = $fwAmConfigs[0];
+            self::assertArrayHasKey('asset_mapper', $firstFwAmConfig);
+        } finally {
+            @unlink($fakeFrameworkDir . '/Resources/config/asset_mapper.php');
+            @rmdir($fakeFrameworkDir . '/Resources/config');
+            @rmdir($fakeFrameworkDir . '/Resources');
+            @rmdir($fakeFrameworkDir);
+        }
+
         // 3. Symfony 8.2+ app with top-level "asset_mapper" extension: prepends directly to "asset_mapper"
         $amContainer = $this->createBaseContainer();
         $amContainer->registerExtension($this->dummyExtension('framework'));

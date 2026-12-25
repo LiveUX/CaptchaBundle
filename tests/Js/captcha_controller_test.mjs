@@ -6399,6 +6399,53 @@ test('External form_attr rebinds after DOMContentLoaded, theme observer tracks h
     assert.equal(tsKeptCtrl._widgetId, 'wid-kept-existing');
     assert.equal(tsKeptToken.value, 'valid-kept-token');
     tsKeptCtrl.disconnect();
+
+    // theme="auto" Turnstile re-renders on a host dark/light toggle while unsolved, and keeps a solved widget
+    const themeRenders = [];
+    sandbox.window.turnstile = {
+        render: (_box, opts) => {
+            themeRenders.push(opts.theme);
+            return `wid-theme-${themeRenders.length}`;
+        },
+        remove: () => {},
+        reset: () => {},
+    };
+    docEl.classList.remove('dark');
+    docEl.classList.add('light');
+    const tsThemeWidget = createEl(['liveux-captcha', 'liveux-captcha--skin-default']);
+    const tsThemeToken = createEl();
+    const tsThemeBox = createEl();
+    const tsThemeCtrl = new sandbox.CaptchaController(tsThemeWidget);
+    try {
+        tsThemeCtrl.providerValue = 'turnstile';
+        tsThemeCtrl.hasSiteKeyValue = true;
+        tsThemeCtrl.siteKeyValue = '1x00000000000000000000AA';
+        tsThemeCtrl.hasTurnstileBoxTarget = true;
+        tsThemeCtrl.turnstileBoxTarget = tsThemeBox;
+        tsThemeCtrl.hasTokenInputTarget = true;
+        tsThemeCtrl.tokenInputTarget = tsThemeToken;
+        tsThemeCtrl.connect();
+        await new Promise((r) => setTimeout(r, 10));
+        assert.deepEqual(themeRenders, ['light']);
+        assert.equal(observedTargets.includes(docEl), true, 'theme="auto" Turnstile must observe documentElement');
+
+        docEl.classList.remove('light');
+        docEl.classList.add('dark');
+        observerCallback();
+        await new Promise((r) => setTimeout(r, 10));
+        assert.deepEqual(themeRenders, ['light', 'dark'], 'Unsolved theme="auto" Turnstile must re-render with the new host theme');
+
+        tsThemeToken.value = 'solved-ts-token';
+        docEl.classList.remove('dark');
+        docEl.classList.add('light');
+        observerCallback();
+        await new Promise((r) => setTimeout(r, 10));
+        assert.deepEqual(themeRenders, ['light', 'dark'], 'Solved Turnstile must not be re-rendered and lose its token');
+        assert.equal(tsThemeToken.value, 'solved-ts-token');
+    } finally {
+        tsThemeCtrl.disconnect();
+        docEl.classList.remove('light');
+    }
     } finally {
         sandbox.window.turnstile = prevTurnstile;
     }

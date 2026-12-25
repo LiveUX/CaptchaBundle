@@ -988,6 +988,7 @@ export default class extends Controller {
                 return;
             }
             const provider = this.#resolvedProvider();
+            this.#syncThemeObserver();
             if (provider === 'turnstile') {
                 void this.#mountTurnstile();
             } else {
@@ -2982,6 +2983,7 @@ export default class extends Controller {
             this._resetCheckTimer = null;
         }
         this.#disarmAutoFocusListeners();
+        this.#clearThemeObserver();
         const cacheGen = (this._mountGen = (this._mountGen || 0) + 1);
         this._mountingTurnstile = false;
         this._pendingAutoSubmit = false;
@@ -3960,20 +3962,19 @@ export default class extends Controller {
 
     #syncThemeObserver() {
         this.#clearThemeObserver();
-        if (
-            this._disconnected
-            || this.#resolvedTheme() === 'auto'
-            || (!elementHasClass(this.element, 'liveux-captcha--skin-shadcn') && !elementHasClass(this.element, 'liveux-captcha--skin-bootstrap'))
-        ) {
+        const resolvedTheme = this.#resolvedTheme();
+        const watchSkin = resolvedTheme !== 'auto'
+            && (elementHasClass(this.element, 'liveux-captcha--skin-shadcn') || elementHasClass(this.element, 'liveux-captcha--skin-bootstrap'));
+        // With theme="auto" the Turnstile iframe theme is fixed at render time, so a host dark/light toggle needs a re-render.
+        const watchTurnstile = resolvedTheme === 'auto' && this.#resolvedProvider() === 'turnstile';
+        if (this._disconnected || (!watchSkin && !watchTurnstile)) {
             return;
         }
         if (typeof matchMedia === 'function') {
             try {
                 const mq = matchMedia('(prefers-color-scheme: dark)');
                 const onChange = () => {
-                    if (!this._disconnected && !this._cachedForTurbo) {
-                        this.#syncSkinThemeOverride();
-                    }
+                    this.#onThemeSignal();
                 };
                 if (mq && typeof mq.addEventListener === 'function') {
                     mq.addEventListener('change', onChange);
@@ -3988,7 +3989,7 @@ export default class extends Controller {
                 // ignore environments with restricted matchMedia
             }
         }
-        const pendingLinks = this.#findPendingStylesheetLinks();
+        const pendingLinks = watchSkin ? this.#findPendingStylesheetLinks() : [];
         if (pendingLinks.length > 0) {
             const evtProto = typeof EventTarget !== 'undefined' ? EventTarget : null;
             for (const link of pendingLinks) {
@@ -4055,9 +4056,7 @@ export default class extends Controller {
             return;
         }
         const observer = new MutationObserver(() => {
-            if (!this._disconnected && !this._cachedForTurbo) {
-                this.#syncSkinThemeOverride();
-            }
+            this.#onThemeSignal();
         });
         const config = { attributes: true, attributeFilter: ['class', 'data-theme', 'data-bs-theme', 'data-liveux-theme'] };
         for (const target of targets) {
@@ -4068,6 +4067,29 @@ export default class extends Controller {
             }
         }
         this._themeObserver = observer;
+    }
+
+    #onThemeSignal() {
+        if (this._disconnected || this._cachedForTurbo) {
+            return;
+        }
+        if (this.#resolvedTheme() !== 'auto') {
+            this.#syncSkinThemeOverride();
+            return;
+        }
+        if (
+            this.#resolvedProvider() !== 'turnstile'
+            || this._mountingTurnstile
+            || this._widgetId === null
+            || (this.hasTokenInputTarget && this.tokenInputTarget.value !== '')
+        ) {
+            // Keep a solved widget: re-rendering would discard its token.
+            return;
+        }
+        const nextTheme = this.#resolveTurnstileTheme();
+        if (this._renderedTurnstileTheme !== undefined && nextTheme !== this._renderedTurnstileTheme) {
+            void this.#mountTurnstile();
+        }
     }
 
     #bindFormListeners() {
@@ -4720,7 +4742,7 @@ export default class extends Controller {
             const cleanAction = this.#resolveTurnstileAction(this.formValue);
             const renderOptions = {
                 sitekey: cleanSiteKey,
-                theme: this.#resolveTurnstileTheme(),
+                theme: (this._renderedTurnstileTheme = this.#resolveTurnstileTheme()),
                 size: this.#resolvedTurnstileSize(),
                 language: this.#resolveTurnstileLanguage(),
                 callback: (token) => {
