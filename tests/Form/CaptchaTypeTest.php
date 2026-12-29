@@ -5584,12 +5584,7 @@ final class CaptchaTypeTest extends TestCase
         $lateSubmitCaptchaForm = $lateSubmitCaptchaBuilder->getForm();
         $lateSubmitCaptchaForm->submit(['name' => 'Alice']);
         self::assertFalse($lateSubmitCaptchaForm->isValid());
-        $errorMessages = [];
-        foreach ($lateSubmitCaptchaForm->getErrors(true) as $err) {
-            /* @var \Symfony\Component\Form\FormError $err */
-            $errorMessages[] = $err->getMessage();
-        }
-        self::assertContains('Geçersiz form gönderimi.', $errorMessages);
+        self::assertStringContainsString('Geçersiz form gönderimi.', (string) $lateSubmitCaptchaForm->getErrors(true));
 
         // 4. Built-in Symfony ChoiceType on a non-CAPTCHA form hits the cleanTreeAt256 && !hadForeignPreSubmit fast-path
         $plainChoiceForm = $factory->createBuilder(FormType::class)
@@ -5644,10 +5639,7 @@ final class CaptchaTypeTest extends TestCase
         } catch (\RuntimeException) {
         }
         $throwingDeleteForm->createView();
-        foreach ($throwingDeleteForm->getErrors(true) as $remainingError) {
-            /* @var \Symfony\Component\Form\FormError $remainingError */
-            self::assertNotSame('', $remainingError->getMessage(), 'Temporary empty FormError marker must be drained by buildView().');
-        }
+        self::assertDoesNotMatchRegularExpression('/^ERROR:\s*$/m', (string) $throwingDeleteForm->getErrors(true), 'Temporary empty FormError marker must be drained by buildView().');
     }
 
     /**

@@ -99,23 +99,29 @@ final readonly class CaptchaSettings implements \JsonSerializable
             return;
         }
 
-        /*
-         * @param array<string, mixed> $a
-         *
-         * @return array<string, mixed>
-         */
-        \Symfony\Component\VarDumper\Cloner\AbstractCloner::$defaultCasters[self::class] = static function (self $settings, array $a): array {
-            if ($settings->turnstileSecretKey !== null) {
-                $a['turnstileSecretKey'] = '[REDACTED]';
-            }
-            foreach (array_keys($a) as $key) {
-                if (str_starts_with($key, "\0~\0")) {
-                    unset($a[$key]);
-                }
-            }
+        /** @var array<string, callable> $casters */
+        $casters = \Symfony\Component\VarDumper\Cloner\AbstractCloner::$defaultCasters;
+        $casters[self::class] = self::castForVarDumper(...);
+        \Symfony\Component\VarDumper\Cloner\AbstractCloner::$defaultCasters = $casters;
+    }
 
-            return $a;
-        };
+    /**
+     * @param array<string, mixed> $a
+     *
+     * @return array<string, mixed>
+     */
+    private static function castForVarDumper(self $settings, array $a): array
+    {
+        if ($settings->turnstileSecretKey !== null) {
+            $a['turnstileSecretKey'] = '[REDACTED]';
+        }
+        foreach (array_keys($a) as $key) {
+            if (str_starts_with($key, "\0~\0")) {
+                unset($a[$key]);
+            }
+        }
+
+        return $a;
     }
 
     public function hasTurnstileKeys(): bool
