@@ -15,6 +15,8 @@ return (new PhpCsFixer\Config())
     ->setRules([
         '@Symfony' => true,
         'declare_strict_types' => true,
+        'strict_comparison' => true,
+        'strict_param' => true,
         'concat_space' => ['spacing' => 'one'],
         'global_namespace_import' => [
             'import_classes' => false,

@@ -61,8 +61,12 @@ test('Pure-JS SHA-256 fallback matches node:crypto bit-for-bit across boundary l
 
 test('Stimulus controller has zero unsafe DOM or eval sinks (Trusted Types safe)', () => {
     assert.equal(/\binnerHTML\b/.test(sourceCode), false, 'Must not use innerHTML');
+    assert.equal(/\bouterHTML\b/.test(sourceCode), false, 'Must not use outerHTML');
+    assert.equal(/\binsertAdjacentHTML\s*\(/.test(sourceCode), false, 'Must not use insertAdjacentHTML');
     assert.equal(/\beval\s*\(|new\s+Function\s*\(/.test(sourceCode), false, 'Must not use eval or Function');
-    assert.equal(/document\.write\s*\(/.test(sourceCode), false, 'Must not use document.write');
+    assert.equal(/document\.writeln?\s*\(/.test(sourceCode), false, 'Must not use document.write or document.writeln');
+    assert.equal(/\bparseFromString\s*\(/.test(sourceCode), false, 'Must not use DOMParser.parseFromString');
+    assert.equal(/\bcreateContextualFragment\s*\(/.test(sourceCode), false, 'Must not use Range.createContextualFragment');
     assert.equal(/\bjQuery\b|\$\s*\(/.test(sourceCode), false, 'Must have zero jQuery usage');
 });
 
@@ -6112,12 +6116,15 @@ test('External form_attr rebinds after DOMContentLoaded, theme observer tracks h
     // 4. README EN/TR optional package lists match composer.json suggest entries
     for (const rel of ['../../README.md', '../../docs/tr/README.md']) {
         const doc = fs.readFileSync(path.resolve(__dirname, rel), 'utf8');
-        for (const pkg of ['ext-intl', 'symfony/asset-mapper', 'symfony/clock', 'symfony/console', 'symfony/form', 'symfony/http-client', 'symfony/lock', 'symfony/rate-limiter', 'symfony/security-http', 'symfony/translation', 'symfony/web-profiler-bundle', 'symfony/webpack-encore-bundle']) {
+        for (const pkg of ['ext-intl', 'symfony/asset-mapper', 'symfony/clock', 'symfony/console', 'symfony/form', 'symfony/http-client', 'symfony/lock', 'symfony/rate-limiter', 'symfony/security-http', 'symfony/translation', 'symfony/ux-live-component', 'symfony/web-profiler-bundle', 'symfony/webpack-encore-bundle']) {
             assert.ok(doc.includes(`\`${pkg}\``), `${rel} must list optional package ${pkg}`);
         }
     }
 
     // 5. External form_attr auto-mode defers eager solve until DOMContentLoaded binds form, and turbo:morph-element does not abort/discard fresh inline challenges
+    const morphSalt = '0123456789abcdef01234567?expires=9999999999&';
+    const morphChallengeHex = 'a'.repeat(64);
+    const morphSigHex = 'b'.repeat(64);
     const morphWidget = createEl(['liveux-captcha', 'liveux-captcha--skin-shadcn']);
     const morphToken = createEl();
     morphToken.setAttribute('form', 'deferred_auto_form');
@@ -6129,7 +6136,13 @@ test('External form_attr rebinds after DOMContentLoaded, theme observer tracks h
     morphCtrl.hasChallengeUrlValue = true;
     morphCtrl.challengeUrlValue = '/_captcha/challenge';
     morphCtrl.hasChallengeValue = true;
-    morphCtrl.challengeValue = '{"algorithm":"SHA-256","challenge":"00","maxnumber":10,"salt":"s&expires=9999999999&","signature":"sig"}';
+    morphCtrl.challengeValue = JSON.stringify({
+        algorithm: 'SHA-256',
+        challenge: morphChallengeHex,
+        maxnumber: 10,
+        salt: morphSalt,
+        signature: morphSigHex,
+    });
     morphCtrl.hasTokenInputTarget = true;
     morphCtrl.tokenInputTarget = morphToken;
     morphCtrl.connect();
@@ -6144,13 +6157,22 @@ test('External form_attr rebinds after DOMContentLoaded, theme observer tracks h
     assert.equal(morphCtrl._solvePromise, null, 'mode/provider/reset/morph must not auto-solve while _onDomReady is still pending');
     assert.equal(morphCtrl._inlineChallengeUsed, false);
 
-    // Morph removes form attribute and drops widget into an anonymous <form>
+    // Morph removes form attribute and drops widget into an anonymous <form> with a genuine pre-solved canonical ALTCHA payload
+    const validPreSolvedToken = Buffer.from(JSON.stringify({
+        algorithm: 'SHA-256',
+        challenge: morphChallengeHex,
+        number: 3,
+        salt: morphSalt,
+        signature: morphSigHex,
+    })).toString('base64');
     const anonForm = createEl();
     anonForm.tagName = 'FORM';
     anonForm.id = '';
     morphToken.removeAttribute('form');
     morphToken.form = anonForm;
-    morphToken.value = 'solved-before-bind';
+    morphCtrl._lastSolvedToken = validPreSolvedToken;
+    morphToken.value = validPreSolvedToken;
+    morphWidget.classList.add('liveux-captcha--verified');
     const liveContainer = createEl();
     liveContainer.setAttribute('data-controller', 'live');
     morphWidget.parentElement = liveContainer;
@@ -6167,6 +6189,7 @@ test('External form_attr rebinds after DOMContentLoaded, theme observer tracks h
     assert.equal(morphCtrl._formId, '', 'Removed form attribute must clear stale _explicitFormId');
     assert.equal(morphCtrl._hasExternalFormAttr, false, 'Anonymous form without explicit form attribute must not set _hasExternalFormAttr');
     assert.equal(morphToken.dataset.model, 'norender|contact[captcha]', 'Late bind must sync inherited data-model');
+    assert.equal(morphToken.value, validPreSolvedToken, 'Genuine pre-solved token must be preserved during LiveComponent model sync');
     assert.deepEqual(dispatchedOnToken, ['input', 'change'], 'Pre-solved token must sync to newly bound LiveComponent model');
     morphCtrl.disconnect();
 
@@ -11453,4 +11476,204 @@ test('CaptchaController Web Worker PoW, Trusted Types blob URL scoping, and sile
     } finally {
         ctrl.disconnect();
     }
+
+    // 3. Turbo preview deferral, inline-only post-submit reset(), submitter formaction preservation, and WebCrypto runtime throw fallback
+    const docAttrs = new Map();
+    const docListeners = new Map();
+    const makeDomEl = (initialClasses = []) => {
+        const attrs = new Map();
+        const classes = new Set(initialClasses);
+        const listeners = new Map();
+        return {
+            tagName: 'DIV',
+            dataset: {},
+            listeners,
+            isConnected: true,
+            disabled: false,
+            value: '',
+            classList: {
+                add: (...c) => c.forEach((x) => classes.add(x)),
+                remove: (...c) => c.forEach((x) => classes.delete(x)),
+                toggle: (c, f) => (f ? classes.add(c) : classes.delete(c)),
+                contains: (c) => classes.has(c),
+            },
+            setAttribute: (k, v) => attrs.set(k, String(v)),
+            getAttribute: (k) => (attrs.has(k) ? attrs.get(k) : null),
+            hasAttribute: (k) => attrs.has(k),
+            removeAttribute: (k) => attrs.delete(k),
+            addEventListener: (t, fn) => listeners.set(t, fn),
+            removeEventListener: (t) => listeners.delete(t),
+            dispatchEvent: () => true,
+            matches: () => false,
+            closest: () => null,
+        };
+    };
+    const previewSandbox = {
+        Controller: class BasePreviewController {
+            constructor(el) {
+                this.element = el;
+            }
+        },
+        window: {
+            location: { href: 'https://example.test/form', origin: 'https://example.test' },
+            addEventListener: () => {},
+            removeEventListener: () => {},
+        },
+        document: {
+            readyState: 'complete',
+            visibilityState: 'visible',
+            listeners: docListeners,
+            documentElement: {
+                classList: { contains: () => false },
+                getAttribute: (k) => (docAttrs.has(k) ? docAttrs.get(k) : null),
+                hasAttribute: (k) => docAttrs.has(k),
+                setAttribute: (k, v) => docAttrs.set(k, String(v)),
+                removeAttribute: (k) => docAttrs.delete(k),
+            },
+            addEventListener: (t, fn) => docListeners.set(t, fn),
+            removeEventListener: (t) => docListeners.delete(t),
+            querySelectorAll: () => [],
+            getElementById: () => null,
+        },
+        location: { href: 'https://example.test/form', origin: 'https://example.test' },
+        crypto: {
+            subtle: {
+                digest() {
+                    throw new Error('SubtleCrypto disabled at runtime');
+                },
+            },
+        },
+        TextEncoder: undefined,
+        Uint8Array,
+        Int32Array,
+        AbortController,
+        Event: class MockEvent {
+            constructor(type, init) {
+                this.type = type;
+                this.bubbles = Boolean(init?.bubbles);
+            }
+        },
+        CustomEvent: class MockCustomEvent {
+            constructor(type, init) {
+                this.type = type;
+                this.detail = init?.detail;
+            }
+        },
+        setTimeout,
+        clearTimeout,
+        queueMicrotask,
+        Date,
+        Math,
+        JSON,
+        Number,
+        String,
+        Boolean,
+        Array,
+        Object,
+        Map,
+        Set,
+        WeakSet,
+        Promise,
+        RegExp,
+        Error,
+        TypeError,
+        btoa: (s) => Buffer.from(s, 'binary').toString('base64'),
+        atob: (s) => Buffer.from(s, 'base64').toString('binary'),
+    };
+    vm.createContext(previewSandbox);
+    vm.runInContext(`${transformed}\nthis.CaptchaController = CaptchaController;\nthis.sha256FallbackHex = sha256FallbackHex;`, previewSandbox);
+    const previewEnv = {
+        sandbox: previewSandbox,
+        createEl: makeDomEl,
+        CaptchaController: previewSandbox.CaptchaController,
+        sha256FallbackHex: previewSandbox.sha256FallbackHex,
+    };
+    // Non-ASCII + surrogate pair pure-JS SHA-256 without TextEncoder matches node:crypto UTF-8
+    const nonAsciiSample = 'Türkçe 🚀 ALTCHA şğüöçı';
+    assert.equal(
+        previewEnv.sha256FallbackHex(nonAsciiSample),
+        crypto.createHash('sha256').update(nonAsciiSample, 'utf8').digest('hex'),
+        'sha256FallbackHex without TextEncoder must encode multi-byte UTF-8 and surrogate pairs identically to node:crypto',
+    );
+
+    // Turbo preview (<html data-turbo-preview>) defers auto-ALTCHA solve until turbo:load removes data-turbo-preview
+    previewEnv.sandbox.document.documentElement.setAttribute('data-turbo-preview', '');
+    const previewEl = previewEnv.createEl(['liveux-captcha']);
+    const previewTok = previewEnv.createEl();
+    const previewCtrl = new previewEnv.CaptchaController(previewEl);
+    previewCtrl.providerValue = 'altcha';
+    previewCtrl.modeValue = 'auto';
+    previewCtrl.hasChallengeUrlValue = false;
+    previewCtrl.hasChallengeValue = true;
+    previewCtrl.challengeValue = makeChallenge(4);
+    previewCtrl.hasTokenInputTarget = true;
+    previewCtrl.tokenInputTarget = previewTok;
+    previewCtrl.connect();
+    assert.equal(previewCtrl._deferredForTurboPreview, true, 'connect() must defer auto-solve during data-turbo-preview');
+    assert.equal(previewTok.value, '', 'Preview snapshot must not solve ALTCHA eagerly');
+
+    // Removing data-turbo-preview and firing turbo:load resumes and solves via pure-JS fallback (even when crypto.subtle.digest throws!)
+    previewEnv.sandbox.document.documentElement.removeAttribute('data-turbo-preview');
+    previewEnv.sandbox.document.listeners.get('turbo:load')();
+    await new Promise((r) => setTimeout(r, 20));
+    assert.notEqual(previewTok.value, '', 'Removing data-turbo-preview on turbo:load must solve ALTCHA via pure-JS fallback');
+
+    // Inline-only auto-mode submit followed by synchronous reset() drains _pendingSubmits and stays idle without error
+    const inlineForm = previewEnv.createEl();
+    inlineForm.tagName = 'FORM';
+    inlineForm.contains = () => true;
+    previewEl.closest = (sel) => (sel === 'form' ? inlineForm : null);
+    previewCtrl.disconnect();
+    previewCtrl.challengeValue = makeChallenge(2);
+    previewTok.value = '';
+    previewCtrl.connect();
+    inlineForm.listeners.get('focusin')({ target: previewEl });
+    await new Promise((r) => setTimeout(r, 20));
+    assert.notEqual(previewTok.value, '', 'Auto-mode inline-only widget must solve initial challenge on form focusin');
+    const submitEv = { type: 'submit', defaultPrevented: false, eventPhase: 0, preventDefault() { this.defaultPrevented = true; }, stopImmediatePropagation() {} };
+    inlineForm.listeners.get('submit')(submitEv);
+    assert.equal(submitEv.defaultPrevented, false);
+    // Synchronous reset() before 0ms _submitCheckTimer fires must drain completed submit and stay idle (no liveux-captcha--error)
+    previewCtrl.reset();
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(previewEl.classList.contains('liveux-captcha--error'), false, 'Inline-only post-submit reset() must stay idle instead of entering error state');
+    previewCtrl.disconnect();
+
+    // Deferred _onFormSubmit must NOT strip submitter formaction when button disconnects without replacement
+    const subForm = previewEnv.createEl();
+    subForm.tagName = 'FORM';
+    let bareRequestSubmitCount = 0;
+    subForm.requestSubmit = (sub) => {
+        if (sub === undefined) {
+            bareRequestSubmitCount += 1;
+        }
+    };
+    const subWidget = previewEnv.createEl(['liveux-captcha']);
+    subWidget.closest = (sel) => (sel === 'form' ? subForm : null);
+    const subTok = previewEnv.createEl();
+    const subCtrl = new previewEnv.CaptchaController(subWidget);
+    subCtrl.providerValue = 'altcha';
+    subCtrl.modeValue = 'invisible';
+    subCtrl.hasChallengeUrlValue = false;
+    subCtrl.hasChallengeValue = true;
+    subCtrl.challengeValue = makeChallenge(3);
+    subCtrl.hasTokenInputTarget = true;
+    subCtrl.tokenInputTarget = subTok;
+    subCtrl.connect();
+    const draftBtn = previewEnv.createEl();
+    draftBtn.type = 'submit';
+    draftBtn.form = subForm;
+    draftBtn.setAttribute('formaction', '/save-draft');
+    draftBtn.isConnected = false; // disconnected during async solve
+    const draftSubmitEv = {
+        type: 'submit',
+        submitter: draftBtn,
+        defaultPrevented: false,
+        preventDefault() { this.defaultPrevented = true; },
+        stopImmediatePropagation() {},
+    };
+    subForm.listeners.get('submit')(draftSubmitEv);
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(bareRequestSubmitCount, 0, 'Disconnected submitter with formaction override must not fall back to bare form.requestSubmit()');
+    subCtrl.disconnect();
 });

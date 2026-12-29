@@ -83,6 +83,7 @@ Eğer sağlayıcı olarak `turnstile` seçilmiş ancak `site_key` veya `secret_k
   - `symfony/rate-limiter`: ALTCHA challenge ucuna gelen istekleri sınırlandırmak için
   - `symfony/security-http`: Symfony `form_login` ekranlarını otomatik korumak için
   - `symfony/translation`: İngilizce / Türkçe arayüz ve hata metinleri için
+  - `symfony/ux-live-component`: Tek kullanımlık CAPTCHA sıfırlamalı reaktif LiveComponent formları için
   - `symfony/web-profiler-bundle`: Debug Toolbar ve LiveUX Profiler Hub paneli için
   - `symfony/webpack-encore-bundle`: AssetMapper yerine Webpack Encore ile derleme için
 
@@ -209,9 +210,13 @@ liveux_captcha:
         site_key: '%env(default::TURNSTILE_SITE_KEY)%'     # varsayılan: null
         secret_key: '%env(default::TURNSTILE_SECRET_KEY)%' # varsayılan: null
         timeout: 5.0           # HTTP zaman aşımı (saniye, 1.0..30.0)
-        allowed_hostnames: []  # Opsiyonel: siteverify yanıtındaki hostname doğrulama listesi
+        allowed_hostnames: []  # Yalnızca çıplak alan adları (şema, port veya joker karakter olmadan; Cloudflare test anahtarlarında [] bırakın)
         enforce_action: false  # Form koduyla eşleşen action eksikse reddet (Cloudflare test anahtarlarında false bırakın)
 ```
+
+> **Üretim Ortamı Güvenlik Notları:**
+> - **`APP_SECRET` (`kernel.secret`):** `AltchaService`, HMAC-SHA256 imzalama anahtarını `%kernel.secret%` üzerinden HKDF ile türetir. `APP_SECRET` için en az 16 rastgele bayt (32 onaltılık karakter) kullanın (`php bin/console liveux:captcha:doctor` zayıf veya varsayılan sırları raporlar).
+> - **Ters Vekil Sunucular (`framework.trusted_proxies`):** Bulmaca oran sınırlaması ve Turnstile `remoteip` doğrulaması `$request->getClientIp()` değerini okur. Cloudflare, Nginx veya yük dengeleyici arkasında tüm ziyaretçilerin aynı vekil IP kovasını paylaşmaması için `framework.trusted_proxies` ayarını yapılandırın.
 
 ### `enabled_forms` Nasıl Çalışır?
 
@@ -564,7 +569,7 @@ public function kaydet(CaptchaVerifier $captchaVerifier): void
         return;
     }
 
-    // ALTCHA token'ları tek kullanımlıktır; ileride form doğrulama hatası alırsanız
+    // Hem ALTCHA hem Cloudflare Turnstile token'ları tek kullanımlıktır; ileride form doğrulama hatası alırsanız
     // yine captchaToken'ı sıfırlayıp 'liveux:captcha:reset' olayını tetikleyin.
 }
 ```
@@ -649,7 +654,15 @@ liveux_captcha:
     settings_provider: App\Security\Captcha\SiteCaptchaSettingsProvider
 ```
 
-Yönetim panelinde ayarlar kaydedildikten sonra aynı istek içinde güncel verinin okunması için `$settingsProvider->clearCache()` metodunu çağırın.
+Yönetim panelinde ayarlar kaydedildikten sonra aynı istek içinde güncel verinin okunması için `$settingsProvider->clearCache()` metodunu çağırın. Veritabanında `turnstileSecretKey` değerini şifreli olarak (örneğin AES-256-GCM ile) saklayın ve yönetim paneli formlarında mevcut değeri geri yazdırmayan (write-only) alan olarak sunun.
+
+### İçerik Güvenlik Politikası (CSP) ve Trusted Types
+
+Uygulamanız katı bir Content Security Policy veya Trusted Types politikası uyguluyorsa:
+
+- **ALTCHA (Sunucu İçi):** Arka plan Web Worker Proof-of-Work çözümü için `worker-src 'self' blob:` (`blob:` verilmezse denetleyici otomatik olarak ana iş parçacığı çözümüne düşer), `style-src 'self'` (`'unsafe-inline'` gerekmez) ve `/_captcha/altcha-challenge` kullanılıyorsa `connect-src 'self'` izinlerini ekleyin.
+- **Cloudflare Turnstile:** `script-src 'self' https://challenges.cloudflare.com` (veya `'nonce-<NONCE>'`; denetleyici mevcut `<script nonce="...">` ya da `<meta name="csp-nonce" content="...">` etiketinden nonce değerini otomatik devralır) ve `frame-src https://challenges.cloudflare.com` izinlerini tanımlayın.
+- **Trusted Types (`require-trusted-types-for 'script'`):** Denetleyicinin Turnstile betiği ve ALTCHA Blob Worker için güvenli betik URL'leri üretebilmesi adına `trusted-types` yönergesine `liveux-captcha` politikasını (`trusted-types liveux-captcha ...`) ekleyin.
 
 ---
 
@@ -749,7 +762,7 @@ error:
 - Evet. Tarayıcıların `crypto.subtle` API'si yalnızca HTTPS ve `localhost` üzerinde çalışır; Stimulus controller içinde dahili saf JavaScript SHA-256 yedeği bulunduğu için HTTP yerel ağ adreslerinde de sorunsuz çalışır.
 
 **LiveComponent formunu üst üste iki kez gönderince "geçersiz veya süresi dolmuş" hatası alıyorum.**
-- ALTCHA çözümleri tekrar saldırısını (replay attack) önlemek için tek kullanımlıktır. Form doğrulama hatası oluştuğunda `$this->captchaToken = ''` yapıp `$this->dispatchBrowserEvent('liveux:captcha:reset', ['form' => 'register'])` (veya sayfadaki tüm widget'ları sıfırlamak için parametresiz) çağırarak widget'ı sıfırlayın.
+- Hem ALTCHA hem de Cloudflare Turnstile çözümleri tekrar saldırısını (replay attack) önlemek için tek kullanımlıktır. Form doğrulama hatası oluştuğunda `$this->captchaToken = ''` yapıp `$this->dispatchBrowserEvent('liveux:captcha:reset', ['form' => 'register'])` (veya sayfadaki tüm widget'ları sıfırlamak için parametresiz) çağırarak widget'ı sıfırlayın.
 
 ---
 

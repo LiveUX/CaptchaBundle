@@ -105,6 +105,20 @@ final class CaptchaDataCollector extends DataCollector
         $this->data = $this->emptyData();
     }
 
+    public function __clone(): void
+    {
+        $this->settingsProvider = null;
+        $this->recorder = null;
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    public function __debugInfo(): array
+    {
+        return ['data' => $this->data];
+    }
+
     public function getConfiguredProvider(): string
     {
         return is_string($this->data['configured_provider'] ?? null) ? $this->data['configured_provider'] : 'disabled';

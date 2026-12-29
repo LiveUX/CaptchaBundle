@@ -38,7 +38,7 @@ final class DoctorAndHelpersTest extends TestCase
         );
 
         $tester = new CommandTester($command);
-        $tester->execute(['--skip-self-test' => true]);
+        self::assertSame(Command::SUCCESS, $tester->execute(['--skip-self-test' => true]));
         $normalized = (string) preg_replace('/\s+/', ' ', $tester->getDisplay());
         self::assertStringContainsString('dummy test keys', $normalized);
 
@@ -52,7 +52,7 @@ final class DoctorAndHelpersTest extends TestCase
             new AltchaService('doctor-secret', new ArrayAdapter(), 600),
         );
         $realTester = new CommandTester($realKeys);
-        $realTester->execute(['--skip-self-test' => true]);
+        self::assertSame(Command::SUCCESS, $realTester->execute(['--skip-self-test' => true]));
         self::assertStringNotContainsString('dummy test keys', (string) preg_replace('/\s+/', ' ', $realTester->getDisplay()));
 
         // Missing HttpClient when Turnstile is active must fail doctor with an explicit lockout warning.
@@ -202,7 +202,7 @@ final class DoctorAndHelpersTest extends TestCase
             loginRoutes: ['app_login' => 'user_login'],
         );
         $mismatchTester = new CommandTester($mismatchCommand);
-        $mismatchTester->execute(['--skip-self-test' => true]);
+        self::assertSame(Command::SUCCESS, $mismatchTester->execute(['--skip-self-test' => true]));
         $mismatchDisplay = (string) preg_replace('/\s+/', ' ', $mismatchTester->getDisplay());
         self::assertStringContainsString('app_login (user_login)', $mismatchDisplay);
 
@@ -505,5 +505,41 @@ final class DoctorAndHelpersTest extends TestCase
                 sprintf('Invalid field pair (%s, %s) must fail doctor.', $tokField, $hpField),
             );
         }
+
+        // DoctorCommand redacts DSN credentials and control characters from failing settings provider output
+        $dsnFailingDoctor = new DoctorCommand(
+            settingsProvider: new class implements CaptchaSettingsProviderInterface {
+                public function getSettings(): CaptchaSettings
+                {
+                    throw new \RuntimeException("PDO failed: pgsql://app_user:Secr3t@Pass!@pg.internal:5432/app\r\n{\"client_secret\":\"JsonLeak99\"}");
+                }
+
+                public function clearCache(): void
+                {
+                }
+            },
+            altchaService: $altcha,
+        );
+        $dsnTester = new CommandTester($dsnFailingDoctor);
+        self::assertSame(Command::FAILURE, $dsnTester->execute(['--skip-self-test' => true]));
+        $dsnOut = $dsnTester->getDisplay();
+        self::assertStringContainsString('pgsql://[REDACTED]@pg.internal:5432/app', $dsnOut);
+        self::assertStringNotContainsString('Secr3t@Pass!', $dsnOut);
+        self::assertStringNotContainsString('JsonLeak99', $dsnOut);
+
+        // CaptchaWidget normalizes mixed-case primary subtags, rejects invalid primary subtags & root, and rejects whitespace formAttr
+        $widget = new \LiveUX\CaptchaBundle\Twig\Components\CaptchaWidget($settingsProvider, $altcha);
+        $widget->locale = 'Tr_TR';
+        self::assertSame('tr_TR', $widget->getResolvedTranslationLocale());
+        $widget->locale = 'tR';
+        self::assertSame('tr', $widget->getResolvedTranslationLocale());
+        foreach (['a123', 'aaaaaaaaa', 'root', 'ROOT', 'auto'] as $badLocale) {
+            $widget->locale = $badLocale;
+            self::assertNull($widget->getResolvedTranslationLocale(), sprintf('Locale "%s" must be rejected.', $badLocale));
+        }
+        $widget->formAttr = 'valid_form_id';
+        self::assertSame('valid_form_id', $widget->getResolvedFormAttr());
+        $widget->formAttr = 'invalid form id';
+        self::assertNull($widget->getResolvedFormAttr());
     }
 }

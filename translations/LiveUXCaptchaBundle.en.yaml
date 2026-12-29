@@ -15,6 +15,7 @@ error:
     token_invalid: 'Security verification is invalid or expired. Please verify again.'
     rate_limited: 'Too many verification requests. Please wait a moment.'
     service_unavailable: 'Security verification is temporarily unavailable. Please try again later.'
+    invalid_submission: 'Invalid form submission.'
 
 widget:
     honeypot:

@@ -4018,14 +4018,19 @@ final class CaptchaTypeTest extends TestCase
         self::assertStringContainsString('data-model="norender|contact[captcha]"', $valuelessLiveHtml);
         self::assertStringNotContainsString('liveux-captcha__honeypot', $valuelessLiveHtml);
 
-        // 6c. form_row with label + help + error emits non-dangling <div id="..._label">, role="group", aria-labelledby, and aria-describedby
+        // 6c. form_row with label + help + error emits non-dangling <div id="..._label">, role="group", aria-labelledby, and aria-describedby (preserving explicit attr.aria-describedby)
         $labelledForm = $factory->createNamedBuilder('contact', FormType::class)
             ->add('captcha', CaptchaType::class, [
                 'form_code' => 'contact',
                 'label' => 'Security Check',
                 'help' => 'Verify humanity',
+                'attr' => [
+                    'aria-describedby' => 'custom_privacy_hint',
+                    'form' => 'bad whitespace id',
+                ],
             ])
             ->getForm();
+        $labelledForm->get('captcha')->addError(new \Symfony\Component\Form\FormError('Verification failed.'));
         $labelledHtml = $e2eTwig->render('render_row.html.twig', [
             'form' => $labelledForm->createView(),
         ]);
@@ -4033,7 +4038,10 @@ final class CaptchaTypeTest extends TestCase
         self::assertStringContainsString('id="contact_captcha_label"', $labelledHtml);
         self::assertStringContainsString('role="group"', $labelledHtml);
         self::assertStringContainsString('aria-labelledby="contact_captcha_label"', $labelledHtml);
-        self::assertStringContainsString('aria-describedby="contact_captcha_help"', $labelledHtml);
+        self::assertStringContainsString('custom_privacy_hint', $labelledHtml);
+        self::assertStringContainsString('contact_captcha_help', $labelledHtml);
+        self::assertStringContainsString('Verification failed.', $labelledHtml);
+        self::assertStringNotContainsString('form="bad whitespace id"', $labelledHtml, 'Whitespace-containing HTML5 form IDREFs must be rejected.');
 
         // 6d. Standalone form_widget without form_row or form_label must NOT emit a dangling aria-labelledby even if PHP configured label
         $widgetOnlyLabelledForm = $factory->createNamedBuilder('contact', FormType::class)
@@ -4432,7 +4440,7 @@ final class CaptchaTypeTest extends TestCase
         self::assertStringNotContainsString('class="control-label"', $f5Html, 'Foundation 5 label must not receive Bootstrap 3 control-label class even when label/id contain that substring.');
 
         // Real TwigBridge bootstrap_5_layout, foundation_5_layout (with errors), and tailwind_2_layout themes preserve their exact label classes.
-        $bridgeViewsDir = \dirname(__DIR__, 2) . '/vendor/symfony/twig-bridge/Resources/views/Form';
+        $bridgeViewsDir = \dirname((string) (new \ReflectionClass(\Symfony\Bridge\Twig\Extension\FormExtension::class))->getFileName(), 2) . '/Resources/views/Form';
         $renderThemeLabel = static function (string $theme, array $overrides = []) use ($preLexedWidgetTwig, $bridgeViewsDir): string {
             /** @var array<string, mixed> $overrides */
             $env = new \Twig\Environment(new \Twig\Loader\ChainLoader([
@@ -5475,6 +5483,168 @@ final class CaptchaTypeTest extends TestCase
             );
         } finally {
             $requestStack->pop();
+        }
+    }
+
+    public function testAutoInitializeFalseCollectionEntriesSafeCorePreSubmitFastPathLocalizedInvalidSubmissionAndLabelComments(): void
+    {
+        // 1. CaptchaExtension::extractLabelClass strips leading HTML comments and reads nested <label> inside unclassed wrappers
+        self::assertSame(
+            'form-label fw-semibold',
+            \LiveUX\CaptchaBundle\Twig\CaptchaExtension::extractLabelClass("  <!-- twig debug -->\n<!-- second --> <label class=\"form-label fw-semibold\" for=\"x\">Label</label>"),
+        );
+        self::assertSame(
+            'text-sm font-medium',
+            \LiveUX\CaptchaBundle\Twig\CaptchaExtension::extractLabelClass('<div data-label-wrapper><label class="text-sm font-medium">Security</label></div>'),
+        );
+        self::assertSame(
+            'small-3 columns',
+            \LiveUX\CaptchaBundle\Twig\CaptchaExtension::extractLabelClass('<div class="small-3 columns"><label class="right inline">Security</label></div>'),
+        );
+
+        // 2. CollectionType (allow_add: true) with entry_options: ['auto_initialize' => false] adding CaptchaType in PRE_SET_DATA must enforce root honeypot and strip aux fields on 0-entry submit
+        $altcha = new AltchaService('auto-init-false-collection-secret-1234', new ArrayAdapter(), 600);
+        $settings = new CaptchaSettings(
+            provider: CaptchaProvider::ALTCHA,
+            enabledForms: ['contact'],
+            honeypotEnabled: true,
+        );
+        $trTranslator = new class implements \Symfony\Contracts\Translation\TranslatorInterface {
+            /**
+             * @param array<string, mixed> $parameters
+             */
+            public function trans(string $id, array $parameters = [], ?string $domain = null, ?string $locale = null): string
+            {
+                if ($domain === CaptchaVerifier::TRANSLATION_DOMAIN && $id === 'error.invalid_submission') {
+                    return 'Geçersiz form gönderimi.';
+                }
+
+                return $id;
+            }
+
+            public function getLocale(): string
+            {
+                return 'tr';
+            }
+        };
+        $verifier = new CaptchaVerifier(
+            new StaticCaptchaSettingsProvider($settings),
+            $altcha,
+            new TurnstileService(new MockHttpClient()),
+            translator: $trTranslator,
+        );
+        $requestStack = new RequestStack();
+        $ext = new CaptchaFormTypeExtension(requestStack: $requestStack, captchaVerifier: $verifier);
+
+        $preSetDataEntryType = new class extends \Symfony\Component\Form\AbstractType {
+            public function buildForm(\Symfony\Component\Form\FormBuilderInterface $builder, array $options): void
+            {
+                $builder->add('title', TextType::class);
+                $builder->addEventListener(\Symfony\Component\Form\FormEvents::PRE_SET_DATA, static function (\Symfony\Component\Form\FormEvent $e): void {
+                    $e->getForm()->add('captcha', CaptchaType::class, ['form_code' => 'contact']);
+                });
+            }
+        };
+
+        $factory = Forms::createFormFactoryBuilder()
+            ->addExtension(new PreloadedExtension(
+                [new CaptchaType($verifier, $requestStack), $preSetDataEntryType],
+                [
+                    FormType::class => [$ext],
+                    \Symfony\Component\Form\Extension\Core\Type\CollectionType::class => [$ext],
+                ],
+            ))
+            ->getFormFactory();
+
+        $zeroEntryForm = $factory->createNamedBuilder('', FormType::class)
+            ->add('name', TextType::class)
+            ->add('items', \Symfony\Component\Form\Extension\Core\Type\CollectionType::class, [
+                'entry_type' => $preSetDataEntryType::class,
+                'allow_add' => true,
+                'entry_options' => ['auto_initialize' => false],
+            ])
+            ->getForm();
+        $zeroEntryForm->submit([
+            'name' => 'Bot',
+            'items' => [],
+            '_hp_website' => 'https://spam.example',
+        ]);
+        self::assertFalse($zeroEntryForm->isValid(), 'CollectionType with auto_initialize: false in entry_options must enforce root honeypot on 0-entry submissions.');
+        self::assertSame([], $zeroEntryForm->getExtraData(), 'Unnamed root form must strip _hp_website from extraData even when entry_options sets auto_initialize: false.');
+
+        // 3. Unsubmitted enabled CaptchaType branch (added in FormEvents::SUBMIT) localizes error.invalid_submission via TranslatorInterface
+        $lateSubmitCaptchaBuilder = $factory->createBuilder(FormType::class)
+            ->add('name', TextType::class);
+        $lateSubmitCaptchaBuilder->addEventListener(
+            \Symfony\Component\Form\FormEvents::SUBMIT,
+            static function (\Symfony\Component\Form\FormEvent $e): void {
+                $e->getForm()->add('captcha', CaptchaType::class, ['form_code' => 'contact']);
+            },
+        );
+        $lateSubmitCaptchaForm = $lateSubmitCaptchaBuilder->getForm();
+        $lateSubmitCaptchaForm->submit(['name' => 'Alice']);
+        self::assertFalse($lateSubmitCaptchaForm->isValid());
+        $errorMessages = [];
+        foreach ($lateSubmitCaptchaForm->getErrors(true) as $err) {
+            $errorMessages[] = $err->getMessage();
+        }
+        self::assertContains('Geçersiz form gönderimi.', $errorMessages);
+
+        // 4. Built-in Symfony ChoiceType on a non-CAPTCHA form hits the cleanTreeAt256 && !hadForeignPreSubmit fast-path
+        $plainChoiceForm = $factory->createBuilder(FormType::class)
+            ->add('role', \Symfony\Component\Form\Extension\Core\Type\ChoiceType::class, [
+                'choices' => ['User' => 'user', 'Admin' => 'admin'],
+            ])
+            ->getForm();
+        $capturedProp = new \ReflectionProperty(CaptchaFormTypeExtension::class, 'capturedRootState');
+        $plainChoiceForm->submit(['role' => 'user']);
+        /** @var ?\WeakMap<\Symfony\Component\Form\FormInterface, array<string, mixed>> $stateMap */
+        $stateMap = $capturedProp->getValue();
+        // Because clean non-CAPTCHA forms unset their root state on POST_SUBMIT, inspect right during PRE_SUBMIT via a second form
+        $observedFastPath = null;
+        $probeChoiceBuilder = $factory->createBuilder(FormType::class)
+            ->add('role', \Symfony\Component\Form\Extension\Core\Type\ChoiceType::class, [
+                'choices' => ['User' => 'user', 'Admin' => 'admin'],
+            ]);
+        $probeChoiceBuilder->get('role')->addEventListener(
+            \Symfony\Component\Form\FormEvents::SUBMIT,
+            static function (\Symfony\Component\Form\FormEvent $e) use ($capturedProp, &$observedFastPath): void {
+                $rootForm = $e->getForm()->getParent();
+                /** @var ?\WeakMap<\Symfony\Component\Form\FormInterface, array<string, mixed>> $m */
+                $m = $capturedProp->getValue();
+                $entry = $m !== null && $rootForm !== null && isset($m[$rootForm])
+                    ? $m[$rootForm]
+                    : null;
+                $observedFastPath = is_array($entry)
+                    && ($entry['cleanTreeAt256'] ?? false) === true
+                    && ($entry['hadForeignPreSubmit'] ?? true) === false;
+            },
+        );
+        $probeChoiceForm = $probeChoiceBuilder->getForm();
+        $probeChoiceForm->submit(['role' => 'user']);
+        self::assertNull($stateMap !== null && isset($stateMap[$plainChoiceForm]) ? $stateMap[$plainChoiceForm] : null);
+        self::assertTrue($observedFastPath, 'Built-in ChoiceType PRE_SUBMIT closures must not defeat the cleanTreeAt256 fast-path.');
+
+        // 5. Non-TransformationFailedException thrown inside delete_empty callback during PATCH drains temporary FormError('') marker on createView()
+        $throwingDeleteForm = $factory->createBuilder(FormType::class)
+            ->add('items', \Symfony\Component\Form\Extension\Core\Type\CollectionType::class, [
+                'entry_type' => $preSetDataEntryType::class,
+                'allow_add' => false,
+                'allow_delete' => false,
+                'delete_empty' => static function (): bool {
+                    throw new \RuntimeException('Custom delete_empty failure');
+                },
+            ])
+            ->getForm();
+        $throwingDeleteForm->setData(['items' => [null]]);
+        try {
+            $throwingDeleteForm->submit([], false);
+            self::fail('Expected RuntimeException from delete_empty callback.');
+        } catch (\RuntimeException) {
+        }
+        $throwingDeleteForm->createView();
+        foreach ($throwingDeleteForm->getErrors(true) as $remainingError) {
+            self::assertNotSame('', $remainingError->getMessage(), 'Temporary empty FormError marker must be drained by buildView().');
         }
     }
 

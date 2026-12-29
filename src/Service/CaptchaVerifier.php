@@ -10,6 +10,7 @@ use LiveUX\CaptchaBundle\Internal\LogSanitizer;
 use LiveUX\CaptchaBundle\Model\CaptchaSettings;
 use LiveUX\CaptchaBundle\Profiler\CaptchaProfilerRecorder;
 use Psr\Log\LoggerInterface;
+use Symfony\Component\HttpFoundation\Exception\ConflictingHeadersException;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Contracts\Translation\TranslatorInterface;
 
@@ -101,7 +102,7 @@ final readonly class CaptchaVerifier
         ?string $tokenField = null,
         ?string $honeypotField = null,
     ): ?string {
-        $this->validateFieldOverrides($tokenField, $honeypotField);
+        [$primaryKey, $honeypotKey] = $this->resolveFieldNames($tokenField, $honeypotField);
         $startedAtNs = hrtime(true);
         $cleanFormCode = trim($formCode);
         $loaded = $this->loadSettingsForVerification($cleanFormCode, $startedAtNs);
@@ -113,28 +114,47 @@ final readonly class CaptchaVerifier
                 settings: $loaded,
                 token: null,
                 formCode: $cleanFormCode,
-                clientIp: $request->getClientIp(),
+                clientIp: null,
                 honeypotValue: null,
                 startedAtNs: $startedAtNs,
             );
         }
 
         ['payload' => $payload, 'unreadableJson' => $unreadableJson, 'scannedBag' => $scannedBag] = $this->readPayload($request);
-        [$primaryKey, $token] = $this->extractTokenFromPayload($payload, $tokenField);
-        $honeypot = $this->extractHoneypotFromRequest($request, $payload, $honeypotField, $primaryKey, $unreadableJson, $scannedBag);
+        $token = $this->extractTokenFromPayload($payload, $primaryKey);
+        $honeypot = $this->extractHoneypotFromRequest($request, $payload, $honeypotKey, $unreadableJson, $scannedBag);
+        $clientIp = $loaded->effectiveProvider() === CaptchaProvider::TURNSTILE
+            ? self::safeClientIp($request)
+            : null;
 
         return $this->verifyWithSettings(
             settings: $loaded,
             token: $token,
             formCode: $cleanFormCode,
-            clientIp: $request->getClientIp(),
+            clientIp: $clientIp,
             honeypotValue: $honeypot,
             startedAtNs: $startedAtNs,
         );
     }
 
-    private function validateFieldOverrides(?string $tokenField, ?string $honeypotField): void
+    private static function safeClientIp(Request $request): ?string
     {
+        try {
+            return $request->getClientIp();
+        } catch (ConflictingHeadersException) {
+            return null;
+        }
+    }
+
+    /**
+     * @return array{string, string}
+     */
+    private function resolveFieldNames(?string $tokenField = null, ?string $honeypotField = null): array
+    {
+        if ($tokenField === null && $honeypotField === null) {
+            return [$this->tokenField, $this->honeypotField];
+        }
+
         $customTokenField = $tokenField !== null ? trim($tokenField) : '';
         if ($customTokenField !== '' && preg_match(self::FIELD_PATTERN, $customTokenField) !== 1) {
             throw new \InvalidArgumentException('CAPTCHA token_field must contain 1 to 64 alphanumeric, underscore, or hyphen characters.');
@@ -149,6 +169,8 @@ final readonly class CaptchaVerifier
         if (strtolower($honeypotKey) === 'cf-turnstile-response' || $honeypotKey === $primaryKey) {
             throw new \InvalidArgumentException('CAPTCHA honeypot_field must not collide with token_field or "cf-turnstile-response".');
         }
+
+        return [$primaryKey, $honeypotKey];
     }
 
     /**
@@ -156,26 +178,17 @@ final readonly class CaptchaVerifier
      */
     public function extractTokenValue(Request $request, ?string $tokenField = null): string
     {
-        $this->validateFieldOverrides($tokenField, null);
+        [$primaryKey] = $this->resolveFieldNames($tokenField, null);
         ['payload' => $payload] = $this->readPayload($request);
-        [, $token] = $this->extractTokenFromPayload($payload, $tokenField);
 
-        return $token;
+        return $this->extractTokenFromPayload($payload, $primaryKey);
     }
 
     /**
      * @param array<mixed> $payload
-     *
-     * @return array{string, string}
      */
-    private function extractTokenFromPayload(array $payload, ?string $tokenField = null): array
+    private function extractTokenFromPayload(array $payload, string $primaryKey): string
     {
-        $customTokenField = $tokenField !== null ? trim($tokenField) : '';
-        if ($customTokenField !== '' && preg_match(self::FIELD_PATTERN, $customTokenField) !== 1) {
-            throw new \InvalidArgumentException('CAPTCHA token_field must contain 1 to 64 alphanumeric, underscore, or hyphen characters.');
-        }
-        $primaryKey = $customTokenField !== '' ? $customTokenField : $this->tokenField;
-
         $rawPrimary = $payload[$primaryKey] ?? null;
         if ($rawPrimary !== null && !is_string($rawPrimary)) {
             $token = '';
@@ -194,7 +207,7 @@ final readonly class CaptchaVerifier
             }
         }
 
-        return [$primaryKey, $token];
+        return $token;
     }
 
     /**
@@ -204,13 +217,12 @@ final readonly class CaptchaVerifier
      */
     public function extractRequestFields(Request $request, ?string $tokenField = null, ?string $honeypotField = null): array
     {
-        $this->validateFieldOverrides($tokenField, $honeypotField);
+        [$primaryKey, $honeypotKey] = $this->resolveFieldNames($tokenField, $honeypotField);
         ['payload' => $payload, 'unreadableJson' => $unreadableJson, 'scannedBag' => $scannedBag] = $this->readPayload($request);
-        [$activeTokenField, $token] = $this->extractTokenFromPayload($payload, $tokenField);
 
         return [
-            'token' => $token,
-            'honeypot' => $this->extractHoneypotFromRequest($request, $payload, $honeypotField, $activeTokenField, $unreadableJson, $scannedBag),
+            'token' => $this->extractTokenFromPayload($payload, $primaryKey),
+            'honeypot' => $this->extractHoneypotFromRequest($request, $payload, $honeypotKey, $unreadableJson, $scannedBag),
         ];
     }
 
@@ -219,12 +231,10 @@ final readonly class CaptchaVerifier
      */
     public function extractHoneypotValue(Request $request, ?string $honeypotField = null, ?string $tokenField = null): string
     {
-        $this->validateFieldOverrides($tokenField, $honeypotField);
-        $customTokenField = $tokenField !== null ? trim($tokenField) : '';
-        $primaryKey = $customTokenField !== '' ? $customTokenField : $this->tokenField;
+        [, $honeypotKey] = $this->resolveFieldNames($tokenField, $honeypotField);
         ['payload' => $payload, 'unreadableJson' => $unreadableJson, 'scannedBag' => $scannedBag] = $this->readPayload($request);
 
-        return $this->extractHoneypotFromRequest($request, $payload, $honeypotField, $primaryKey, $unreadableJson, $scannedBag);
+        return $this->extractHoneypotFromRequest($request, $payload, $honeypotKey, $unreadableJson, $scannedBag);
     }
 
     /**
@@ -233,12 +243,11 @@ final readonly class CaptchaVerifier
     private function extractHoneypotFromRequest(
         Request $request,
         array $payload,
-        ?string $honeypotField,
-        string $activeTokenField,
+        string $honeypotKey,
         bool $unreadableJson = false,
         ?object $scannedBag = null,
     ): string {
-        $honeypot = $this->extractHoneypotFromPayload($payload, $honeypotField, $activeTokenField);
+        $honeypot = $this->extractHoneypotFromPayload($payload, $honeypotKey);
         if ($honeypot === '') {
             $realIsQuery = \in_array($request->getRealMethod(), ['GET', 'HEAD', 'OPTIONS', 'TRACE'], true);
             $effectiveIsQuery = \in_array($request->getMethod(), ['GET', 'HEAD', 'OPTIONS', 'TRACE'], true);
@@ -250,7 +259,7 @@ final readonly class CaptchaVerifier
                     continue;
                 }
                 if ($bag->count() > 0) {
-                    $candidate = $this->extractHoneypotFromPayload($bag->all(), $honeypotField, $activeTokenField);
+                    $candidate = $this->extractHoneypotFromPayload($bag->all(), $honeypotKey);
                     if ($candidate !== '') {
                         return $candidate;
                     }
@@ -267,16 +276,8 @@ final readonly class CaptchaVerifier
     /**
      * @param array<mixed> $payload
      */
-    private function extractHoneypotFromPayload(array $payload, ?string $honeypotField, string $activeTokenField): string
+    private function extractHoneypotFromPayload(array $payload, string $honeypotKey): string
     {
-        $customHoneypotField = $honeypotField !== null ? trim($honeypotField) : '';
-        if ($customHoneypotField !== '' && preg_match(self::FIELD_PATTERN, $customHoneypotField) !== 1) {
-            throw new \InvalidArgumentException('CAPTCHA honeypot_field must contain 1 to 64 alphanumeric, underscore, or hyphen characters.');
-        }
-        $honeypotKey = $customHoneypotField !== '' ? $customHoneypotField : $this->honeypotField;
-        if (strtolower($honeypotKey) === 'cf-turnstile-response' || $honeypotKey === $activeTokenField) {
-            throw new \InvalidArgumentException('CAPTCHA honeypot_field must not collide with token_field or "cf-turnstile-response".');
-        }
         $rawHoneypot = $payload[$honeypotKey] ?? null;
 
         if ($rawHoneypot === null || $rawHoneypot === '') {
@@ -927,6 +928,16 @@ final readonly class CaptchaVerifier
         $this->record($cleanFormCode, $effectiveProvider->value, true, 'verified', $startedAtNs);
 
         return null;
+    }
+
+    /**
+     * @internal
+     *
+     * @return non-empty-string
+     */
+    public function getInvalidSubmissionMessage(): string
+    {
+        return $this->translate('error.invalid_submission', 'Invalid form submission.');
     }
 
     private function record(string $formCode, string $provider, bool $passed, string $reason, int|float $startedAtNs): void

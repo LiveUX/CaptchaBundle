@@ -1,6 +1,7 @@
 parameters:
     level: 10
     paths:
+        - .php-cs-fixer.dist.php
         - config
         - src
         - tests
@@ -10,13 +11,23 @@ parameters:
     ignoreErrors:
         # RateLimiterFactoryInterface exists since symfony/rate-limiter 7.3. These errors appear only on the Symfony 6.4 CI matrix.
         -
-            message: '#RateLimiterFactoryInterface#'
-            paths:
-                - src/Controller/AltchaChallengeController.php
-                - tests/Security/CaptchaSecurityHardeningTest.php
+            message: '#\bSymfony\\Component\\RateLimiter\\RateLimiterFactoryInterface\b#'
+            identifier: class.notFound
+            path: src/Controller/AltchaChallengeController.php
+            reportUnmatched: false
+        -
+            message: '#^Parameter \#3 \$rateLimiter of class LiveUX\\CaptchaBundle\\Controller\\AltchaChallengeController constructor expects .*, Symfony\\Component\\RateLimiter\\CompoundRateLimiterFactory given\.$#'
+            identifier: argument.type
+            path: tests/Security/CaptchaSecurityHardeningTest.php
             reportUnmatched: false
         # PolymorphicCollectionType and EntryTypeProviderInterface exist since symfony/form 8.2. These errors appear only on Symfony 6.4 and 7.4 CI matrices.
         -
-            message: '#(PolymorphicCollectionType|EntryTypeProviderInterface)#'
+            message: '#\bSymfony\\Component\\Form\\(Extension\\Core\\Type\\PolymorphicCollectionType|EntryTypeProviderInterface)\b#'
+            identifier: class.notFound
+            path: tests/Form/CaptchaTypeTest.php
+            reportUnmatched: false
+        -
+            message: '#\bSymfony\\Component\\Form\\(Extension\\Core\\Type\\PolymorphicCollectionType|EntryTypeProviderInterface)\b#'
+            identifier: argument.type
             path: tests/Form/CaptchaTypeTest.php
             reportUnmatched: false

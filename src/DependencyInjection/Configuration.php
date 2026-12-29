@@ -565,17 +565,18 @@ final class Configuration implements ConfigurationInterface
             if (is_string($v) && self::isEnvPlaceholder($v, $container)) {
                 return $v;
             }
-            if ($v === null || $v === '') {
+            if ($v === null || (is_string($v) && trim($v) === '')) {
                 throw new UnsetKeyException(sprintf('Unset empty %s.', $optionPath));
             }
-            if (!is_string($v) || !in_array($v, $allowed, true)) {
+            $normalized = is_string($v) ? strtolower(trim($v)) : null;
+            if ($normalized === null || !in_array($normalized, $allowed, true)) {
                 $encoded = is_scalar($v) ? json_encode($v, \JSON_UNESCAPED_SLASHES) : false;
                 $display = is_string($encoded) ? $encoded : (is_string($v) ? '(invalid UTF-8)' : get_debug_type($v));
 
                 throw new \InvalidArgumentException(sprintf('The value %s is not allowed for "%s". Permissible values: %s.', $display, $optionPath, implode(', ', array_map(static fn (string $a): string => '"' . $a . '"', $allowed))));
             }
 
-            return $v;
+            return $normalized;
         };
     }
 }

@@ -32,15 +32,29 @@ final class CaptchaExtension extends AbstractExtension
     }
 
     /**
-     * Extracts and decodes the class attribute from the first HTML element in a probed form_label output.
+     * Extracts and decodes the class attribute from the first HTML element (or nested <label>) in a probed form_label output.
      */
     public static function extractLabelClass(string $html): string
     {
-        $trimmed = ltrim($html, " \t\r\n\f");
+        $trimmed = preg_replace('/^(?:[ \t\r\n\f]+|<!--.*?-->)+/s', '', $html) ?? '';
         if (preg_match('/^<[a-zA-Z][\w:-]*((?:[ \t\r\n\f]+[^ \t\r\n\f>"\'\/=]+(?:[ \t\r\n\f]*=[ \t\r\n\f]*(?:"[^"]*"|\'[^\']*\'|[^ \t\r\n\f"\'=<>`]+))?)*+)[ \t\r\n\f]*\/?>/s', $trimmed, $tagMatch) !== 1) {
             return '';
         }
-        $attrs = $tagMatch[1];
+
+        $firstClass = self::decodeClassAttribute($tagMatch[1]);
+        if ($firstClass !== '') {
+            return $firstClass;
+        }
+
+        if (preg_match('/<label\b((?:[ \t\r\n\f]+[^ \t\r\n\f>"\'\/=]+(?:[ \t\r\n\f]*=[ \t\r\n\f]*(?:"[^"]*"|\'[^\']*\'|[^ \t\r\n\f"\'=<>`]+))?)*+)[ \t\r\n\f]*\/?>/is', $trimmed, $labelMatch) === 1) {
+            return self::decodeClassAttribute($labelMatch[1]);
+        }
+
+        return '';
+    }
+
+    private static function decodeClassAttribute(string $attrs): string
+    {
         $offset = 0;
         $raw = null;
         $len = strlen($attrs);

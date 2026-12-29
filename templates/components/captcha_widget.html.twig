@@ -30,9 +30,9 @@
             data-lpignore="true"
             data-bwignore="true"
             data-form-type="other"
-            {% if resolvedFormAttr is not null and resolvedFormAttr != '' %}form="{{ resolvedFormAttr }}"{% endif %}
+            {% if resolvedFormAttr is not null %}form="{{ resolvedFormAttr }}"{% endif %}
             {% set hpLiveModel = this.resolvedHoneypotLiveModel %}
-            {% if hpLiveModel is not null and hpLiveModel != '' %}data-model="norender|{{ hpLiveModel }}"{% endif %}
+            {% if hpLiveModel is not null %}data-model="norender|{{ hpLiveModel }}"{% endif %}
         />
     </div>
 {% endif %}
@@ -93,9 +93,9 @@
             value=""
             autocomplete="off"
             data-liveux--captcha-target="tokenInput"
-            {% if resolvedFormAttr is not null and resolvedFormAttr != '' %}form="{{ resolvedFormAttr }}"{% endif %}
+            {% if resolvedFormAttr is not null %}form="{{ resolvedFormAttr }}"{% endif %}
             {% set tokenLiveModel = this.resolvedLiveModel %}
-            {% if tokenLiveModel is not null and tokenLiveModel != '' %}data-model="norender|{{ tokenLiveModel }}"{% endif %}
+            {% if tokenLiveModel is not null %}data-model="norender|{{ tokenLiveModel }}"{% endif %}
         />
 
         <div data-live-ignore data-liveux--captcha-target="body" class="liveux-captcha__body"{% if widgetSkin != 'unstyled' %} hidden="until-found"{% endif %}>

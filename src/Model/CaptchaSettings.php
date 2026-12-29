@@ -84,6 +84,35 @@ final readonly class CaptchaSettings implements \JsonSerializable
         $this->enabledForms = $normalizedForms;
         $this->enabledFormSet = $formSet;
         $this->wildcardEnabled = $wildcard;
+        self::registerVarDumperCaster();
+    }
+
+    private static function registerVarDumperCaster(): void
+    {
+        static $registered = false;
+        if ($registered) {
+            return;
+        }
+        $registered = true;
+
+        if (!class_exists(\Symfony\Component\VarDumper\Cloner\AbstractCloner::class)) {
+            return;
+        }
+
+        \Symfony\Component\VarDumper\Cloner\AbstractCloner::addDefaultCasters([
+            self::class => static function (self $settings, array $a): array {
+                if ($settings->turnstileSecretKey !== null) {
+                    $a['turnstileSecretKey'] = '[REDACTED]';
+                }
+                foreach (array_keys($a) as $key) {
+                    if (is_string($key) && str_starts_with($key, "\0~\0")) {
+                        unset($a[$key]);
+                    }
+                }
+
+                return $a;
+            },
+        ]);
     }
 
     public function hasTurnstileKeys(): bool

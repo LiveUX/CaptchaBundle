@@ -15,6 +15,7 @@ error:
     token_invalid: 'Güvenlik doğrulaması geçersiz veya süresi dolmuş. Lütfen tekrar doğrulayınız.'
     rate_limited: 'Çok fazla doğrulama isteği. Lütfen biraz bekleyiniz.'
     service_unavailable: 'Güvenlik doğrulaması geçici olarak kullanılamıyor. Lütfen daha sonra tekrar deneyiniz.'
+    invalid_submission: 'Geçersiz form gönderimi.'
 
 widget:
     honeypot:

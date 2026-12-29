@@ -86,7 +86,7 @@ final class CaptchaBundle extends AbstractBundle
         // Preserve %env(...)% placeholders as strings so Symfony resolves the provider at runtime instead of baking DISABLED into cache.
         $provider = Configuration::isEnvPlaceholder($providerValue, $builder)
             ? $providerValue
-            : (CaptchaProvider::tryFrom($providerValue) ?? CaptchaProvider::DISABLED);
+            : (CaptchaProvider::tryFrom(strtolower(trim($providerValue))) ?? CaptchaProvider::DISABLED);
         $altchaDifficulty = self::intOrEnvPlaceholder($altchaCfg['difficulty'] ?? null, 20000, 'altcha.difficulty', $builder);
         $altchaTtl = self::intOrEnvPlaceholder($altchaCfg['ttl'] ?? null, 600, 'altcha.ttl', $builder);
         $altchaHmacNamespace = is_string($altchaCfg['hmac_namespace'] ?? null) && trim($altchaCfg['hmac_namespace']) !== ''

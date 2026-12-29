@@ -239,7 +239,7 @@ final class CaptchaWidget
     {
         $clean = $this->formAttr !== null ? trim($this->formAttr) : '';
 
-        return $clean !== '' ? $clean : null;
+        return ($clean !== '' && preg_match('/[ \t\r\n\f]/', $clean) !== 1) ? $clean : null;
     }
 
     public function getResolvedAriaLabelledby(): ?string
@@ -386,10 +386,9 @@ final class CaptchaWidget
         $clean = $this->getResolvedLocale();
         if (
             $clean === null
-            || strtolower($clean) === 'auto'
             || strlen($clean) > 64
             || str_contains($clean, '..')
-            || preg_match('/^[a-z][a-z0-9@_\.\-]*\z/i', $clean) !== 1
+            || preg_match('/^(?!auto\z|root\z)[a-z]{2,8}(?:[-_@.][a-z0-9@_\.\-]+)?\z/i', $clean) !== 1
         ) {
             return null;
         }
@@ -399,12 +398,10 @@ final class CaptchaWidget
             if (!\is_array($subtags) || array_key_first($subtags) !== 'language') {
                 return null;
             }
-        } elseif (preg_match('/^[a-z](?:[-_@.]|\z)/i', $clean) === 1) {
-            return null;
         }
 
         return preg_replace_callback(
-            '/^[A-Z]{2,8}(?=[-_@.]|\z)/',
+            '/^[a-zA-Z]{2,8}(?=[-_@.]|\z)/',
             static fn (array $matches): string => strtolower($matches[0]),
             $clean,
         ) ?? $clean;

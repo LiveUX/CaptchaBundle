@@ -8,6 +8,7 @@ use LiveUX\CaptchaBundle\CaptchaBundle;
 use LiveUX\CaptchaBundle\Contract\CaptchaSettingsProviderInterface;
 use LiveUX\CaptchaBundle\Enum\CaptchaProvider;
 use LiveUX\CaptchaBundle\EventSubscriber\LoginCaptchaSubscriber;
+use LiveUX\CaptchaBundle\Internal\LogSanitizer;
 use LiveUX\CaptchaBundle\Service\AltchaService;
 use LiveUX\CaptchaBundle\Service\TurnstileService;
 use Symfony\Component\Console\Attribute\AsCommand;
@@ -111,7 +112,7 @@ final class DoctorCommand extends Command
         try {
             $settings = $this->settingsProvider->getSettings();
         } catch (\Throwable $e) {
-            $io->error(sprintf('Failed to load CAPTCHA settings from %s: %s', $this->settingsProvider::class, $e->getMessage()));
+            $io->error(sprintf('Failed to load CAPTCHA settings from %s: %s', $this->settingsProvider::class, LogSanitizer::sanitizeException($e)));
 
             return Command::FAILURE;
         }
@@ -133,14 +134,15 @@ final class DoctorCommand extends Command
                     $challengeRoute = 'mounted (parameterized route prefix)';
                 } else {
                     $challengeRoute = sprintf('mounted (missing mandatory parameters: %s)', implode(', ', $missingNonLocale));
-                    $routeGenerationError = $e->getMessage();
+                    $routeGenerationError = LogSanitizer::sanitizeException($e);
                 }
             } catch (ExceptionInterface $e) {
-                $challengeRoute = sprintf('mounted (invalid route parameters: %s)', $e->getMessage());
+                $sanitizedRouteErr = LogSanitizer::sanitizeException($e);
+                $challengeRoute = sprintf('mounted (invalid route parameters: %s)', $sanitizedRouteErr);
                 $routeMounted = true;
-                $routeGenerationError = $e->getMessage();
+                $routeGenerationError = $sanitizedRouteErr;
             } catch (\Throwable $e) {
-                $challengeRoute = sprintf('error (%s)', $e->getMessage());
+                $challengeRoute = sprintf('error (%s)', LogSanitizer::sanitizeException($e));
             }
         }
 
@@ -316,7 +318,7 @@ final class DoctorCommand extends Command
                     }
                 }
             } catch (\Throwable $e) {
-                $io->error('ALTCHA self-test threw an exception: ' . $e->getMessage());
+                $io->error('ALTCHA self-test threw an exception: ' . LogSanitizer::sanitizeException($e));
                 $hasError = true;
             }
         }

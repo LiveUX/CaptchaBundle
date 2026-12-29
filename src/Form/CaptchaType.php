@@ -525,9 +525,7 @@ final class CaptchaType extends AbstractType
         }
 
         $reflection = new \ReflectionClass($class);
-        $traitHost = $reflection->hasMethod('submitFormOnRender')
-            ? $reflection->getMethod('submitFormOnRender')->getDeclaringClass()
-            : $reflection;
+        $traitHost = $reflection->getMethod('submitFormOnRender')->getDeclaringClass();
         $findProp = static fn (string $prop): ?\ReflectionProperty => self::findHierarchyProperty($traitHost, $prop)
             ?? ($traitHost !== $reflection ? self::findHierarchyProperty($reflection, $prop) : null);
 

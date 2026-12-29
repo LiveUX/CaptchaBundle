@@ -4295,6 +4295,220 @@ final class CaptchaSecurityHardeningTest extends TestCase
         $subscriber->onCheckPassport(new CheckPassportEvent($authenticator, $passport));
     }
 
+    public function testLogSanitizerEdgeCasesVarDumperRedactionConflictingIpHeadersRfc8215Nat64AndUppercaseConfigEnums(): void
+    {
+        // 1. LogSanitizer linear ReDoS bound, JSON/compound/escaped-quote/@-password/%40 redaction, prose preservation, and invalid UTF-8 scrubbing
+        $redosInput = str_repeat('a', 5000) . '://' . str_repeat('b', 5000) . ' user@host';
+        $t0 = hrtime(true);
+        $redosOut = \LiveUX\CaptchaBundle\Internal\LogSanitizer::redactCredentials($redosInput);
+        $elapsedMs = (hrtime(true) - $t0) / 1_000_000.0;
+        self::assertLessThan(50.0, $elapsedMs, 'LogSanitizer::redactCredentials must execute in bounded linear time.');
+        self::assertNotSame('', $redosOut);
+
+        $complexLeak = implode(' ', [
+            'mysql://admin:P@ss@word!@db.internal:3306/app?pass=QueryPass1',
+            'https://u%3AUrlEncPass9@api.example.com/v1',
+            'https://u2%3AUrlEncPass8%40api.example.com%2Fv1',
+            '{"password":"my\"escaped\"secret","turnstile_secret_key":"0x4Secret","access_token":"jwt.tok.sig"}',
+            'db_password=DbPass2 app_secret=AppSec3 x-api-key: HeaderKey4',
+            'Proxy-Authorization: Basic dXNlcjpwYXNz Authorization: Token MyRawAuthTok5',
+            'Bearer 1|sanctum_pipe_secret_99',
+            'Basic authentication failed for upstream gateway',
+        ]);
+        $sanitized = \LiveUX\CaptchaBundle\Internal\LogSanitizer::redactCredentials($complexLeak);
+        foreach ([
+            'P@ss@word!',
+            'QueryPass1',
+            'UrlEncPass9',
+            'UrlEncPass8',
+            'escaped',
+            '0x4Secret',
+            'jwt.tok.sig',
+            'DbPass2',
+            'AppSec3',
+            'HeaderKey4',
+            'dXNlcjpwYXNz',
+            'MyRawAuthTok5',
+            'sanctum_pipe_secret_99',
+        ] as $secretFragment) {
+            self::assertStringNotContainsString($secretFragment, $sanitized, sprintf('Fragment "%s" must be redacted.', $secretFragment));
+        }
+        self::assertStringContainsString('Basic authentication failed for upstream gateway', $sanitized, 'Ordinary English prose starting with "Basic authentication" must not be over-redacted.');
+
+        $invalidUtf8 = \LiveUX\CaptchaBundle\Internal\LogSanitizer::stripControlChars("Socket\xf0\x28\x8c\x28err\r\nline2");
+        self::assertNotSame('', json_encode(['msg' => $invalidUtf8], \JSON_THROW_ON_ERROR));
+
+        // 2. TurnstileService 1-char token "@" must not break proxy DSN redaction, and >=300 error downloads are capped at 32 KB
+        $tsLogs = [];
+        $tsLogger = new class($tsLogs) extends \Psr\Log\AbstractLogger {
+            /**
+             * @param list<array<mixed>> $logs
+             */
+            public function __construct(
+                private array &$logs,
+            ) {
+            }
+
+            public function log($level, string|\Stringable $message, array $context = []): void
+            {
+                $this->logs[] = $context;
+            }
+        };
+        $proxyClient = new MockHttpClient(static function (): MockResponse {
+            throw new \Symfony\Component\HttpClient\Exception\TransportException('Proxy failure: http://proxy_user:ProxyTopSecret88@10.0.0.2:8080');
+        });
+        $tsProxy = new TurnstileService($proxyClient, logger: $tsLogger, timeout: 1.0);
+        self::assertFalse($tsProxy->verify('0x4RealTurnstileSecretKey', '@'));
+        self::assertNotEmpty($tsLogs);
+        $loggedProxyErr = $tsLogs[0]['error'] ?? null;
+        self::assertIsString($loggedProxyErr);
+        self::assertStringNotContainsString('ProxyTopSecret88', $loggedProxyErr, '1-char client token "@" must not break proxy DSN redaction.');
+        self::assertStringContainsString('http://[REDACTED]@10.0.0.2:8080', $loggedProxyErr);
+
+        // 3. VarDumper (VarCloner + CliDumper) redaction & serialize() protection across AltchaService, TurnstileService, StaticCaptchaSettingsProvider, and CaptchaSettings
+        $altchaSvc = new AltchaService('super-secret-altcha-master-key-9999', new ArrayAdapter(), 600);
+        $settingsObj = new CaptchaSettings(
+            provider: CaptchaProvider::TURNSTILE,
+            turnstileSiteKey: '0x4SitePublic',
+            turnstileSecretKey: '0x4TurnstileUltraSecretKey777',
+            enabledForms: ['login'],
+        );
+        $staticProv = new StaticCaptchaSettingsProvider($settingsObj);
+        $turnstileSvc = new TurnstileService(new MockHttpClient());
+
+        // CaptchaSettings remains PHP-serializable for PSR-6/Symfony Cache providers
+        $roundTrippedSettings = unserialize(serialize($settingsObj));
+        self::assertInstanceOf(CaptchaSettings::class, $roundTrippedSettings);
+        self::assertSame('0x4TurnstileUltraSecretKey777', $roundTrippedSettings->turnstileSecretKey);
+
+        if (class_exists(\Symfony\Component\VarDumper\Cloner\VarCloner::class) && class_exists(\Symfony\Component\VarDumper\Dumper\CliDumper::class)) {
+            $cloner = new \Symfony\Component\VarDumper\Cloner\VarCloner();
+            $dumper = new \Symfony\Component\VarDumper\Dumper\CliDumper();
+            $altchaDump = (string) $dumper->dump($cloner->cloneVar($altchaSvc), true);
+            self::assertStringContainsString('[REDACTED]', $altchaDump);
+            $rawKeyProp = new \ReflectionProperty(AltchaService::class, 'derivedHmacKey');
+            $rawKeyBytes = $rawKeyProp->getValue($altchaSvc);
+            self::assertIsString($rawKeyBytes);
+            self::assertNotSame('', $rawKeyBytes);
+            self::assertStringNotContainsString(substr($rawKeyBytes, 0, 6), $altchaDump);
+
+            $settingsDump = (string) $dumper->dump($cloner->cloneVar($staticProv), true);
+            self::assertStringNotContainsString('0x4TurnstileUltraSecretKey777', $settingsDump, 'Symfony VarDumper must redact CaptchaSettings::$turnstileSecretKey.');
+            self::assertStringContainsString('[REDACTED]', $settingsDump);
+        }
+
+        foreach ([$altchaSvc, $turnstileSvc, $staticProv] as $nonSerializableService) {
+            try {
+                serialize($nonSerializableService);
+                self::fail($nonSerializableService::class . ' must forbid PHP serialization.');
+            } catch (\BadMethodCallException) {
+                $this->addToAssertionCount(1);
+            }
+        }
+
+        // 4. ConflictingHeadersException returns rate-limited 400 (then 429) without ERROR log on AltchaChallengeController, and does not crash CaptchaVerifier::verifyRequest()
+        $errCount = 0;
+        $errCounterLogger = new class($errCount) extends \Psr\Log\AbstractLogger {
+            public function __construct(
+                private int &$errors,
+            ) {
+            }
+
+            public function log($level, string|\Stringable $message, array $context = []): void
+            {
+                if ($level === \Psr\Log\LogLevel::ERROR) {
+                    ++$this->errors;
+                }
+            }
+        };
+        $conflictLimiter = new RateLimiterFactory([
+            'id' => 'test_conflicting_ip_headers',
+            'policy' => 'fixed_window',
+            'limit' => 1,
+            'interval' => '1 minute',
+        ], new InMemoryStorage());
+        $conflictController = new AltchaChallengeController(
+            $altchaSvc,
+            new StaticCaptchaSettingsProvider(new CaptchaSettings(provider: CaptchaProvider::ALTCHA, enabledForms: ['login'])),
+            $conflictLimiter,
+            logger: $errCounterLogger,
+        );
+
+        $prevProxies = Request::getTrustedProxies();
+        /** @var int<0, 63> $prevHeaderSet */
+        $prevHeaderSet = Request::getTrustedHeaderSet();
+        Request::setTrustedProxies(['10.10.10.1'], Request::HEADER_FORWARDED | Request::HEADER_X_FORWARDED_FOR);
+        try {
+            $badIpReq1 = Request::create('/_captcha/altcha-challenge?form=login', 'GET', server: [
+                'REMOTE_ADDR' => '10.10.10.1',
+                'HTTP_FORWARDED' => 'for=198.51.100.10',
+                'HTTP_X_FORWARDED_FOR' => '203.0.113.99',
+            ]);
+            self::assertSame(400, $conflictController($badIpReq1)->getStatusCode(), 'First conflicting-header request must return 400 Bad Request.');
+            self::assertSame(0, $errCount, 'Client-induced ConflictingHeadersException must not trigger ERROR-level log alerts.');
+
+            $badIpReq2 = Request::create('/_captcha/altcha-challenge?form=login', 'GET', server: [
+                'REMOTE_ADDR' => '10.10.10.1',
+                'HTTP_FORWARDED' => 'for=198.51.100.10',
+                'HTTP_X_FORWARDED_FOR' => '203.0.113.99',
+            ]);
+            self::assertSame(429, $conflictController($badIpReq2)->getStatusCode(), 'Repeated conflicting-header flood from same socket IP must still be rate-limited (429).');
+
+            $safeVerifier = new CaptchaVerifier(
+                new StaticCaptchaSettingsProvider(new CaptchaSettings(provider: CaptchaProvider::ALTCHA, enabledForms: ['login'])),
+                $altchaSvc,
+                $turnstileSvc,
+            );
+            $challenge = $altchaSvc->createChallenge(5000, 'login');
+            $solvedTok = $this->solve($challenge);
+            self::assertNotNull($solvedTok);
+            $verifyConflictReq = Request::create('/login', 'POST', ['_captcha_token' => $solvedTok], server: [
+                'REMOTE_ADDR' => '10.10.10.1',
+                'HTTP_FORWARDED' => 'for=198.51.100.10',
+                'HTTP_X_FORWARDED_FOR' => '203.0.113.99',
+            ]);
+            self::assertNull($safeVerifier->verifyRequest($verifyConflictReq, 'login'), 'CaptchaVerifier::verifyRequest must not crash on ConflictingHeadersException.');
+        } finally {
+            Request::setTrustedProxies($prevProxies, $prevHeaderSet);
+        }
+
+        // 5. RFC 8215 local-use NAT64 (64:ff9b:1::/48) separates distinct IPv4 clients and shares bucket with native IPv4, 6to4, and Teredo
+        $rfc8215Limiter = new RateLimiterFactory([
+            'id' => 'test_rfc8215_nat64',
+            'policy' => 'fixed_window',
+            'limit' => 1,
+            'interval' => '1 minute',
+        ], new InMemoryStorage());
+        $rfc8215Controller = new AltchaChallengeController(
+            $altchaSvc,
+            new StaticCaptchaSettingsProvider(new CaptchaSettings(provider: CaptchaProvider::ALTCHA, enabledForms: ['login'])),
+            $rfc8215Limiter,
+        );
+        self::assertSame(200, $rfc8215Controller(Request::create('/_captcha/altcha-challenge?form=login', 'GET', server: ['REMOTE_ADDR' => '64:ff9b:1::203.0.113.77']))->getStatusCode());
+        self::assertSame(200, $rfc8215Controller(Request::create('/_captcha/altcha-challenge?form=login', 'GET', server: ['REMOTE_ADDR' => '64:ff9b:1::198.51.100.88']))->getStatusCode());
+        self::assertSame(429, $rfc8215Controller(Request::create('/_captcha/altcha-challenge?form=login', 'GET', server: ['REMOTE_ADDR' => '203.0.113.77']))->getStatusCode());
+        // 6to4 (2002:c633:6458::1 -> 198.51.100.88) shares the spent 198.51.100.88 bucket
+        self::assertSame(429, $rfc8215Controller(Request::create('/_captcha/altcha-challenge?form=login', 'GET', server: ['REMOTE_ADDR' => '2002:c633:6458::1']))->getStatusCode());
+
+        // 6. Compile-time Configuration normalizes uppercase / whitespace-padded enum strings identically to runtime
+        $processor = new Processor();
+        $processed = $processor->processConfiguration(new Configuration(), [[
+            'provider' => ' ALTCHA ',
+            'widget' => [
+                'mode' => ' COMPACT ',
+                'skin' => ' SHADCN ',
+                'theme' => ' DARK ',
+                'turnstile_size' => ' FLEXIBLE ',
+            ],
+        ]]);
+        self::assertSame('altcha', $processed['provider']);
+        self::assertIsArray($processed['widget']);
+        self::assertSame('compact', $processed['widget']['mode']);
+        self::assertSame('shadcn', $processed['widget']['skin']);
+        self::assertSame('dark', $processed['widget']['theme']);
+        self::assertSame('flexible', $processed['widget']['turnstile_size']);
+    }
+
     /**
      * @param array{algorithm: string, challenge: string, maxnumber: int, salt: string, signature: string} $challenge
      */

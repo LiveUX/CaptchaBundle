@@ -34,12 +34,13 @@
                 <span class="sf-toolbar-status">{{ active_panels|length }} {{ active_panels|length == 1 ? 'bundle' : 'bundles' }}</span>
             </div>
 
+            {% set resolved_token = (token is defined and token is not null and token != '') ? token : (profile.token|default(null)) %}
             {% for item in active_panels %}
                 <div class="sf-toolbar-info-group">
                     <div class="sf-toolbar-info-piece">
                         <b>
-                            {% if profiler_url is defined and profiler_url %}
-                                <a href="{{ url('_profiler', { token: token, panel: 'liveux', liveux_tab: item.panel.id }) }}">
+                            {% if profiler_url is defined and profiler_url and resolved_token is not null and resolved_token != '' %}
+                                <a href="{{ url('_profiler', { token: resolved_token, panel: 'liveux', liveux_tab: item.panel.id }) }}">
                                     {{ item.summary.label }}{% if item.summary.version is not null and item.summary.version != '' %} <small>v{{ item.summary.version }}</small>{% endif %}
                                 </a>
                             {% else %}

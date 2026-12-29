@@ -70,11 +70,26 @@ final readonly class AltchaService
      */
     public function __debugInfo(): array
     {
-        /** @var array<string, mixed> $info */
-        $info = get_object_vars($this);
-        $info['derivedHmacKey'] = $this->hasValidSecret ? '[REDACTED]' : '';
+        $info = (array) $this;
+        $info["\0" . self::class . "\0derivedHmacKey"] = $this->hasValidSecret ? '[REDACTED]' : '';
 
         return $info;
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    public function __serialize(): array
+    {
+        throw new \BadMethodCallException('Cannot serialize ' . self::class);
+    }
+
+    /**
+     * @param array<string, mixed> $data
+     */
+    public function __unserialize(array $data): void
+    {
+        throw new \BadMethodCallException('Cannot unserialize ' . self::class);
     }
 
     public function hasValidSecret(): bool

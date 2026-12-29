@@ -457,5 +457,48 @@ final class CaptchaDataCollectorTest extends TestCase
         self::assertStringNotContainsString('eyJhbGciOiJIUzI1NiJ9', $err);
         self::assertStringNotContainsString("\r", $err);
         self::assertStringNotContainsString("\n", $err);
+
+        // Cloned Profile collector drops settingsProvider and recorder references so secret keys are not retained on Profile snapshots
+        $secretCollector = new CaptchaDataCollector(
+            new StaticCaptchaSettingsProvider(new CaptchaSettings(
+                provider: CaptchaProvider::TURNSTILE,
+                turnstileSiteKey: '0x4AAAAAAAsite',
+                turnstileSecretKey: '0x4AAAAAAAsecret_live_key',
+                enabledForms: ['login'],
+            )),
+            new CaptchaProfilerRecorder(),
+        );
+        $secretCollector->collect(new Request(), new Response());
+        $clonedCollector = clone $secretCollector;
+        self::assertSame('turnstile', $clonedCollector->getEffectiveProvider());
+        $providerProp = new \ReflectionProperty(CaptchaDataCollector::class, 'settingsProvider');
+        $recorderProp = new \ReflectionProperty(CaptchaDataCollector::class, 'recorder');
+        self::assertNull($providerProp->getValue($clonedCollector));
+        self::assertNull($recorderProp->getValue($clonedCollector));
+        self::assertStringNotContainsString('0x4AAAAAAAsecret_live_key', print_r($clonedCollector, true));
+
+        // liveux_hub.html.twig toolbar falls back to profile.token when `token` context variable is omitted
+        $loader = new \Twig\Loader\ChainLoader([
+            new \Twig\Loader\ArrayLoader([
+                '@WebProfiler/Profiler/layout.html.twig' => '{% block panel %}{% endblock %}',
+                '@WebProfiler/Profiler/toolbar_item.html.twig' => '<div class="hub-toolbar">{{ icon }}{{ text }}</div>',
+                'profiler/captcha.html.twig' => (string) file_get_contents(\dirname(__DIR__, 2) . '/templates/profiler/captcha.html.twig'),
+            ]),
+            new \Twig\Loader\FilesystemLoader(\dirname(__DIR__, 2) . '/templates'),
+        ]);
+        $hubTwig = new \Twig\Environment($loader, ['strict_variables' => true]);
+        $hubTwig->addFunction(new \Twig\TwigFunction('url', static fn (string $route, array $params = []): string => '/' . $route . '?' . http_build_query($params)));
+        $hubProfile = new \Symfony\Component\HttpKernel\Profiler\Profile('fallback-profile-tok-42');
+        $hubProfile->addCollector($clonedCollector);
+        $hubCollector = new LiveUXHubDataCollector([
+            ['id' => 'liveux_captcha', 'label' => 'Captcha', 'template' => 'profiler/captcha.html.twig', 'priority' => 50],
+        ]);
+        $toolbarHtml = $hubTwig->load('profiler/liveux_hub.html.twig')->renderBlock('toolbar', [
+            'profile' => $hubProfile,
+            'collector' => $hubCollector,
+            'profiler_url' => '/_profiler/fallback-profile-tok-42',
+            'templates' => ['liveux_captcha' => 'profiler/captcha.html.twig'],
+        ]);
+        self::assertStringContainsString('token=fallback-profile-tok-42', $toolbarHtml);
     }
 }

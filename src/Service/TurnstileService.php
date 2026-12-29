@@ -294,6 +294,10 @@ final readonly class TurnstileService
                         }
                         $httpCode = is_int($info['http_code'] ?? null) ? $info['http_code'] : 0;
                         if ($httpCode >= 300) {
+                            if ($dlNow > self::MAX_RESPONSE_BYTES * 4) {
+                                throw new \OverflowException('Turnstile error response exceeded maximum allowed size.');
+                            }
+
                             return;
                         }
                         if ($dlNow > self::MAX_RESPONSE_BYTES || $dlSize > self::MAX_RESPONSE_BYTES) {
@@ -374,6 +378,22 @@ final readonly class TurnstileService
         return $clean;
     }
 
+    /**
+     * @return array<string, mixed>
+     */
+    public function __serialize(): array
+    {
+        throw new \BadMethodCallException('Cannot serialize ' . self::class);
+    }
+
+    /**
+     * @param array<string, mixed> $data
+     */
+    public function __unserialize(array $data): void
+    {
+        throw new \BadMethodCallException('Cannot unserialize ' . self::class);
+    }
+
     private static function sanitizeForLog(string $value): string
     {
         return LogSanitizer::sanitizeIdentifier($value, 128);
@@ -386,15 +406,28 @@ final readonly class TurnstileService
         #[\SensitiveParameter]
         string $token = '',
     ): string {
-        $redacted = $message;
-        foreach ([$secret, $token] as $sensitive) {
-            if ($sensitive === '') {
-                continue;
-            }
-            foreach ([$sensitive, rawurlencode($sensitive), urlencode($sensitive)] as $variant) {
-                if (str_contains($redacted, $variant)) {
-                    $redacted = str_replace($variant, '[REDACTED]', $redacted);
+        $redacted = LogSanitizer::redactCredentials(LogSanitizer::stripControlChars($message));
+        $candidates = [];
+        if ($secret !== '') {
+            $candidates[] = $secret;
+        }
+        // Skip short (<6 byte) client tokens so 1-character inputs like "@" or "e" cannot corrupt delimiters or diagnostic prose.
+        if (strlen($token) >= 6) {
+            $candidates[] = $token;
+        }
+        foreach ($candidates as $sensitive) {
+            foreach (array_unique([$sensitive, rawurlencode($sensitive), urlencode($sensitive)]) as $variant) {
+                if (!str_contains($redacted, $variant)) {
+                    continue;
                 }
+                $parts = explode('[REDACTED]', $redacted);
+                foreach ($parts as &$part) {
+                    if (str_contains($part, $variant)) {
+                        $part = str_replace($variant, '[REDACTED]', $part);
+                    }
+                }
+                unset($part);
+                $redacted = implode('[REDACTED]', $parts);
             }
         }
 

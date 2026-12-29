@@ -15,7 +15,7 @@ concurrency:
 
 jobs:
   qa:
-    name: PHP ${{ matrix.php }} · Symfony ${{ matrix.symfony }}
+    name: PHP ${{ matrix.php }} · Symfony ${{ matrix.symfony }}${{ matrix.deps == 'lowest' && ' (prefer-lowest)' || '' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     strategy:
@@ -23,9 +23,14 @@ jobs:
       matrix:
         php: ['8.3', '8.4']
         symfony: ['6.4.*', '7.4.*', '8.2.*']
+        deps: ['highest']
         exclude:
           - php: '8.3'
             symfony: '8.2.*'
+        include:
+          - php: '8.3'
+            symfony: '6.4.*'
+            deps: 'lowest'
 
     steps:
       - name: Checkout
@@ -52,6 +57,7 @@ jobs:
       - name: Install dependencies
         env:
           SYMFONY_REQUIRE: ${{ matrix.symfony }}
+          DEPS_MODE: ${{ matrix.deps }}
           COMPOSER_AUTH: '{"github-oauth":{"github.com":"${{ secrets.GITHUB_TOKEN }}"}}'
         run: |
           php -r '
@@ -68,11 +74,18 @@ jobs:
               $data["require"]["symfony/stimulus-bundle"] = "^2.20";
               $data["require"]["symfony/ux-twig-component"] = "^2.25.1";
             }
-            file_put_contents("composer.json", json_encode($data, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) . "\n");
+            file_put_contents("composer.ci.json", json_encode($data, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) . "\n");
           '
-          composer update --prefer-dist --prefer-stable --no-interaction --no-progress
+          if [ "$DEPS_MODE" = "lowest" ]; then
+            COMPOSER=composer.ci.json composer update --prefer-dist --prefer-lowest --prefer-stable --no-interaction --no-progress
+          else
+            COMPOSER=composer.ci.json composer update --prefer-dist --prefer-stable --no-interaction --no-progress
+            COMPOSER=composer.ci.json composer audit --locked --no-interaction
+          fi
+          rm -f composer.ci.json composer.ci.lock
 
       - name: Check coding standard
+        if: matrix.deps != 'lowest'
         run: composer cs:check
 
       - name: Run PHPStan (Level 10)

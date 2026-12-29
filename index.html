@@ -137,6 +137,7 @@
     }
 
     .brand-title {
+      margin: 0;
       font-size: 15px;
       font-weight: 700;
       letter-spacing: -0.01em;
@@ -342,6 +343,8 @@
     .select:focus, .input:focus, .textarea:focus {
       border-color: var(--pg-primary);
       box-shadow: 0 0 0 3px var(--pg-primary-soft);
+      outline: 2px solid transparent;
+      outline-offset: 2px;
     }
 
     .seg {
@@ -697,11 +700,11 @@
     <a class="brand" href="https://github.com/LiveUX/CaptchaBundle" target="_blank" rel="noopener">
       <img src="./docs/images/liveux-logo.jpg" alt="LiveUX Logo" />
       <div>
-        <div class="brand-title">
+        <h1 class="brand-title">
           LiveUX CaptchaBundle
           <span class="badge">v0.1.2</span>
           <span class="badge badge--ok">Symfony 6.4 · 7.4 · 8.2</span>
-        </div>
+        </h1>
         <div class="brand-sub" data-i18n="subtitle">Interactive Zero-Backend Playground · Real Web Worker ALTCHA &amp; Live Cloudflare Turnstile</div>
       </div>
     </a>
@@ -726,8 +729,8 @@
       </div>
       <div class="panel-body">
         <div class="field">
-          <div class="field-label"><span data-i18n="providerLabel">Provider</span></div>
-          <div class="seg" id="providerSeg" role="group" aria-label="Provider">
+          <div class="field-label"><span id="providerGroupLbl" data-i18n="providerLabel">Provider</span></div>
+          <div class="seg" id="providerSeg" role="group" aria-labelledby="providerGroupLbl">
             <button type="button" data-provider="altcha" class="active" aria-pressed="true">ALTCHA</button>
             <button type="button" data-provider="turnstile" aria-pressed="false">Turnstile</button>
             <button type="button" data-provider="disabled" aria-pressed="false">Disabled</button>
@@ -735,8 +738,8 @@
         </div>
 
         <div class="field" id="modeField">
-          <div class="field-label"><span data-i18n="modeLabel">Widget Mode</span></div>
-          <div class="seg seg--4" id="modeSeg" role="group" aria-label="Widget Mode">
+          <div class="field-label"><span id="modeGroupLbl" data-i18n="modeLabel">Widget Mode</span></div>
+          <div class="seg seg--4" id="modeSeg" role="group" aria-labelledby="modeGroupLbl">
             <button type="button" data-mode="checkbox" class="active" aria-pressed="true">checkbox</button>
             <button type="button" data-mode="compact" aria-pressed="false">compact</button>
             <button type="button" data-mode="auto" aria-pressed="false">auto</button>
@@ -899,8 +902,8 @@
           <div class="log-empty" data-i18n="logEmpty">Interact with the form to inspect real-time verification telemetry.</div>
         </div>
 
-        <div class="field-label"><span data-i18n="codeLabel">Generated Symfony Code</span></div>
-        <div class="code-tabs" id="codeTabs" role="group" aria-label="Generated Symfony Code">
+        <div class="field-label"><span id="codeTabsLbl" data-i18n="codeLabel">Generated Symfony Code</span></div>
+        <div class="code-tabs" id="codeTabs" role="group" aria-labelledby="codeTabsLbl">
           <button type="button" data-tab="twig" class="active" aria-pressed="true">Twig Component</button>
           <button type="button" data-tab="form" aria-pressed="false">FormType</button>
           <button type="button" data-tab="yaml" aria-pressed="false">YAML Config</button>
@@ -1155,8 +1158,12 @@
 
       async function sha256Hex(str) {
         const data = enc.encode(str);
-        if (typeof crypto !== 'undefined' && crypto.subtle) {
-          return bytesToHex(await crypto.subtle.digest('SHA-256', data));
+        if (typeof crypto !== 'undefined' && crypto.subtle && typeof crypto.subtle.digest === 'function') {
+          try {
+            return bytesToHex(await crypto.subtle.digest('SHA-256', data));
+          } catch {
+            // Fall through to pure-JS SHA-256
+          }
         }
         return bytesToHex(sha256FallbackBytes(data));
       }
@@ -1164,15 +1171,24 @@
       async function hmacSha256Hex(message, secret) {
         const keyBytes = enc.encode(secret);
         const msgBytes = enc.encode(message);
-        if (typeof crypto !== 'undefined' && crypto.subtle) {
-          const key = await crypto.subtle.importKey(
-            'raw',
-            keyBytes,
-            { name: 'HMAC', hash: 'SHA-256' },
-            false,
-            ['sign']
-          );
-          return bytesToHex(await crypto.subtle.sign('HMAC', key, msgBytes));
+        if (
+          typeof crypto !== 'undefined'
+          && crypto.subtle
+          && typeof crypto.subtle.importKey === 'function'
+          && typeof crypto.subtle.sign === 'function'
+        ) {
+          try {
+            const key = await crypto.subtle.importKey(
+              'raw',
+              keyBytes,
+              { name: 'HMAC', hash: 'SHA-256' },
+              false,
+              ['sign']
+            );
+            return bytesToHex(await crypto.subtle.sign('HMAC', key, msgBytes));
+          } catch {
+            // Fall through to pure-JS HMAC-SHA256
+          }
         }
         return bytesToHex(hmacSha256FallbackBytes(keyBytes, msgBytes));
       }
@@ -1278,50 +1294,54 @@
         const batch = 64;
         const saltBytes = enc.encode(challengeData.salt);
         const saltLen = saltBytes.length;
-        const hasSubtle = typeof crypto !== 'undefined' && Boolean(crypto.subtle);
-        if (!hasSubtle) {
-          const singleBuf = new Uint8Array(saltLen + 10);
-          singleBuf.set(saltBytes);
-          for (let n = 0; n <= challengeData.maxnumber; n++) {
-            if (isCancelled()) return -1;
-            const len = writeUintAscii(singleBuf, saltLen, n);
-            const b = sha256FallbackBytes(singleBuf.subarray(0, len));
-            if (b[0] === target[0]) {
-              let eq = true;
-              for (let j = 1; j < 32; j++) {
-                if (b[j] !== target[j]) { eq = false; break; }
+        const hasSubtle = typeof crypto !== 'undefined' && Boolean(crypto.subtle && typeof crypto.subtle.digest === 'function');
+        if (hasSubtle) {
+          try {
+            const slots = Array.from({ length: batch }, () => {
+              const b = new Uint8Array(saltLen + 10);
+              b.set(saltBytes);
+              return b;
+            });
+            for (let start = 0; start <= challengeData.maxnumber; start += batch) {
+              if (isCancelled()) return -1;
+              const end = Math.min(challengeData.maxnumber, start + batch - 1);
+              const promises = [];
+              for (let n = start, slot = 0; n <= end; n++, slot++) {
+                const buf = slots[slot];
+                const len = writeUintAscii(buf, saltLen, n);
+                promises.push(crypto.subtle.digest('SHA-256', buf.subarray(0, len)));
               }
-              if (eq) return n;
+              const results = await Promise.all(promises);
+              for (let i = 0; i < results.length; i++) {
+                const b = new Uint8Array(results[i]);
+                if (b[0] !== target[0]) continue;
+                let eq = true;
+                for (let j = 1; j < b.length; j++) {
+                  if (b[j] !== target[j]) { eq = false; break; }
+                }
+                if (eq) return start + i;
+              }
+              if (start > 0 && (start / batch) % 8 === 0) await new Promise((r) => setTimeout(r, 0));
             }
-            if (n > 0 && (n & 511) === 0) await new Promise((r) => setTimeout(r, 0));
+            return -1;
+          } catch {
+            // Fall through to pure-JS SHA-256 loop
           }
-          return -1;
         }
-        const slots = Array.from({ length: batch }, () => {
-          const b = new Uint8Array(saltLen + 10);
-          b.set(saltBytes);
-          return b;
-        });
-        for (let start = 0; start <= challengeData.maxnumber; start += batch) {
+        const singleBuf = new Uint8Array(saltLen + 10);
+        singleBuf.set(saltBytes);
+        for (let n = 0; n <= challengeData.maxnumber; n++) {
           if (isCancelled()) return -1;
-          const end = Math.min(challengeData.maxnumber, start + batch - 1);
-          const promises = [];
-          for (let n = start, slot = 0; n <= end; n++, slot++) {
-            const buf = slots[slot];
-            const len = writeUintAscii(buf, saltLen, n);
-            promises.push(crypto.subtle.digest('SHA-256', buf.subarray(0, len)));
-          }
-          const results = await Promise.all(promises);
-          for (let i = 0; i < results.length; i++) {
-            const b = new Uint8Array(results[i]);
-            if (b[0] !== target[0]) continue;
+          const len = writeUintAscii(singleBuf, saltLen, n);
+          const b = sha256FallbackBytes(singleBuf.subarray(0, len));
+          if (b[0] === target[0]) {
             let eq = true;
-            for (let j = 1; j < b.length; j++) {
+            for (let j = 1; j < 32; j++) {
               if (b[j] !== target[j]) { eq = false; break; }
             }
-            if (eq) return start + i;
+            if (eq) return n;
           }
-          if (start > 0 && (start / batch) % 8 === 0) await new Promise((r) => setTimeout(r, 0));
+          if (n > 0 && (n & 511) === 0) await new Promise((r) => setTimeout(r, 0));
         }
         return -1;
       }
@@ -1812,6 +1832,7 @@
                   $('payloadPreview').textContent = '';
                   return;
                 }
+                root._failed = false;
                 root.classList.remove('liveux-captcha--error');
                 setTsMsg('');
                 root.classList.add('liveux-captcha--verified');
@@ -1839,6 +1860,7 @@
               },
               'error-callback': () => {
                 if (seq !== mountSeq || !box.isConnected) return;
+                root._failed = true;
                 root.classList.remove('liveux-captcha--verified');
                 root.classList.add('liveux-captcha--error');
                 setTsMsg(t('tsError'));
@@ -1951,7 +1973,7 @@
             if (tsRoot) {
               tsRoot.classList.add('liveux-captcha--error');
               if (tsRoot._setMessage && !tsRoot.querySelector('.liveux-captcha__turnstile-error')) {
-                tsRoot._setMessage(t('altchaMissing'));
+                tsRoot._setMessage(tsRoot._failed ? t('tsError') : t('altchaMissing'));
               }
             }
           }

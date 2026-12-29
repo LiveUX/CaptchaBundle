@@ -11,6 +11,7 @@ use LiveUX\CaptchaBundle\Service\AltchaService;
 use LiveUX\CaptchaBundle\Service\CaptchaVerifier;
 use Psr\Clock\ClockInterface;
 use Psr\Log\LoggerInterface;
+use Symfony\Component\HttpFoundation\Exception\ConflictingHeadersException;
 use Symfony\Component\HttpFoundation\JsonResponse;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\Response;
@@ -51,8 +52,17 @@ final readonly class AltchaChallengeController
 
         // Enforce rate limit before querying the settings provider (avoids DB load during floods).
         if ($this->rateLimiter !== null) {
+            $hasConflictingIpHeaders = false;
             try {
-                $rateLimitKey = self::normalizeRateLimitKey($request->getClientIp());
+                $clientIp = $request->getClientIp();
+            } catch (ConflictingHeadersException) {
+                $hasConflictingIpHeaders = true;
+                $remoteAddr = $request->server->get('REMOTE_ADDR');
+                $clientIp = is_string($remoteAddr) ? $remoteAddr : null;
+            }
+
+            try {
+                $rateLimitKey = self::normalizeRateLimitKey($clientIp);
                 $limit = $this->rateLimiter->create($rateLimitKey)->consume(1);
             } catch (\Throwable $e) {
                 $this->logger?->error('Rate limiter failed on ALTCHA challenge endpoint; failing closed.', [
@@ -86,6 +96,14 @@ final readonly class AltchaChallengeController
                     ['error' => $message],
                     Response::HTTP_TOO_MANY_REQUESTS,
                     self::SECURITY_HEADERS + ['Retry-After' => (string) $retryAfter],
+                );
+            }
+
+            if ($hasConflictingIpHeaders) {
+                return new JsonResponse(
+                    ['error' => 'Invalid client IP headers.'],
+                    Response::HTTP_BAD_REQUEST,
+                    self::SECURITY_HEADERS,
                 );
             }
         }
@@ -185,14 +203,40 @@ final readonly class AltchaChallengeController
             return $embeddedIpv4 !== false ? $embeddedIpv4 : 'unknown';
         }
 
-        // Bucket Teredo (2001:0000::/32, RFC 4380) addresses by their obfuscated client IPv4 instead of the shared relay server /64.
-        if (strlen($packed) === 16 && str_starts_with($packed, "\x20\x01\x00\x00")) {
-            return 'v6_teredo_' . bin2hex(substr($packed, 12, 4) ^ "\xff\xff\xff\xff");
+        // Support RFC 8215 local-use NAT64 (64:ff9b:1::/48) across RFC 6052 /96, /64, /56, and /48 layouts.
+        if (strlen($packed) === 16 && str_starts_with($packed, "\x00\x64\xff\x9b\x00\x01")) {
+            $rawIpv4 = null;
+            if (substr($packed, 13, 3) !== "\x00\x00\x00") {
+                $rawIpv4 = substr($packed, 12, 4);
+            } elseif ($packed[8] === "\x00") {
+                if ($packed[12] !== "\x00") {
+                    $rawIpv4 = substr($packed, 9, 4);
+                } elseif ($packed[11] !== "\x00") {
+                    $rawIpv4 = $packed[7] . substr($packed, 9, 3);
+                } elseif (substr($packed, 9, 2) !== "\x00\x00") {
+                    $rawIpv4 = substr($packed, 6, 2) . substr($packed, 9, 2);
+                } else {
+                    $rawIpv4 = substr($packed, 12, 4);
+                }
+            }
+            if ($rawIpv4 !== null) {
+                $embeddedIpv4 = inet_ntop($rawIpv4);
+
+                return $embeddedIpv4 !== false ? $embeddedIpv4 : 'unknown';
+            }
         }
 
-        // Bucket 6to4 (2002::/16) addresses by their embedded IPv4 /48 prefix so one IPv4 host cannot rotate across 65,536 /64 subnets.
+        // Normalize Teredo (2001:0000::/32, RFC 4380) and 6to4 (2002::/16) addresses to their embedded canonical IPv4 bucket.
+        if (strlen($packed) === 16 && str_starts_with($packed, "\x20\x01\x00\x00")) {
+            $teredoIpv4 = inet_ntop(substr($packed, 12, 4) ^ "\xff\xff\xff\xff");
+
+            return $teredoIpv4 !== false ? $teredoIpv4 : 'unknown';
+        }
+
         if (strlen($packed) === 16 && str_starts_with($packed, "\x20\x02")) {
-            return 'v6_2002_' . bin2hex(substr($packed, 2, 4));
+            $sixToFourIpv4 = inet_ntop(substr($packed, 2, 4));
+
+            return $sixToFourIpv4 !== false ? $sixToFourIpv4 : 'unknown';
         }
 
         // Bucket IPv6 addresses by /64 subnet prefix to prevent 2^64 address-rotation bypasses and storage exhaustion.

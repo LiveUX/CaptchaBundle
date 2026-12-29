@@ -22,4 +22,31 @@ final readonly class StaticCaptchaSettingsProvider implements CaptchaSettingsPro
     public function clearCache(): void
     {
     }
+
+    /**
+     * @return array<string, mixed>
+     */
+    public function __debugInfo(): array
+    {
+        $info = (array) $this;
+        $info["\0" . self::class . "\0settings"] = $this->settings;
+
+        return $info;
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    public function __serialize(): array
+    {
+        throw new \BadMethodCallException('Cannot serialize ' . self::class);
+    }
+
+    /**
+     * @param array<string, mixed> $data
+     */
+    public function __unserialize(array $data): void
+    {
+        throw new \BadMethodCallException('Cannot unserialize ' . self::class);
+    }
 }

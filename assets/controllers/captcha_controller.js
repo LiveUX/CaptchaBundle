@@ -612,6 +612,37 @@ function wordToHex(word) {
 }
 
 // Fast pure-JS SHA-256 fallback for non-secure HTTP contexts (e.g. local LAN testing)
+function encodeUtf8Fallback(str) {
+    const bytes = [];
+    for (let i = 0; i < str.length; i++) {
+        let code = str.charCodeAt(i);
+        if (code < 0x80) {
+            bytes.push(code);
+        } else if (code < 0x800) {
+            bytes.push(0xc0 | (code >> 6), 0x80 | (code & 0x3f));
+        } else if (code >= 0xd800 && code <= 0xdbff && i + 1 < str.length) {
+            const next = str.charCodeAt(i + 1);
+            if (next >= 0xdc00 && next <= 0xdfff) {
+                code = 0x10000 + (((code - 0xd800) << 10) | (next - 0xdc00));
+                i++;
+                bytes.push(
+                    0xf0 | (code >> 18),
+                    0x80 | ((code >> 12) & 0x3f),
+                    0x80 | ((code >> 6) & 0x3f),
+                    0x80 | (code & 0x3f)
+                );
+            } else {
+                bytes.push(0xef, 0xbf, 0xbd);
+            }
+        } else if (code >= 0xdc00 && code <= 0xdfff) {
+            bytes.push(0xef, 0xbf, 0xbd);
+        } else {
+            bytes.push(0xe0 | (code >> 12), 0x80 | ((code >> 6) & 0x3f), 0x80 | (code & 0x3f));
+        }
+    }
+    return Uint8Array.from(bytes);
+}
+
 export function sha256FallbackHex(input) {
     const maxWord = 4294967296;
     let isAscii = true;
@@ -625,7 +656,7 @@ export function sha256FallbackHex(input) {
     let byteLen;
     let wordLen;
     let words;
-    if (isAscii || !TEXT_ENCODER) {
+    if (isAscii) {
         byteLen = input.length;
         const paddedLen = byteLen + 1 + ((119 - (byteLen % 64)) % 64);
         wordLen = (paddedLen >> 2) + 2;
@@ -635,7 +666,7 @@ export function sha256FallbackHex(input) {
         }
         words[byteLen >> 2] |= 0x80 << ((3 - (byteLen & 3)) << 3);
     } else {
-        const utf8 = TEXT_ENCODER.encode(input);
+        const utf8 = TEXT_ENCODER ? TEXT_ENCODER.encode(input) : encodeUtf8Fallback(input);
         byteLen = utf8.length;
         const paddedLen = byteLen + 1 + ((119 - (byteLen % 64)) % 64);
         wordLen = (paddedLen >> 2) + 2;
@@ -807,37 +838,41 @@ self.onmessage = async (e) => {
 `;
 
 async function solvePowInMainThread(salt, targetChallenge, max, signal) {
-    if (typeof crypto !== 'undefined' && crypto.subtle && TEXT_ENCODER) {
-        const targetBytes = hexToBytes(targetChallenge);
-        const saltBytes = TEXT_ENCODER.encode(salt);
-        const saltLen = saltBytes.length;
-        const slots = Array.from({ length: BATCH_SIZE }, () => {
-            const b = new Uint8Array(saltLen + 10);
-            b.set(saltBytes);
-            return b;
-        });
-        for (let start = 0; start <= max; start += BATCH_SIZE) {
-            if (signal?.aborted) {
-                return -1;
-            }
-            const end = Math.min(max, start + BATCH_SIZE - 1);
-            const promises = [];
-            for (let n = start, slot = 0; n <= end; n++, slot++) {
-                const buf = slots[slot];
-                const len = writeUintAscii(buf, saltLen, n);
-                promises.push(crypto.subtle.digest('SHA-256', buf.subarray(0, len)));
-            }
-            const buffers = await Promise.all(promises);
-            for (let i = 0; i < buffers.length; i++) {
-                if (bufferMatchesBytes(buffers[i], targetBytes)) {
-                    return start + i;
+    if (typeof crypto !== 'undefined' && crypto.subtle && typeof crypto.subtle.digest === 'function' && TEXT_ENCODER) {
+        try {
+            const targetBytes = hexToBytes(targetChallenge);
+            const saltBytes = TEXT_ENCODER.encode(salt);
+            const saltLen = saltBytes.length;
+            const slots = Array.from({ length: BATCH_SIZE }, () => {
+                const b = new Uint8Array(saltLen + 10);
+                b.set(saltBytes);
+                return b;
+            });
+            for (let start = 0; start <= max; start += BATCH_SIZE) {
+                if (signal?.aborted) {
+                    return -1;
+                }
+                const end = Math.min(max, start + BATCH_SIZE - 1);
+                const promises = [];
+                for (let n = start, slot = 0; n <= end; n++, slot++) {
+                    const buf = slots[slot];
+                    const len = writeUintAscii(buf, saltLen, n);
+                    promises.push(crypto.subtle.digest('SHA-256', buf.subarray(0, len)));
+                }
+                const buffers = await Promise.all(promises);
+                for (let i = 0; i < buffers.length; i++) {
+                    if (bufferMatchesBytes(buffers[i], targetBytes)) {
+                        return start + i;
+                    }
+                }
+                if (start > 0 && (start / BATCH_SIZE) % 8 === 0) {
+                    await new Promise((r) => setTimeout(r, 0));
                 }
             }
-            if (start > 0 && (start / BATCH_SIZE) % 8 === 0) {
-                await new Promise((r) => setTimeout(r, 0));
-            }
+            return -1;
+        } catch {
+            // Fall through to pure-JS SHA-256 when SubtleCrypto throws or rejects at runtime
         }
-        return -1;
     }
 
     for (let n = 0; n <= max; n++) {
@@ -981,7 +1016,7 @@ export default class extends Controller {
                         if (
                             this._onDomReady !== null
                             || this.#isDisabled()
-                            || this._inlineChallengeExpired
+                            || this.#isInlineOnlyChallengeSpent()
                             || this._hasActiveServerError
                             || this._altchaError
                             || this._solvePromise !== null
@@ -1288,7 +1323,7 @@ export default class extends Controller {
                 if (
                     this._onDomReady !== null
                     || this.#isDisabled()
-                    || this._inlineChallengeExpired
+                    || this.#isInlineOnlyChallengeSpent()
                     || this._hasActiveServerError
                     || this._preserveResetError
                     || this._altchaError
@@ -2153,12 +2188,13 @@ export default class extends Controller {
         };
         this._onTurboBeforeCache = () => this.#resetForCache();
         this._onTurboResume = () => {
-            if (this._disconnected) {
+            if (this._disconnected || this.#isTurboPreview()) {
                 return;
             }
             this.#revealBody();
-            const wasCached = this._cachedForTurbo;
+            const wasCached = Boolean(this._cachedForTurbo || this._deferredForTurboPreview);
             this._cachedForTurbo = false;
+            this._deferredForTurboPreview = false;
             this.#syncSkinThemeOverride();
             this.#syncThemeObserver();
             const initialProvider = this.#resolvedProvider();
@@ -2208,6 +2244,7 @@ export default class extends Controller {
             this.#syncSkinThemeOverride();
             this.#syncThemeObserver();
             this._cachedForTurbo = false;
+            this._deferredForTurboPreview = false;
             this.#tryRebindExternalForm(false);
             if (this._disconnected || this._cachedForTurbo) {
                 return;
@@ -2565,6 +2602,9 @@ export default class extends Controller {
                                 if (!entry.event.defaultPrevented && !BLOCKED_SUBMIT_EVENTS.has(entry.event)) {
                                     if (entry.challenge !== null && this._inlineChallengeUsed && this._lastInlineChallenge === entry.challenge) {
                                         this._inlineChallengeSubmitted = true;
+                                        if (!this.#hasChallengeEndpoint()) {
+                                            this._inlineChallengeExpired = true;
+                                        }
                                     }
                                     if (entry.token !== '' && this._lastSolvedToken === entry.token) {
                                         this._solvedTokenSubmitted = true;
@@ -2600,14 +2640,51 @@ export default class extends Controller {
                         this._pendingSubmitter = null;
                         const nodeProto = typeof Node !== 'undefined' ? Node : null;
                         if (ok && submittedForm && this._form === submittedForm && getUnclobberedProp(submittedForm, 'isConnected', nodeProto) !== false) {
-                            const validSubmitter = activeSubmitter
-                                && activeSubmitter.isConnected
-                                && !activeSubmitter.disabled
-                                && !getUnclobberedMethod(activeSubmitter, 'matches', elemProto)?.call(activeSubmitter, ':disabled')
-                                && activeSubmitter.form === submittedForm
-                                && (activeSubmitter.type === 'submit' || activeSubmitter.type === 'image')
-                                ? activeSubmitter
-                                : undefined;
+                            const elemGetAttr = activeSubmitter ? getUnclobberedMethod(activeSubmitter, 'getAttribute', elemProto) : null;
+                            const elemHasAttr = activeSubmitter ? getUnclobberedMethod(activeSubmitter, 'hasAttribute', elemProto) : null;
+                            const submitterType = typeof activeSubmitter?.type === 'string' ? activeSubmitter.type.toLowerCase() : '';
+                            const submitterName = activeSubmitter
+                                ? ((elemGetAttr ? elemGetAttr.call(activeSubmitter, 'name') : null) ?? (typeof activeSubmitter.name === 'string' ? activeSubmitter.name : ''))
+                                : '';
+                            const hasSubmitterOverrides = Boolean(
+                                activeSubmitter
+                                && (
+                                    submitterType === 'image'
+                                    || (typeof submitterName === 'string' && submitterName !== '')
+                                    || (elemHasAttr && (
+                                        elemHasAttr.call(activeSubmitter, 'formaction')
+                                        || elemHasAttr.call(activeSubmitter, 'formmethod')
+                                        || elemHasAttr.call(activeSubmitter, 'formenctype')
+                                        || elemHasAttr.call(activeSubmitter, 'formtarget')
+                                    ))
+                                )
+                            );
+                            let candidateSubmitter = activeSubmitter;
+                            if (
+                                candidateSubmitter
+                                && getUnclobberedProp(candidateSubmitter, 'isConnected', nodeProto) === false
+                            ) {
+                                const subId = elemGetAttr ? elemGetAttr.call(candidateSubmitter, 'id') : null;
+                                if (typeof subId === 'string' && subId !== '') {
+                                    const docProto = typeof Document !== 'undefined' ? Document : null;
+                                    const replacement = docCall('getElementById', docProto, subId);
+                                    if (replacement && replacement.form === submittedForm) {
+                                        candidateSubmitter = replacement;
+                                    }
+                                }
+                            }
+                            const isCandidateSubmitterValid = Boolean(
+                                candidateSubmitter
+                                && getUnclobberedProp(candidateSubmitter, 'isConnected', nodeProto) !== false
+                                && !candidateSubmitter.disabled
+                                && !getUnclobberedMethod(candidateSubmitter, 'matches', elemProto)?.call(candidateSubmitter, ':disabled')
+                                && candidateSubmitter.form === submittedForm
+                                && (candidateSubmitter.type === 'submit' || candidateSubmitter.type === 'image')
+                            );
+                            if (activeSubmitter && hasSubmitterOverrides && !isCandidateSubmitterValid) {
+                                return;
+                            }
+                            const validSubmitter = isCandidateSubmitterValid ? candidateSubmitter : undefined;
                             const formProto = typeof HTMLFormElement !== 'undefined' ? HTMLFormElement : null;
                             const reqSubmitFn = getUnclobberedMethod(submittedForm, 'requestSubmit', formProto);
                             const submitFn = getUnclobberedMethod(submittedForm, 'submit', formProto);
@@ -2616,20 +2693,41 @@ export default class extends Controller {
                                 try {
                                     reqSubmitFn.call(submittedForm, validSubmitter);
                                 } catch {
-                                    if (validSubmitter !== undefined) {
-                                        reqSubmitFn.call(submittedForm);
+                                    if (validSubmitter !== undefined && !hasSubmitterOverrides) {
+                                        try {
+                                            reqSubmitFn.call(submittedForm);
+                                        } catch {
+                                            // ignore detached form submission errors
+                                        }
                                     }
                                 }
                             } else if (submitFn) {
+                                const formHasAttr = getUnclobberedMethod(submittedForm, 'hasAttribute', elemProto);
+                                const skipValidation = submittedForm.noValidate === true
+                                    || Boolean(formHasAttr && formHasAttr.call(submittedForm, 'novalidate'));
+                                if (!skipValidation) {
+                                    const reportValidityFn = getUnclobberedMethod(submittedForm, 'reportValidity', formProto)
+                                        || getUnclobberedMethod(submittedForm, 'checkValidity', formProto);
+                                    if (reportValidityFn && reportValidityFn.call(submittedForm) === false) {
+                                        return;
+                                    }
+                                }
                                 if (this.#resolvedProvider() === 'altcha') {
                                     if (this._inlineChallengeUsed) {
                                         this._inlineChallengeSubmitted = true;
+                                        if (!this.#hasChallengeEndpoint()) {
+                                            this._inlineChallengeExpired = true;
+                                        }
                                     }
                                     if (this._lastSolvedToken !== '') {
                                         this._solvedTokenSubmitted = true;
                                     }
                                 }
-                                submitFn.call(submittedForm);
+                                try {
+                                    submitFn.call(submittedForm);
+                                } catch {
+                                    // ignore detached form submission errors
+                                }
                             }
                         } else if (!ok && !this.#isDisabled() && this.hasAltchaButtonTarget) {
                             this.#forceRevealBody();
@@ -2707,6 +2805,9 @@ export default class extends Controller {
             if (this.#resolvedProvider() === 'altcha' && (!this.hasTokenInputTarget || this.tokenInputTarget.value !== '')) {
                 if (this._inlineChallengeUsed) {
                     this._inlineChallengeSubmitted = true;
+                    if (!this.#hasChallengeEndpoint()) {
+                        this._inlineChallengeExpired = true;
+                    }
                 }
                 if (this._lastSolvedToken !== '') {
                     this._solvedTokenSubmitted = true;
@@ -2729,10 +2830,15 @@ export default class extends Controller {
         }
 
         this._hasActiveServerError = Boolean(this.hasServerErrorValue && this.serverErrorValue);
+        this._deferredForTurboPreview = false;
 
         const provider = this.#resolvedProvider();
         if (provider === 'turnstile') {
-            this.#mountTurnstile();
+            if (this.#isTurboPreview()) {
+                this._deferredForTurboPreview = true;
+            } else {
+                this.#mountTurnstile();
+            }
         } else if (provider === 'altcha') {
             if (this.hasTokenInputTarget && this.tokenInputTarget.value !== '') {
                 const candidateToken = this.tokenInputTarget.value;
@@ -2796,7 +2902,11 @@ export default class extends Controller {
                 this.#setAltchaState('idle', this.labelIdleValue, this.statusIdleValue);
             }
             if (this._onDomReady === null) {
-                this.#rearmAutoAltchaIfNeeded();
+                if (this.#isTurboPreview()) {
+                    this._deferredForTurboPreview = true;
+                } else {
+                    this.#rearmAutoAltchaIfNeeded();
+                }
             }
         }
 
@@ -2915,6 +3025,59 @@ export default class extends Controller {
         const resetSeq = (this._resetSeq = (this._resetSeq || 0) + 1);
         const wasCached = Boolean(this._cachedForTurbo);
         this._cachedForTurbo = false;
+        this._deferredForTurboPreview = false;
+        if (this._submitCheckTimer !== null) {
+            clearTimeout(this._submitCheckTimer);
+            this._submitCheckTimer = null;
+        }
+        if (this._pendingSubmits && this._pendingSubmits.length > 0) {
+            const pendingSubmits = this._pendingSubmits.splice(0);
+            const stillDispatching = [];
+            for (const entry of pendingSubmits) {
+                const phase = typeof entry.event?.eventPhase === 'number' ? entry.event.eventPhase : 0;
+                if (phase !== 0 && !entry.event.defaultPrevented && !BLOCKED_SUBMIT_EVENTS.has(entry.event)) {
+                    stillDispatching.push(entry);
+                    continue;
+                }
+                if (this.#resolvedProvider() === 'altcha' && !entry.event.defaultPrevented && !BLOCKED_SUBMIT_EVENTS.has(entry.event)) {
+                    if (entry.challenge !== null && this._inlineChallengeUsed && this._lastInlineChallenge === entry.challenge) {
+                        this._inlineChallengeSubmitted = true;
+                        if (!this.#hasChallengeEndpoint()) {
+                            this._inlineChallengeExpired = true;
+                        }
+                    }
+                    if (entry.token !== '' && this._lastSolvedToken === entry.token) {
+                        this._solvedTokenSubmitted = true;
+                    }
+                }
+            }
+            if (stillDispatching.length > 0) {
+                const snapshotChallenge = this._lastInlineChallenge;
+                const snapshotUsed = this._inlineChallengeUsed;
+                const snapshotToken = this._lastSolvedToken;
+                this._pendingSubmits.push(...stillDispatching);
+                this._submitCheckTimer = setTimeout(() => {
+                    this._submitCheckTimer = null;
+                    const rest = this._pendingSubmits.splice(0);
+                    if (this._disconnected || this._cachedForTurbo) {
+                        return;
+                    }
+                    for (const entry of rest) {
+                        if (!entry.event.defaultPrevented && !BLOCKED_SUBMIT_EVENTS.has(entry.event)) {
+                            if (entry.challenge !== null && snapshotUsed && snapshotChallenge === entry.challenge && this._lastInlineChallenge === entry.challenge) {
+                                this._inlineChallengeSubmitted = true;
+                                if (!this.#hasChallengeEndpoint()) {
+                                    this._inlineChallengeExpired = true;
+                                }
+                            }
+                            if (entry.token !== '' && snapshotToken === entry.token) {
+                                this._solvedTokenSubmitted = true;
+                            }
+                        }
+                    }
+                }, 0);
+            }
+        }
         this._pendingAutoSubmit = false;
         this._pendingSubmitter = null;
         this._pendingMorphTurnstileReset = false;
@@ -3022,7 +3185,7 @@ export default class extends Controller {
                 && !this._altchaError
                 && (mode === 'auto' || mode === 'invisible')
             ) {
-                if (this._inlineChallengeExpired || this._onDomReady !== null) {
+                if (this.#isInlineOnlyChallengeSpent() || this._onDomReady !== null || this.#isTurboPreview()) {
                     return;
                 }
                 if (this._skipResetAutoSolve || this.#isDisabled()) {
@@ -3486,6 +3649,9 @@ export default class extends Controller {
                             }
                             watchdog = setTimeout(() => finish(null), 15000);
                             return;
+                        }
+                        if (msg.fallback) {
+                            blobWorkerBlocked = true;
                         }
                         finish(msg.fallback ? null : (typeof msg.found === 'number' ? msg.found : -1));
                     };
@@ -4641,12 +4807,32 @@ export default class extends Controller {
         }
     }
 
+    #isTurboPreview() {
+        const docEl = getDocProp('documentElement');
+        if (!docEl) {
+            return false;
+        }
+        const elemProto = typeof Element !== 'undefined' ? Element : null;
+        const hasAttr = getUnclobberedMethod(docEl, 'hasAttribute', elemProto);
+        return Boolean(hasAttr && hasAttr.call(docEl, 'data-turbo-preview'));
+    }
+
+    #isInlineOnlyChallengeSpent() {
+        if (this.#hasChallengeEndpoint()) {
+            return false;
+        }
+        if (this.hasChallengeValue && this.challengeValue && this.challengeValue !== this._lastInlineChallenge) {
+            return false;
+        }
+        return Boolean(this._inlineChallengeExpired || this._inlineChallengeSubmitted);
+    }
+
     #rearmAutoAltchaIfNeeded() {
-        if (this._disconnected || this._cachedForTurbo || this.#resolvedProvider() !== 'altcha') {
+        if (this._disconnected || this._cachedForTurbo || this.#isTurboPreview() || this.#resolvedProvider() !== 'altcha') {
             return;
         }
         const mode = this.#resolvedMode();
-        if (this._onDomReady !== null || this._inlineChallengeExpired || (mode !== 'auto' && mode !== 'invisible') || (this.hasTokenInputTarget && this.tokenInputTarget.value !== '')) {
+        if (this._onDomReady !== null || this.#isInlineOnlyChallengeSpent() || (mode !== 'auto' && mode !== 'invisible') || (this.hasTokenInputTarget && this.tokenInputTarget.value !== '')) {
             return;
         }
         if (this._solvePromise !== null) {

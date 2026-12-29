@@ -83,6 +83,7 @@ If `turnstile` is selected while `site_key` or `secret_key` is empty, the bundle
   - `symfony/rate-limiter` to limit requests to the ALTCHA challenge endpoint
   - `symfony/security-http` for automatic `form_login` protection
   - `symfony/translation` for translated UI labels and error messages
+  - `symfony/ux-live-component` for reactive LiveComponent forms with automatic single-use CAPTCHA resets
   - `symfony/web-profiler-bundle` for the Debug Toolbar and LiveUX Profiler Hub panel
   - `symfony/webpack-encore-bundle` as an alternative to AssetMapper for Webpack Encore builds
 
@@ -209,9 +210,13 @@ liveux_captcha:
         site_key: '%env(default::TURNSTILE_SITE_KEY)%'     # default: null
         secret_key: '%env(default::TURNSTILE_SECRET_KEY)%' # default: null
         timeout: 5.0           # HTTP timeout in seconds (1.0..30.0)
-        allowed_hostnames: []  # Optional hostname allowlist verified against siteverify response
+        allowed_hostnames: []  # Exact bare hostnames (no scheme, port, or wildcards; keep [] for Cloudflare test keys)
         enforce_action: false  # Reject responses missing a matching action (keep false for Cloudflare test keys)
 ```
+
+> **Production Security Notes:**
+> - **`APP_SECRET` (`kernel.secret`):** `AltchaService` derives its HMAC-SHA256 signing key via HKDF from `%kernel.secret%`. Configure at least 16 random bytes (32 hex characters) in `APP_SECRET` (`php bin/console liveux:captcha:doctor` warns if `APP_SECRET` is weak or uses a default placeholder).
+> - **Reverse Proxies (`framework.trusted_proxies`):** Challenge rate limiting and Turnstile `remoteip` read `$request->getClientIp()`. Configure `framework.trusted_proxies` when deploying behind Cloudflare, Nginx, or a load balancer so visitors do not share the proxy IP bucket.
 
 ### Understanding `enabled_forms`
 
@@ -564,7 +569,7 @@ public function save(CaptchaVerifier $captchaVerifier): void
         return;
     }
 
-    // Because ALTCHA tokens are single-use, also reset the widget if form validation fails later.
+    // Both ALTCHA and Cloudflare Turnstile tokens are single-use; also reset the widget if form validation fails later.
 }
 ```
 
@@ -648,7 +653,15 @@ liveux_captcha:
     settings_provider: App\Security\Captcha\DatabaseCaptchaSettingsProvider
 ```
 
-After updating settings in your admin controller, call `$settingsProvider->clearCache()` so the same request reads the updated values.
+After updating settings in your admin controller, call `$settingsProvider->clearCache()` so the same request reads the updated values. Store `turnstileSecretKey` encrypted at rest in the database (for example with AES-256-GCM) and render the secret field as write-only in admin forms.
+
+### Content Security Policy (CSP) and Trusted Types
+
+If your application enforces a strict Content Security Policy or Trusted Types:
+
+- **ALTCHA (Self-Hosted):** Allow `worker-src 'self' blob:` for off-main-thread Web Worker Proof-of-Work (if `blob:` is omitted, the controller falls back automatically to main-thread solving), `style-src 'self'` (no `'unsafe-inline'` required), and `connect-src 'self'` when using `/_captcha/altcha-challenge`.
+- **Cloudflare Turnstile:** Allow `script-src 'self' https://challenges.cloudflare.com` (or `'nonce-<NONCE>'` — the controller inherits the nonce from an existing `<script nonce="...">` or `<meta name="csp-nonce" content="...">`) and `frame-src https://challenges.cloudflare.com`.
+- **Trusted Types (`require-trusted-types-for 'script'`):** Add `liveux-captcha` to your `trusted-types` directive (`trusted-types liveux-captcha ...`) so the controller can create script URLs for Turnstile and ALTCHA Blob Workers.
 
 ---
 
@@ -748,7 +761,7 @@ error:
 - Web Crypto API (`crypto.subtle`) is only available in secure contexts. The Stimulus controller includes a built-in pure-JS SHA-256 fallback, so ALTCHA continues working on local network HTTP addresses.
 
 **Submitting a LiveComponent form twice returns "invalid or expired".**
-- ALTCHA solutions are single-use to block replay attacks. Always clear `$this->captchaToken = ''` and call `$this->dispatchBrowserEvent('liveux:captcha:reset', ['form' => 'register'])` (or omit the payload to reset all CAPTCHA widgets on the page) when form validation fails.
+- Both ALTCHA and Cloudflare Turnstile tokens are single-use to block replay attacks. Always clear `$this->captchaToken = ''` and call `$this->dispatchBrowserEvent('liveux:captcha:reset', ['form' => 'register'])` (or omit the payload to reset all CAPTCHA widgets on the page) when form validation fails.
 
 ---
 
