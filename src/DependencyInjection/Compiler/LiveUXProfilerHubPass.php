@@ -601,6 +601,7 @@ final class LiveUXProfilerHubPass implements CompilerPassInterface
 
     private function supportsShutdownResetSpecs(ContainerBuilder $container, Definition $resetterDef): bool
     {
+        /** @var string|null $class */
         $class = $resetterDef->getClass();
         $ok = true;
         $resolved = is_string($class) && $class !== ''
@@ -956,6 +957,7 @@ final class LiveUXProfilerHubPass implements CompilerPassInterface
             }
 
             if (!$hasClass) {
+                /** @var string|null $cursorClass */
                 $cursorClass = $cursor->getClass();
                 if ($cursorClass !== null && $cursorClass !== '') {
                     $class = $cursorClass;

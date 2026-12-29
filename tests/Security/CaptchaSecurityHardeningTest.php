@@ -1810,6 +1810,9 @@ final class CaptchaSecurityHardeningTest extends TestCase
             ) {
             }
 
+            /**
+             * @param array<mixed> $context
+             */
             public function log($level, string|\Stringable $message, array $context = []): void
             {
                 $this->contexts[] = $context;
@@ -2059,6 +2062,9 @@ final class CaptchaSecurityHardeningTest extends TestCase
             ) {
             }
 
+            /**
+             * @param array<mixed> $context
+             */
             public function log($level, string|\Stringable $message, array $context = []): void
             {
                 $this->messages[] = (string) $message;
@@ -3812,6 +3818,9 @@ final class CaptchaSecurityHardeningTest extends TestCase
                 $this->entries = &$entries;
             }
 
+            /**
+             * @param array<mixed> $context
+             */
             public function log($level, string|\Stringable $message, array $context = []): void
             {
                 $this->entries[] = ['level' => $level, 'message' => (string) $message, 'context' => $context];
@@ -3896,6 +3905,9 @@ final class CaptchaSecurityHardeningTest extends TestCase
                 $this->records = &$records;
             }
 
+            /**
+             * @param array<mixed> $context
+             */
             public function log($level, string|\Stringable $message, array $context = []): void
             {
                 $this->records[] = ['level' => $level, 'message' => (string) $message, 'context' => $context];
@@ -4349,6 +4361,9 @@ final class CaptchaSecurityHardeningTest extends TestCase
             ) {
             }
 
+            /**
+             * @param array<mixed> $context
+             */
             public function log($level, string|\Stringable $message, array $context = []): void
             {
                 $this->logs[] = $context;
@@ -4414,6 +4429,9 @@ final class CaptchaSecurityHardeningTest extends TestCase
             ) {
             }
 
+            /**
+             * @param array<mixed> $context
+             */
             public function log($level, string|\Stringable $message, array $context = []): void
             {
                 if ($level === \Psr\Log\LogLevel::ERROR) {

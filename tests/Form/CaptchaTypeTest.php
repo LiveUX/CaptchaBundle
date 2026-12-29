@@ -5586,6 +5586,7 @@ final class CaptchaTypeTest extends TestCase
         self::assertFalse($lateSubmitCaptchaForm->isValid());
         $errorMessages = [];
         foreach ($lateSubmitCaptchaForm->getErrors(true) as $err) {
+            /* @var \Symfony\Component\Form\FormError $err */
             $errorMessages[] = $err->getMessage();
         }
         self::assertContains('Geçersiz form gönderimi.', $errorMessages);
@@ -5644,6 +5645,7 @@ final class CaptchaTypeTest extends TestCase
         }
         $throwingDeleteForm->createView();
         foreach ($throwingDeleteForm->getErrors(true) as $remainingError) {
+            /* @var \Symfony\Component\Form\FormError $remainingError */
             self::assertNotSame('', $remainingError->getMessage(), 'Temporary empty FormError marker must be drained by buildView().');
         }
     }
