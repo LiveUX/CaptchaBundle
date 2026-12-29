@@ -534,6 +534,10 @@ final class Configuration implements ConfigurationInterface
     private static function standaloneEnvNormalizer(string $optionPath, ?ContainerBuilder $container = null): \Closure
     {
         return static function (mixed $v) use ($optionPath, $container): mixed {
+            // Reject NaN/INF before BaseNode::resolvePlaceholderValue() (Symfony Config <= 6.4.50 treats NAN !== NAN as a placeholder).
+            if (is_float($v) && (is_nan($v) || is_infinite($v))) {
+                throw new InvalidConfigurationException(sprintf('Invalid configuration for path "liveux_captcha.%s": The value float is not allowed for "%s".', $optionPath, $optionPath));
+            }
             if (is_string($v) && self::containsEnvPlaceholder($v, $container) && !self::isEnvPlaceholder($v, $container)) {
                 throw new InvalidConfigurationException(sprintf('Option "liveux_captcha.%s" expects a standalone %%env(...)%% placeholder without surrounding text or concatenation.', $optionPath));
             }

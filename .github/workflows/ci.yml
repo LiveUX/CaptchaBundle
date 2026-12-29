@@ -65,8 +65,13 @@ jobs:
             $target = getenv("SYMFONY_REQUIRE");
             foreach (["require", "require-dev"] as $section) {
               foreach ($data[$section] as $pkg => $ver) {
-                if (str_starts_with($pkg, "symfony/") && $ver === "^6.4|^7.0|^8.0") {
-                  $data[$section][$pkg] = $target;
+                if (str_starts_with($pkg, "symfony/") && str_ends_with($ver, "|^7.0|^8.0")) {
+                  if ($target === "6.4.*") {
+                    $firstBranch = explode("|", $ver)[0];
+                    $data[$section][$pkg] = $firstBranch === "^6.4" ? "6.4.*" : $firstBranch;
+                  } else {
+                    $data[$section][$pkg] = $target;
+                  }
                 }
               }
             }
