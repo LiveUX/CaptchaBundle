@@ -7,6 +7,7 @@ namespace LiveUX\CaptchaBundle\DataCollector;
 use LiveUX\CaptchaBundle\CaptchaBundle;
 use LiveUX\CaptchaBundle\Contract\CaptchaSettingsProviderInterface;
 use LiveUX\CaptchaBundle\Enum\CaptchaProvider;
+use LiveUX\CaptchaBundle\Internal\LogSanitizer;
 use LiveUX\CaptchaBundle\Profiler\CaptchaProfilerRecorder;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\Response;
@@ -82,9 +83,8 @@ final class CaptchaDataCollector extends DataCollector
             ];
         } catch (\Throwable $e) {
             // Never let a broken or unmigrated DB settings provider crash Symfony Profiler or exception pages.
-            $errorMessage = trim($e->getMessage());
             $this->data = array_replace($this->emptyData(), [
-                'settings_error' => $errorMessage !== '' ? $errorMessage : $e::class,
+                'settings_error' => LogSanitizer::sanitizeException($e),
                 'verifications' => $verifications,
                 'passed_count' => $passedCount,
                 'failed_count' => $failedCount,

@@ -6,7 +6,7 @@ namespace LiveUX\CaptchaBundle\Model;
 
 use LiveUX\CaptchaBundle\Enum\CaptchaProvider;
 
-final readonly class CaptchaSettings
+final readonly class CaptchaSettings implements \JsonSerializable
 {
     public CaptchaProvider $provider;
 
@@ -125,6 +125,28 @@ final readonly class CaptchaSettings
     {
         return [
             'provider' => $this->provider,
+            'altchaDifficulty' => $this->altchaDifficulty,
+            'enabledForms' => $this->enabledForms,
+            'honeypotEnabled' => $this->honeypotEnabled,
+            'turnstileSiteKey' => $this->turnstileSiteKey,
+            'turnstileSecretKey' => $this->turnstileSecretKey !== null ? '[REDACTED]' : null,
+        ];
+    }
+
+    /**
+     * @return array{
+     *     provider: string,
+     *     altchaDifficulty: int,
+     *     enabledForms: list<string>,
+     *     honeypotEnabled: bool,
+     *     turnstileSiteKey: ?string,
+     *     turnstileSecretKey: ?string,
+     * }
+     */
+    public function jsonSerialize(): array
+    {
+        return [
+            'provider' => $this->provider->value,
             'altchaDifficulty' => $this->altchaDifficulty,
             'enabledForms' => $this->enabledForms,
             'honeypotEnabled' => $this->honeypotEnabled,

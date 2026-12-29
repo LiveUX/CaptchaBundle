@@ -3778,7 +3778,7 @@ final class CaptchaSecurityHardeningTest extends TestCase
 
     public function testTurnstileRedactionAndDeadlineAltchaCanonicalBase64SettingsRedactionLocalizedPreRouteAndPeekCap(): void
     {
-        // 1. CaptchaSettings::__debugInfo() redacts turnstileSecretKey
+        // 1. CaptchaSettings::__debugInfo() and jsonSerialize() redact turnstileSecretKey
         $settingsWithSecret = new CaptchaSettings(
             provider: CaptchaProvider::TURNSTILE,
             turnstileSiteKey: 'public-site-key',
@@ -3788,6 +3788,99 @@ final class CaptchaSecurityHardeningTest extends TestCase
         self::assertSame('[REDACTED]', $settingsWithSecret->__debugInfo()['turnstileSecretKey']);
         self::assertSame('public-site-key', $settingsWithSecret->__debugInfo()['turnstileSiteKey']);
         self::assertNull((new CaptchaSettings())->__debugInfo()['turnstileSecretKey']);
+        $serializedJson = json_encode($settingsWithSecret, \JSON_THROW_ON_ERROR);
+        self::assertStringNotContainsString('0x4AAAAAA_top_secret_turnstile_key', $serializedJson);
+        /** @var array<string, mixed> $decodedSettings */
+        $decodedSettings = json_decode($serializedJson, true, 16, \JSON_THROW_ON_ERROR);
+        self::assertSame('[REDACTED]', $decodedSettings['turnstileSecretKey'] ?? null);
+        self::assertSame('public-site-key', $decodedSettings['turnstileSiteKey'] ?? null);
+        /** @var array<string, mixed> $decodedEmptySettings */
+        $decodedEmptySettings = json_decode(json_encode(new CaptchaSettings(), \JSON_THROW_ON_ERROR), true, 16, \JSON_THROW_ON_ERROR);
+        self::assertNull($decodedEmptySettings['turnstileSecretKey'] ?? null);
+
+        // 1b. PSR-3 logger paths across verifier, widget, Twig extension, ALTCHA storage, and challenge controller redact DSN/token secrets and bound form codes
+        $logEntries = [];
+        $auditLogger = new class($logEntries) extends \Psr\Log\AbstractLogger {
+            /** @var list<array{level: mixed, message: string, context: array<mixed>}> */
+            public array $entries;
+
+            /**
+             * @param list<array{level: mixed, message: string, context: array<mixed>}> $entries
+             */
+            public function __construct(array &$entries)
+            {
+                $this->entries = &$entries;
+            }
+
+            public function log($level, string|\Stringable $message, array $context = []): void
+            {
+                $this->entries[] = ['level' => $level, 'message' => (string) $message, 'context' => $context];
+            }
+        };
+        $dsnThrower = new class implements CaptchaSettingsProviderInterface {
+            public function getSettings(): CaptchaSettings
+            {
+                throw new \RuntimeException("redis://:RedisTopSecret99@cache.internal:6379/0 client_secret=MyOAuthSecret\r\nINJECTED");
+            }
+
+            public function clearCache(): void
+            {
+            }
+        };
+        $dirtyForm = "contact\r\nforged_" . str_repeat('z', 90);
+        $logVerifier = new CaptchaVerifier(
+            $dsnThrower,
+            new AltchaService('log-redaction-secret-1234567890', new ArrayAdapter(), 600),
+            new TurnstileService(new MockHttpClient()),
+            logger: $auditLogger,
+        );
+        self::assertTrue($logVerifier->isRequiredForForm($dirtyForm));
+        self::assertNotNull($logVerifier->verify('', $dirtyForm));
+
+        $logWidget = new CaptchaWidget(
+            $dsnThrower,
+            new AltchaService('log-redaction-secret-1234567890', new ArrayAdapter(), 600),
+            logger: $auditLogger,
+        );
+        $logWidget->form = $dirtyForm;
+        $logWidget->getSettings();
+
+        $logTwigExt = new CaptchaExtension($dsnThrower, $auditLogger);
+        self::assertFalse($logTwigExt->isCaptchaEnabled($dirtyForm));
+        self::assertSame('disabled', $logTwigExt->getEffectiveProvider());
+
+        $logController = new AltchaChallengeController(
+            new AltchaService('log-redaction-secret-1234567890', new ArrayAdapter(), 600),
+            $dsnThrower,
+            logger: $auditLogger,
+        );
+        self::assertSame(503, $logController(Request::create('/_captcha/altcha-challenge', 'GET', ['form' => 'contact']))->getStatusCode());
+
+        self::assertCount(6, $logEntries);
+        foreach ($logEntries as $entry) {
+            self::assertSame(\RuntimeException::class, $entry['context']['exception_class'] ?? null);
+            $errMsg = $entry['context']['error'] ?? null;
+            self::assertIsString($errMsg);
+            self::assertStringContainsString('redis://[REDACTED]@cache.internal:6379/0', $errMsg);
+            self::assertStringNotContainsString('RedisTopSecret99', $errMsg);
+            self::assertStringNotContainsString('MyOAuthSecret', $errMsg);
+            self::assertStringNotContainsString("\r", $errMsg);
+            self::assertStringNotContainsString("\n", $errMsg);
+            $loggedForm = $entry['context']['form_code'] ?? ($entry['context']['form'] ?? null);
+            if (is_string($loggedForm)) {
+                self::assertLessThanOrEqual(64, strlen($loggedForm));
+                self::assertStringNotContainsString("\r", $loggedForm);
+                self::assertStringNotContainsString("\n", $loggedForm);
+            }
+        }
+
+        // 1c. Every GitHub Action in .github/workflows/ci.yml is pinned to an immutable 40-hex commit SHA
+        $ciYaml = (string) file_get_contents(\dirname(__DIR__, 2) . '/.github/workflows/ci.yml');
+        preg_match_all('/^\s*uses:\s*([^\s#]+)/m', $ciYaml, $usesMatches);
+        self::assertNotEmpty($usesMatches[1]);
+        foreach ($usesMatches[1] as $actionRef) {
+            self::assertMatchesRegularExpression('/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+@[0-9a-f]{40}\z/', $actionRef, sprintf('GitHub Action "%s" must be pinned to a 40-char commit SHA.', $actionRef));
+        }
 
         // 2. TurnstileService redacts raw and URL-encoded secrets/tokens and control characters from exception logs
         $loggedRecords = [];

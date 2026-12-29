@@ -6,6 +6,7 @@ namespace LiveUX\CaptchaBundle\Twig\Components;
 
 use LiveUX\CaptchaBundle\Contract\CaptchaSettingsProviderInterface;
 use LiveUX\CaptchaBundle\Enum\CaptchaProvider;
+use LiveUX\CaptchaBundle\Internal\LogSanitizer;
 use LiveUX\CaptchaBundle\Model\CaptchaSettings;
 use LiveUX\CaptchaBundle\Service\AltchaService;
 use Psr\Log\LoggerInterface;
@@ -138,8 +139,9 @@ final class CaptchaWidget
         } catch (\Throwable $e) {
             // Degrade widget rendering cleanly so unmigrated or unreachable DB settings do not crash GET pages with HTTP 500.
             $this->logger?->error('Failed to load CAPTCHA settings while rendering CaptchaWidget; falling back to disabled widget.', [
-                'form' => $this->form,
-                'error' => $e->getMessage(),
+                'form' => LogSanitizer::sanitizeFormCode($this->form),
+                'exception_class' => $e::class,
+                'error' => LogSanitizer::sanitizeException($e),
             ]);
             $this->resolvedSettings = new CaptchaSettings();
         }
@@ -431,8 +433,9 @@ final class CaptchaWidget
                 $this->cachedInlineChallengeForm = $cleanForm;
             } catch (\Throwable $e) {
                 $this->logger?->error('Failed to generate inline ALTCHA challenge.', [
-                    'form' => $cleanForm,
-                    'error' => $e->getMessage(),
+                    'form' => LogSanitizer::sanitizeFormCode($cleanForm),
+                    'exception_class' => $e::class,
+                    'error' => LogSanitizer::sanitizeException($e),
                 ]);
 
                 return null;
@@ -466,7 +469,7 @@ final class CaptchaWidget
         if ($this->urlGenerator === null) {
             if ($requiresEndpoint) {
                 $this->logger?->error('ALTCHA inline_challenge is disabled, but no Symfony Router is available to generate "liveux_captcha_altcha_challenge".', [
-                    'form' => $this->form,
+                    'form' => LogSanitizer::sanitizeFormCode($this->form),
                 ]);
             }
 
@@ -485,8 +488,9 @@ final class CaptchaWidget
         } catch (\Throwable $e) {
             if ($requiresEndpoint) {
                 $this->logger?->error('ALTCHA inline_challenge is disabled, but the "liveux_captcha_altcha_challenge" route could not be generated. Mount @CaptchaBundle/config/routes.php.', [
-                    'form' => $cleanForm,
-                    'error' => $e->getMessage(),
+                    'form' => LogSanitizer::sanitizeFormCode($cleanForm),
+                    'exception_class' => $e::class,
+                    'error' => LogSanitizer::sanitizeException($e),
                 ]);
             }
 

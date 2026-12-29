@@ -6,6 +6,7 @@ namespace LiveUX\CaptchaBundle\Twig;
 
 use LiveUX\CaptchaBundle\Contract\CaptchaSettingsProviderInterface;
 use LiveUX\CaptchaBundle\Enum\CaptchaProvider;
+use LiveUX\CaptchaBundle\Internal\LogSanitizer;
 use Psr\Log\LoggerInterface;
 use Twig\Extension\AbstractExtension;
 use Twig\TwigFunction;
@@ -68,8 +69,9 @@ final class CaptchaExtension extends AbstractExtension
             return $this->settingsProvider->getSettings()->isFormEnabled($formCode);
         } catch (\Throwable $e) {
             $this->logger?->error('Failed to load CAPTCHA settings in liveux_captcha_enabled().', [
-                'form_code' => $formCode,
-                'error' => $e->getMessage(),
+                'form_code' => LogSanitizer::sanitizeFormCode($formCode),
+                'exception_class' => $e::class,
+                'error' => LogSanitizer::sanitizeException($e),
             ]);
 
             return false;
@@ -82,7 +84,8 @@ final class CaptchaExtension extends AbstractExtension
             return $this->settingsProvider->getSettings()->effectiveProvider()->value;
         } catch (\Throwable $e) {
             $this->logger?->error('Failed to load CAPTCHA settings in liveux_captcha_provider().', [
-                'error' => $e->getMessage(),
+                'exception_class' => $e::class,
+                'error' => LogSanitizer::sanitizeException($e),
             ]);
 
             return CaptchaProvider::DISABLED->value;

@@ -6,6 +6,7 @@ namespace LiveUX\CaptchaBundle\Service;
 
 use LiveUX\CaptchaBundle\Contract\CaptchaSettingsProviderInterface;
 use LiveUX\CaptchaBundle\Enum\CaptchaProvider;
+use LiveUX\CaptchaBundle\Internal\LogSanitizer;
 use LiveUX\CaptchaBundle\Model\CaptchaSettings;
 use LiveUX\CaptchaBundle\Profiler\CaptchaProfilerRecorder;
 use Psr\Log\LoggerInterface;
@@ -79,8 +80,9 @@ final readonly class CaptchaVerifier
         } catch (\Throwable $e) {
             // Fail closed so callers guarding verifyRequest() behind isRequiredForForm() never bypass verification on DB errors.
             $this->logger?->error('Failed to load CAPTCHA settings in isRequiredForForm(); failing closed.', [
-                'form_code' => $formCode,
-                'error' => $e->getMessage(),
+                'form_code' => LogSanitizer::sanitizeFormCode($formCode),
+                'exception_class' => $e::class,
+                'error' => LogSanitizer::sanitizeException($e),
             ]);
 
             return true;
@@ -828,8 +830,9 @@ final readonly class CaptchaVerifier
             return $this->settingsProvider->getSettings();
         } catch (\Throwable $e) {
             $this->logger?->error('Failed to load CAPTCHA settings during verification; failing closed.', [
-                'form_code' => $cleanFormCode,
-                'error' => $e->getMessage(),
+                'form_code' => LogSanitizer::sanitizeFormCode($cleanFormCode),
+                'exception_class' => $e::class,
+                'error' => LogSanitizer::sanitizeException($e),
             ]);
             $this->record($cleanFormCode, 'unavailable', false, 'settings_error', $startedAtNs);
 

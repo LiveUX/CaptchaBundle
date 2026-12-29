@@ -6,6 +6,7 @@ namespace LiveUX\CaptchaBundle\Controller;
 
 use LiveUX\CaptchaBundle\Contract\CaptchaSettingsProviderInterface;
 use LiveUX\CaptchaBundle\Enum\CaptchaProvider;
+use LiveUX\CaptchaBundle\Internal\LogSanitizer;
 use LiveUX\CaptchaBundle\Service\AltchaService;
 use LiveUX\CaptchaBundle\Service\CaptchaVerifier;
 use Psr\Clock\ClockInterface;
@@ -55,7 +56,8 @@ final readonly class AltchaChallengeController
                 $limit = $this->rateLimiter->create($rateLimitKey)->consume(1);
             } catch (\Throwable $e) {
                 $this->logger?->error('Rate limiter failed on ALTCHA challenge endpoint; failing closed.', [
-                    'error' => $e->getMessage(),
+                    'exception_class' => $e::class,
+                    'error' => LogSanitizer::sanitizeException($e),
                 ]);
 
                 return new JsonResponse(
@@ -92,7 +94,8 @@ final readonly class AltchaChallengeController
             $settings = $this->settingsProvider->getSettings();
         } catch (\Throwable $e) {
             $this->logger?->error('Failed to load CAPTCHA settings for ALTCHA challenge endpoint.', [
-                'error' => $e->getMessage(),
+                'exception_class' => $e::class,
+                'error' => LogSanitizer::sanitizeException($e),
             ]);
 
             return new JsonResponse(
@@ -125,8 +128,9 @@ final readonly class AltchaChallengeController
             $challenge = $this->altchaService->createChallenge($settings->altchaDifficulty, $scope);
         } catch (\Throwable $e) {
             $this->logger?->error('Failed to create ALTCHA challenge on endpoint.', [
-                'form' => $scope,
-                'error' => $e->getMessage(),
+                'form' => LogSanitizer::sanitizeFormCode($scope),
+                'exception_class' => $e::class,
+                'error' => LogSanitizer::sanitizeException($e),
             ]);
 
             return new JsonResponse(

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace LiveUX\CaptchaBundle\Service;
 
+use LiveUX\CaptchaBundle\Internal\LogSanitizer;
 use Psr\Log\LoggerInterface;
 use Symfony\Contracts\HttpClient\Exception\TransportExceptionInterface;
 use Symfony\Contracts\HttpClient\HttpClientInterface;
@@ -375,17 +376,7 @@ final readonly class TurnstileService
 
     private static function sanitizeForLog(string $value): string
     {
-        $stripped = preg_replace('/\p{Cc}/u', '', $value);
-        if ($stripped === null) {
-            $stripped = $value;
-            do {
-                $stripped = preg_replace('/[\x00-\x1f\x7f]|\xc2[\x80-\x9f]/', '', $stripped, -1, $count) ?? '';
-            } while ($count > 0);
-
-            return substr($stripped, 0, 128);
-        }
-
-        return \function_exists('mb_substr') ? mb_substr($stripped, 0, 128, 'UTF-8') : substr($stripped, 0, 128);
+        return LogSanitizer::sanitizeIdentifier($value, 128);
     }
 
     private static function sanitizeExceptionMessage(
@@ -407,7 +398,7 @@ final readonly class TurnstileService
             }
         }
 
-        return self::sanitizeForLog($redacted);
+        return LogSanitizer::sanitizeText($redacted, 128);
     }
 
     private static function uuidV4(): string

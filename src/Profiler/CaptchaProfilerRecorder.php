@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace LiveUX\CaptchaBundle\Profiler;
 
+use LiveUX\CaptchaBundle\Internal\LogSanitizer;
+
 final class CaptchaProfilerRecorder
 {
     private const int MAX_ENTRIES = 100;
@@ -32,7 +34,7 @@ final class CaptchaProfilerRecorder
 
         $safeDuration = is_finite($durationMs) && $durationMs > 0.0 ? $durationMs : 0.0;
         $this->verifications[] = [
-            'formCode' => $formCode,
+            'formCode' => LogSanitizer::sanitizeFormCode($formCode),
             'provider' => $provider,
             'passed' => $passed,
             'reason' => $reason,

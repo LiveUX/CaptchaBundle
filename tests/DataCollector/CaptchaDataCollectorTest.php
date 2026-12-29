@@ -424,4 +424,38 @@ final class CaptchaDataCollectorTest extends TestCase
         self::assertStringContainsString('PlainTwigOK', $plainTwigHtml);
         self::assertStringContainsString('ok-plain-twig', $plainTwigHtml);
     }
+
+    public function testCollectorAndRecorderRedactDsnCredentialsAndSanitizeControlChars(): void
+    {
+        $recorder = new CaptchaProfilerRecorder();
+        $recorder->recordVerification("login\r\nforged_" . str_repeat('x', 80), 'altcha', false, 'invalid_form_code', 1.5);
+        $recordedForm = $recorder->getVerifications()[0]['formCode'];
+        self::assertSame(64, strlen($recordedForm));
+        self::assertStringNotContainsString("\r", $recordedForm);
+        self::assertStringNotContainsString("\n", $recordedForm);
+
+        $dsnLeakingProvider = new class implements CaptchaSettingsProviderInterface {
+            public function getSettings(): CaptchaSettings
+            {
+                throw new \RuntimeException("Connection failed: mysql://db_admin:Sup3rS3cret!@db.internal:3306/app?password=PlainPass99&api_key=Key777\r\nAuthorization: Bearer eyJhbGciOiJIUzI1NiJ9.payload");
+            }
+
+            public function clearCache(): void
+            {
+            }
+        };
+
+        $collector = new CaptchaDataCollector($dsnLeakingProvider, $recorder);
+        $collector->collect(new Request(), new Response());
+        $err = $collector->getSettingsError();
+        self::assertNotNull($err);
+        self::assertStringContainsString('mysql://[REDACTED]@db.internal:3306/app', $err);
+        self::assertStringNotContainsString('Sup3rS3cret!', $err);
+        self::assertStringNotContainsString('db_admin', $err);
+        self::assertStringNotContainsString('PlainPass99', $err);
+        self::assertStringNotContainsString('Key777', $err);
+        self::assertStringNotContainsString('eyJhbGciOiJIUzI1NiJ9', $err);
+        self::assertStringNotContainsString("\r", $err);
+        self::assertStringNotContainsString("\n", $err);
+    }
 }

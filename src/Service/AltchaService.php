@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace LiveUX\CaptchaBundle\Service;
 
+use LiveUX\CaptchaBundle\Internal\LogSanitizer;
 use Psr\Cache\CacheItemPoolInterface;
 use Psr\Clock\ClockInterface;
 use Psr\Log\LoggerInterface;
@@ -261,7 +262,8 @@ final readonly class AltchaService
             return $this->cachePool->save($item);
         } catch (\Throwable $e) {
             $this->logger?->warning('ALTCHA replay protection storage failed; rejecting challenge.', [
-                'error' => $e->getMessage(),
+                'exception_class' => $e::class,
+                'error' => LogSanitizer::sanitizeException($e),
             ]);
 
             return false;
