@@ -47,70 +47,43 @@ final readonly class CaptchaSettings implements \JsonSerializable
         $this->turnstileSiteKey = $cleanSiteKey !== '' ? $cleanSiteKey : null;
         $cleanSecretKey = $turnstileSecretKey !== null ? trim($turnstileSecretKey) : '';
         $this->turnstileSecretKey = $cleanSecretKey !== '' ? $cleanSecretKey : null;
-        if ($provider instanceof CaptchaProvider) {
-            $this->provider = $provider;
-        } else {
-            $cleanProvider = strtolower(trim((string) $provider));
-            if ($cleanProvider === '') {
-                $this->provider = CaptchaProvider::DISABLED;
-            } else {
-                $this->provider = CaptchaProvider::tryFrom($cleanProvider)
-                    ?? throw new \InvalidArgumentException(sprintf('Invalid CAPTCHA provider "%s". Allowed values: %s.', $provider, implode(', ', CaptchaProvider::values())));
-            }
-        }
-
+        $this->provider = self::resolveProvider($provider);
         $this->altchaDifficulty = max(5000, min(200_000, $altchaDifficulty ?? 20000));
 
-        $normalizedForms = [];
-        $formSet = [];
-        $wildcard = false;
-        foreach ($enabledForms as $entry) {
-            if (!is_string($entry)) {
-                continue;
-            }
-            foreach (explode(',', $entry) as $part) {
-                $clean = trim($part);
-                if ($clean === '' || isset($formSet[$clean])) {
-                    continue;
-                }
-                $normalizedForms[] = $clean;
-                $formSet[$clean] = true;
-                if ($clean === '*') {
-                    $wildcard = true;
-                }
-            }
-        }
-
+        [$normalizedForms, $formSet, $wildcard] = self::normalizeEnabledForms($enabledForms);
         $this->enabledForms = $normalizedForms;
         $this->enabledFormSet = $formSet;
         $this->wildcardEnabled = $wildcard;
         self::registerVarDumperCaster();
     }
 
-    private static function registerVarDumperCaster(): void
+    /**
+     * @internal
+     */
+    public static function registerVarDumperCaster(): void
     {
-        static $registered = false;
-        if ($registered) {
-            return;
-        }
-        $registered = true;
-
         if (!class_exists(\Symfony\Component\VarDumper\Cloner\AbstractCloner::class)) {
             return;
         }
 
         /** @var array<string, callable> $casters */
         $casters = \Symfony\Component\VarDumper\Cloner\AbstractCloner::$defaultCasters;
+        if (isset($casters[self::class])) {
+            return;
+        }
+
         $casters[self::class] = self::castForVarDumper(...);
         \Symfony\Component\VarDumper\Cloner\AbstractCloner::$defaultCasters = $casters;
     }
 
     /**
+     * @internal
+     *
      * @param array<string, mixed> $a
      *
      * @return array<string, mixed>
      */
-    private static function castForVarDumper(self $settings, array $a): array
+    public static function castForVarDumper(self $settings, array $a): array
     {
         if ($settings->turnstileSecretKey !== null) {
             $a['turnstileSecretKey'] = '[REDACTED]';
@@ -192,4 +165,99 @@ final readonly class CaptchaSettings implements \JsonSerializable
             'turnstileSecretKey' => $this->turnstileSecretKey !== null ? '[REDACTED]' : null,
         ];
     }
+
+    /**
+     * @return array<string, mixed>
+     */
+    public function __serialize(): array
+    {
+        return [
+            'provider' => $this->provider->value,
+            'turnstileSiteKey' => $this->turnstileSiteKey,
+            'turnstileSecretKey' => $this->turnstileSecretKey,
+            'altchaDifficulty' => $this->altchaDifficulty,
+            'enabledForms' => $this->enabledForms,
+            'honeypotEnabled' => $this->honeypotEnabled,
+        ];
+    }
+
+    /**
+     * @param array<string, mixed> $data
+     */
+    public function __unserialize(array $data): void
+    {
+        $rawProvider = $data['provider'] ?? null;
+        $this->provider = ($rawProvider instanceof CaptchaProvider || is_string($rawProvider) || $rawProvider === null)
+            ? self::resolveProvider($rawProvider)
+            : CaptchaProvider::DISABLED;
+
+        $rawSiteKey = $data['turnstileSiteKey'] ?? null;
+        $cleanSiteKey = is_string($rawSiteKey) ? trim($rawSiteKey) : '';
+        $this->turnstileSiteKey = $cleanSiteKey !== '' ? $cleanSiteKey : null;
+
+        $rawSecretKey = $data['turnstileSecretKey'] ?? null;
+        $cleanSecretKey = is_string($rawSecretKey) ? trim($rawSecretKey) : '';
+        $this->turnstileSecretKey = $cleanSecretKey !== '' ? $cleanSecretKey : null;
+
+        $rawDifficulty = $data['altchaDifficulty'] ?? null;
+        $this->altchaDifficulty = max(5000, min(200_000, is_int($rawDifficulty) ? $rawDifficulty : 20000));
+
+        $rawForms = is_array($data['enabledForms'] ?? null) ? $data['enabledForms'] : [];
+        [$normalizedForms, $formSet, $wildcard] = self::normalizeEnabledForms($rawForms);
+        $this->enabledForms = $normalizedForms;
+        $this->enabledFormSet = $formSet;
+        $this->wildcardEnabled = $wildcard;
+
+        $rawHoneypot = $data['honeypotEnabled'] ?? true;
+        $this->honeypotEnabled = is_bool($rawHoneypot) ? $rawHoneypot : true;
+
+        self::registerVarDumperCaster();
+    }
+
+    private static function resolveProvider(CaptchaProvider|string|null $provider): CaptchaProvider
+    {
+        if ($provider instanceof CaptchaProvider) {
+            return $provider;
+        }
+
+        $cleanProvider = strtolower(trim((string) $provider));
+        if ($cleanProvider === '') {
+            return CaptchaProvider::DISABLED;
+        }
+
+        return CaptchaProvider::tryFrom($cleanProvider)
+            ?? throw new \InvalidArgumentException(sprintf('Invalid CAPTCHA provider "%s". Allowed values: %s.', $provider, implode(', ', CaptchaProvider::values())));
+    }
+
+    /**
+     * @param array<array-key, mixed> $enabledForms
+     *
+     * @return array{0: list<string>, 1: array<string, true>, 2: bool}
+     */
+    private static function normalizeEnabledForms(array $enabledForms): array
+    {
+        $normalizedForms = [];
+        $formSet = [];
+        $wildcard = false;
+        foreach ($enabledForms as $entry) {
+            if (!is_string($entry)) {
+                continue;
+            }
+            foreach (explode(',', $entry) as $part) {
+                $clean = trim($part);
+                if ($clean === '' || isset($formSet[$clean])) {
+                    continue;
+                }
+                $normalizedForms[] = $clean;
+                $formSet[$clean] = true;
+                if ($clean === '*') {
+                    $wildcard = true;
+                }
+            }
+        }
+
+        return [$normalizedForms, $formSet, $wildcard];
+    }
 }
+
+CaptchaSettings::registerVarDumperCaster();

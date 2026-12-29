@@ -65,8 +65,8 @@ final class DoctorCommand extends Command
         $this->defaultMode = in_array($cleanMode, ['checkbox', 'compact', 'auto', 'invisible'], true) ? $cleanMode : 'checkbox';
         $cleanSkin = strtolower(trim((string) $defaultSkin));
         $this->defaultSkin = in_array($cleanSkin, ['default', 'shadcn', 'bootstrap', 'minimal', 'unstyled'], true) ? $cleanSkin : 'default';
-        $this->rawTokenField = trim((string) $tokenField);
-        $this->rawHoneypotField = trim((string) $honeypotField);
+        $this->rawTokenField = trim($tokenField ?? '_captcha_token');
+        $this->rawHoneypotField = trim($honeypotField ?? '_hp_website');
         $loginEntries = [];
         $seenExactEntries = [];
         $invalidRouteKeys = [];
@@ -81,6 +81,9 @@ final class DoctorCommand extends Command
             }
             if (ctype_digit($cleanRoute)) {
                 $invalidRouteKeys[] = $cleanRoute;
+                continue;
+            }
+            if ($formCode === null) {
                 continue;
             }
             $cleanCode = is_string($formCode) ? trim($formCode) : '';
@@ -160,8 +163,8 @@ final class DoctorCommand extends Command
             ['Challenge Rate Limiter' => $this->hasRateLimiter ? 'configured' : 'not configured'],
             ['Turnstile Hostnames' => $resolvedHostnames !== [] ? implode(', ', $resolvedHostnames) : 'unrestricted'],
             ['Widget Default Mode / Skin' => sprintf('%s / %s', $this->defaultMode, $this->defaultSkin)],
-            ['Protected Forms' => $settings->enabledForms !== [] ? implode(', ', $settings->enabledForms) : '(none)'],
-            ['Login Routes' => $this->loginRoutes !== [] ? implode(', ', array_map(static fn (array $entry): string => sprintf('%s -> %s', $entry['route'], $entry['formCode'] !== '' ? $entry['formCode'] : '(empty)'), $this->loginRoutes)) : '(none)'],
+            ['Protected Forms' => $settings->enabledForms !== [] ? implode(', ', array_map(static fn (string $f): string => LogSanitizer::sanitizeFormCode($f), $settings->enabledForms)) : '(none)'],
+            ['Login Routes' => $this->loginRoutes !== [] ? implode(', ', array_map(static fn (array $entry): string => sprintf('%s -> %s', LogSanitizer::stripControlChars($entry['route'], ''), $entry['formCode'] !== '' ? LogSanitizer::sanitizeFormCode($entry['formCode']) : '(empty)'), $this->loginRoutes)) : '(none)'],
         );
 
         $hasError = false;
@@ -178,7 +181,7 @@ final class DoctorCommand extends Command
             $invalidEnabledForms = [];
             foreach ($settings->enabledForms as $entry) {
                 if ($entry !== '*' && preg_match('/^[a-zA-Z0-9_.:-]{1,64}\z/', $entry) !== 1) {
-                    $invalidEnabledForms[] = $entry;
+                    $invalidEnabledForms[] = LogSanitizer::sanitizeFormCode($entry);
                 }
             }
             if ($invalidEnabledForms !== []) {
@@ -188,7 +191,7 @@ final class DoctorCommand extends Command
         }
 
         if ($this->invalidLoginRouteKeys !== []) {
-            $io->error('Numeric login_routes keys are invalid and will throw an exception on login requests: ' . implode(', ', array_values(array_unique($this->invalidLoginRouteKeys))));
+            $io->error('Numeric login_routes keys are invalid and will throw an exception on login requests: ' . implode(', ', array_map(static fn (string $k): string => LogSanitizer::stripControlChars($k, ''), array_values(array_unique($this->invalidLoginRouteKeys)))));
             $hasError = true;
         }
 
@@ -204,9 +207,9 @@ final class DoctorCommand extends Command
                 if (array_key_exists($normalizedKey, $seenNormalizedRoutes) && $seenNormalizedRoutes[$normalizedKey] !== $formCode) {
                     $conflictingLoginRoutes[] = sprintf(
                         '%s ("%s" vs "%s")',
-                        $normalizedKey,
-                        $seenNormalizedRoutes[$normalizedKey] !== '' ? $seenNormalizedRoutes[$normalizedKey] : 'empty',
-                        $formCode !== '' ? $formCode : 'empty',
+                        LogSanitizer::stripControlChars($normalizedKey, ''),
+                        $seenNormalizedRoutes[$normalizedKey] !== '' ? LogSanitizer::sanitizeFormCode($seenNormalizedRoutes[$normalizedKey]) : 'empty',
+                        $formCode !== '' ? LogSanitizer::sanitizeFormCode($formCode) : 'empty',
                     );
                 } else {
                     $seenNormalizedRoutes[$normalizedKey] = $formCode;
@@ -222,12 +225,12 @@ final class DoctorCommand extends Command
             $invalidLoginForms = [];
             $inactiveLoginForms = [];
             foreach ($this->loginRoutes as $entry) {
-                $route = $entry['route'];
+                $route = LogSanitizer::stripControlChars($entry['route'], '');
                 $formCode = $entry['formCode'];
                 if ($formCode === '' || preg_match('/^[a-zA-Z0-9_.:-]{1,64}\z/', $formCode) !== 1) {
-                    $invalidLoginForms[] = sprintf('%s (%s)', $route, $formCode !== '' ? $formCode : 'empty');
+                    $invalidLoginForms[] = sprintf('%s (%s)', $route, $formCode !== '' ? LogSanitizer::sanitizeFormCode($formCode) : 'empty');
                 } elseif (!$settings->isFormEnabled($formCode)) {
-                    $inactiveLoginForms[] = sprintf('%s (%s)', $route, $formCode);
+                    $inactiveLoginForms[] = sprintf('%s (%s)', $route, LogSanitizer::sanitizeFormCode($formCode));
                 }
             }
             if ($invalidLoginForms !== []) {
@@ -336,15 +339,15 @@ final class DoctorCommand extends Command
         $validHoneypot = $this->rawHoneypotField !== '' && preg_match('/^[a-zA-Z0-9_-]{1,64}\z/', $this->rawHoneypotField) === 1;
 
         if (!$validToken) {
-            $errors[] = sprintf('Invalid token_field "%s": must contain 1 to 64 alphanumeric, underscore, or hyphen characters.', $this->rawTokenField);
+            $errors[] = sprintf('Invalid token_field "%s": must contain 1 to 64 alphanumeric, underscore, or hyphen characters.', LogSanitizer::sanitizeFormCode($this->rawTokenField));
         }
         if (!$validHoneypot) {
-            $errors[] = sprintf('Invalid honeypot_field "%s": must contain 1 to 64 alphanumeric, underscore, or hyphen characters.', $this->rawHoneypotField);
+            $errors[] = sprintf('Invalid honeypot_field "%s": must contain 1 to 64 alphanumeric, underscore, or hyphen characters.', LogSanitizer::sanitizeFormCode($this->rawHoneypotField));
         } elseif (strtolower($this->rawHoneypotField) === 'cf-turnstile-response') {
             $errors[] = 'Invalid honeypot_field "cf-turnstile-response": reserved by Cloudflare Turnstile for solved tokens.';
         }
         if ($validToken && $validHoneypot && $this->rawTokenField === $this->rawHoneypotField) {
-            $errors[] = sprintf('Invalid field configuration: token_field and honeypot_field must not both be "%s".', $this->rawTokenField);
+            $errors[] = sprintf('Invalid field configuration: token_field and honeypot_field must not both be "%s".', LogSanitizer::sanitizeFormCode($this->rawTokenField));
         }
 
         return $errors;

@@ -4,8 +4,10 @@ declare(strict_types=1);
 
 namespace LiveUX\CaptchaBundle\Form;
 
+use LiveUX\CaptchaBundle\Enum\CaptchaProvider;
 use LiveUX\CaptchaBundle\EventSubscriber\LiveComponentRenderSubscriber;
 use LiveUX\CaptchaBundle\Form\Extension\CaptchaFormTypeExtension;
+use LiveUX\CaptchaBundle\Model\CaptchaSettings;
 use LiveUX\CaptchaBundle\Service\CaptchaVerifier;
 use Symfony\Component\Form\AbstractType;
 use Symfony\Component\Form\FormBuilderInterface;
@@ -14,6 +16,7 @@ use Symfony\Component\Form\FormEvent;
 use Symfony\Component\Form\FormEvents;
 use Symfony\Component\Form\FormInterface;
 use Symfony\Component\Form\FormView;
+use Symfony\Component\HttpFoundation\Exception\ConflictingHeadersException;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\RequestStack;
 use Symfony\Component\OptionsResolver\Options;
@@ -100,14 +103,14 @@ final class CaptchaType extends AbstractType
                 $error = $this->captchaVerifier->verify(
                     token: '',
                     formCode: $formCode,
-                    clientIp: $request?->getClientIp(),
+                    clientIp: null,
                     honeypotValue: $honeypot,
                 );
             } elseif (is_string($submittedToken) && strlen($submittedToken) > 4096) {
                 $error = $this->captchaVerifier->verify(
                     token: substr($submittedToken, 0, 4097),
                     formCode: $formCode,
-                    clientIp: $request?->getClientIp(),
+                    clientIp: null,
                     honeypotValue: $honeypot,
                 );
             } elseif (is_string($submittedToken) && ($cleanSubmitted = trim($submittedToken)) !== '') {
@@ -123,7 +126,7 @@ final class CaptchaType extends AbstractType
                             settings: $loaded,
                             token: '',
                             formCode: $formCode,
-                            clientIp: $request?->getClientIp(),
+                            clientIp: null,
                             honeypotValue: $honeypot,
                             startedAtNs: $startedAtNs,
                         );
@@ -135,7 +138,7 @@ final class CaptchaType extends AbstractType
                             settings: $loaded,
                             token: $cleanSubmitted,
                             formCode: $formCode,
-                            clientIp: $request?->getClientIp(),
+                            clientIp: self::resolveTurnstileClientIp($request, $loaded),
                             honeypotValue: $honeypot,
                             startedAtNs: $startedAtNs,
                         );
@@ -163,7 +166,7 @@ final class CaptchaType extends AbstractType
                         settings: $loaded,
                         token: $effectiveCaptured,
                         formCode: $formCode,
-                        clientIp: $request?->getClientIp(),
+                        clientIp: self::resolveTurnstileClientIp($request, $loaded),
                         honeypotValue: $honeypot,
                         startedAtNs: $startedAtNs,
                     );
@@ -186,7 +189,7 @@ final class CaptchaType extends AbstractType
                             settings: $loaded,
                             token: '',
                             formCode: $formCode,
-                            clientIp: $request->getClientIp(),
+                            clientIp: null,
                             honeypotValue: $honeypot,
                             startedAtNs: $startedAtNs,
                         );
@@ -198,7 +201,7 @@ final class CaptchaType extends AbstractType
                             settings: $loaded,
                             token: $candidateToken,
                             formCode: $formCode,
-                            clientIp: $request->getClientIp(),
+                            clientIp: self::resolveTurnstileClientIp($request, $loaded),
                             honeypotValue: $honeypot,
                             startedAtNs: $startedAtNs,
                         );
@@ -208,7 +211,7 @@ final class CaptchaType extends AbstractType
                 $error = $this->captchaVerifier->verify(
                     token: '',
                     formCode: $formCode,
-                    clientIp: $request?->getClientIp(),
+                    clientIp: null,
                     honeypotValue: $honeypot,
                 );
             }
@@ -294,11 +297,11 @@ final class CaptchaType extends AbstractType
         }
     }
 
-    private function isRequiredInSettings(\LiveUX\CaptchaBundle\Model\CaptchaSettings $settings, string $formCode): bool
+    private function isRequiredInSettings(CaptchaSettings $settings, string $formCode): bool
     {
         $cleanCode = trim($formCode);
         if ($cleanCode === '' || preg_match('/^[a-zA-Z0-9_.:-]{1,64}\z/', $cleanCode) !== 1) {
-            return $settings->effectiveProvider() !== \LiveUX\CaptchaBundle\Enum\CaptchaProvider::DISABLED;
+            return $settings->effectiveProvider() !== CaptchaProvider::DISABLED;
         }
 
         return $settings->isFormEnabled($cleanCode);
@@ -525,7 +528,19 @@ final class CaptchaType extends AbstractType
         }
 
         $reflection = new \ReflectionClass($class);
-        $traitHost = $reflection->getMethod('submitFormOnRender')->getDeclaringClass();
+        $traitHost = null;
+        for ($rc = $reflection; $rc !== false; $rc = $rc->getParentClass()) {
+            if (
+                $rc->hasProperty('formValues')
+                && $rc->getProperty('formValues')->getDeclaringClass()->getName() === $rc->getName()
+                && $rc->hasProperty('isValidated')
+                && $rc->getProperty('isValidated')->getDeclaringClass()->getName() === $rc->getName()
+            ) {
+                $traitHost = $rc;
+                break;
+            }
+        }
+        $traitHost ??= $reflection->getMethod('submitFormOnRender')->getDeclaringClass();
         $findProp = static fn (string $prop): ?\ReflectionProperty => self::findHierarchyProperty($traitHost, $prop)
             ?? ($traitHost !== $reflection ? self::findHierarchyProperty($reflection, $prop) : null);
 
@@ -624,6 +639,19 @@ final class CaptchaType extends AbstractType
         $resolver->setAllowedValues('inherit_data', [false]);
         if ($resolver->isDefined('allow_file_upload')) {
             $resolver->setAllowedValues('allow_file_upload', [false]);
+        }
+    }
+
+    private static function resolveTurnstileClientIp(?Request $request, CaptchaSettings $settings): ?string
+    {
+        if ($request === null || $settings->effectiveProvider() !== CaptchaProvider::TURNSTILE) {
+            return null;
+        }
+
+        try {
+            return $request->getClientIp();
+        } catch (ConflictingHeadersException) {
+            return null;
         }
     }
 

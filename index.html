@@ -619,6 +619,14 @@
       color: var(--pg-primary);
     }
 
+    @media (forced-colors: active) {
+      .seg button.active,
+      .code-tabs button.active {
+        outline: 2px solid Highlight;
+        outline-offset: -2px;
+      }
+    }
+
     .code-box {
       position: relative;
       border-radius: 9px;
@@ -1341,13 +1349,16 @@
             }
             if (eq) return n;
           }
-          if (n > 0 && (n & 511) === 0) await new Promise((r) => setTimeout(r, 0));
+          if (n > 0 && (n & 4095) === 0) await new Promise((r) => setTimeout(r, 0));
         }
         return -1;
       }
 
+      let demoBlobWorkerBlocked = false;
+      let demoSilentWorkerTimeouts = 0;
+
       async function solveChallengeInWorker(challengeData, isCancelled = () => false) {
-        if (typeof Worker !== 'undefined' && typeof Blob !== 'undefined' && typeof URL !== 'undefined' && typeof crypto !== 'undefined' && crypto.subtle) {
+        if (!demoBlobWorkerBlocked && typeof Worker !== 'undefined' && typeof Blob !== 'undefined' && typeof URL !== 'undefined' && typeof crypto !== 'undefined' && crypto.subtle) {
           const workerFound = await new Promise((resolve) => {
             if (state.abortWorker) {
               state.abortWorker();
@@ -1359,11 +1370,20 @@
             let url = null;
             let worker = null;
             let settled = false;
+            let workerAcked = false;
             let watchdog = null;
             let abortThisWorker = null;
-            const finish = (val) => {
+            const finish = (val, isWorkerError = false) => {
               if (settled) return;
               settled = true;
+              if (isWorkerError && val === null && !workerAcked && !isCancelled()) {
+                demoBlobWorkerBlocked = true;
+              } else if (!isWorkerError && val === null && !workerAcked && !isCancelled()) {
+                demoSilentWorkerTimeouts += 1;
+                if (demoSilentWorkerTimeouts >= 2) {
+                  demoBlobWorkerBlocked = true;
+                }
+              }
               if (state.abortWorker === abortThisWorker) {
                 state.abortWorker = null;
               }
@@ -1375,7 +1395,10 @@
                 try { worker.terminate(); } catch {}
                 if (state.worker === worker) state.worker = null;
               }
-              if (url) URL.revokeObjectURL(url);
+              if (url) {
+                try { URL.revokeObjectURL(url); } catch {}
+                url = null;
+              }
               resolve(val);
             };
             abortThisWorker = () => finish(-1);
@@ -1389,13 +1412,18 @@
               worker.onmessage = (e) => {
                 const msg = e.data || {};
                 if (msg.ready || msg.progress) {
+                  workerAcked = true;
+                  demoSilentWorkerTimeouts = 0;
                   if (watchdog !== null) clearTimeout(watchdog);
                   watchdog = setTimeout(() => finish(null), 15000);
                   return;
                 }
-                finish(msg.fallback ? null : (typeof msg.found === 'number' ? msg.found : null));
+                if (msg.fallback) {
+                  demoBlobWorkerBlocked = true;
+                }
+                finish(msg.fallback ? null : (typeof msg.found === 'number' ? msg.found : -1));
               };
-              worker.onerror = () => finish(null);
+              worker.onerror = () => finish(null, true);
               worker.onmessageerror = () => finish(null);
               worker.postMessage({
                 salt: challengeData.salt,
@@ -1403,7 +1431,7 @@
                 max: challengeData.maxnumber,
               });
             } catch {
-              finish(null);
+              finish(null, true);
             }
           });
           if (isCancelled()) {
@@ -1713,6 +1741,9 @@
               $('captchaTokenInput').value = payloadB64;
               state.lastPayload = payloadB64;
               $('metricTime').textContent = `${elapsed.toFixed(0)} ms`;
+              if ($('formAlert').classList.contains('alert-banner--err')) {
+                hideAlert();
+              }
               setVisual('verified', t('altchaVerified'), `${t('altchaStatusVerified')} (${found.toLocaleString()} hashes · ${elapsed.toFixed(0)} ms)`);
               const preview = $('payloadPreview');
               preview.style.display = 'block';
@@ -1824,6 +1855,7 @@
               action: 'login',
               callback: (token) => {
                 if (seq !== mountSeq || !box.isConnected) return;
+                root.classList.remove('liveux-captcha--turnstile-interactive');
                 if (typeof token !== 'string' || token.trim() === '' || token.length > 4096 || !/^[\x21-\x7e]+$/.test(token)) {
                   root.classList.remove('liveux-captcha--verified');
                   state.lastPayload = null;
@@ -1835,6 +1867,9 @@
                 root._failed = false;
                 root.classList.remove('liveux-captcha--error');
                 setTsMsg('');
+                if ($('formAlert').classList.contains('alert-banner--err')) {
+                  hideAlert();
+                }
                 root.classList.add('liveux-captcha--verified');
                 state.lastPayload = token;
                 $('captchaTokenInput').value = token;
@@ -1842,9 +1877,17 @@
                 preview.style.display = 'block';
                 preview.textContent = `Turnstile Token: ${token.slice(0, 48)}... (action="login")`;
               },
+              'before-interactive-callback': () => {
+                if (seq !== mountSeq || !box.isConnected) return;
+                root.classList.add('liveux-captcha--turnstile-interactive');
+              },
+              'after-interactive-callback': () => {
+                if (seq !== mountSeq || !box.isConnected) return;
+                root.classList.remove('liveux-captcha--turnstile-interactive');
+              },
               'expired-callback': () => {
                 if (seq !== mountSeq || !box.isConnected) return;
-                root.classList.remove('liveux-captcha--verified');
+                root.classList.remove('liveux-captcha--verified', 'liveux-captcha--turnstile-interactive');
                 state.lastPayload = null;
                 $('captchaTokenInput').value = '';
                 $('payloadPreview').style.display = 'none';
@@ -1852,7 +1895,7 @@
               },
               'timeout-callback': () => {
                 if (seq !== mountSeq || !box.isConnected) return;
-                root.classList.remove('liveux-captcha--verified');
+                root.classList.remove('liveux-captcha--verified', 'liveux-captcha--turnstile-interactive');
                 state.lastPayload = null;
                 $('captchaTokenInput').value = '';
                 $('payloadPreview').style.display = 'none';
@@ -1861,7 +1904,7 @@
               'error-callback': () => {
                 if (seq !== mountSeq || !box.isConnected) return;
                 root._failed = true;
-                root.classList.remove('liveux-captcha--verified');
+                root.classList.remove('liveux-captcha--verified', 'liveux-captcha--turnstile-interactive');
                 root.classList.add('liveux-captcha--error');
                 setTsMsg(t('tsError'));
                 state.lastPayload = null;

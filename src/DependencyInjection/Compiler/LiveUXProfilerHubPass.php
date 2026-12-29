@@ -44,7 +44,53 @@ final class LiveUXProfilerHubPass implements CompilerPassInterface
     {
         $this->ensureSettingsProviderResetTag($container);
 
-        if (!$container->hasDefinition('profiler')) {
+        $clonerId = $this->resolveAliasTarget($container, 'var_dumper.cloner');
+        if ($clonerId !== null && $container->hasDefinition($clonerId)) {
+            $clonerDef = $container->getDefinition($clonerId);
+            $alreadyRegistered = false;
+            foreach ($clonerDef->getMethodCalls() as $call) {
+                if (!is_array($call)) {
+                    continue;
+                }
+                $method = $call[0] ?? null;
+                $args = $call[1] ?? null;
+                if (
+                    $method === 'addCasters'
+                    && is_array($args)
+                    && is_array($args[0] ?? null)
+                    && isset($args[0][\LiveUX\CaptchaBundle\Model\CaptchaSettings::class])
+                ) {
+                    $alreadyRegistered = true;
+                    break;
+                }
+            }
+            if (!$alreadyRegistered) {
+                $clonerDef->addMethodCall('addCasters', [[
+                    \LiveUX\CaptchaBundle\Model\CaptchaSettings::class => [\LiveUX\CaptchaBundle\Model\CaptchaSettings::class, 'castForVarDumper'],
+                ]]);
+            }
+        }
+
+        $profilerId = $this->resolveAliasTarget($container, 'profiler');
+        if ($profilerId === null || !$container->hasDefinition($profilerId)) {
+            if ($container->hasDefinition(\LiveUX\CaptchaBundle\Service\CaptchaVerifier::class)) {
+                $verifierDef = $container->getDefinition(\LiveUX\CaptchaBundle\Service\CaptchaVerifier::class);
+                $verifierArgs = $verifierDef->getArguments();
+                if (array_key_exists('$profilerRecorder', $verifierArgs)) {
+                    $verifierDef->setArgument('$profilerRecorder', null);
+                }
+                foreach ($verifierArgs as $argKey => $argVal) {
+                    if (
+                        $argVal instanceof Reference
+                        && (string) $argVal === \LiveUX\CaptchaBundle\Profiler\CaptchaProfilerRecorder::class
+                    ) {
+                        $verifierDef->setArgument($argKey, null);
+                    }
+                }
+            }
+            $container->removeDefinition(\LiveUX\CaptchaBundle\Profiler\CaptchaProfilerRecorder::class);
+            $container->removeDefinition(\LiveUX\CaptchaBundle\DataCollector\CaptchaDataCollector::class);
+
             return;
         }
 

@@ -51,6 +51,12 @@ final class CaptchaBundle extends AbstractBundle
         return \dirname(__DIR__);
     }
 
+    public function boot(): void
+    {
+        parent::boot();
+        CaptchaSettings::registerVarDumperCaster();
+    }
+
     public function build(ContainerBuilder $container): void
     {
         parent::build($container);
@@ -682,11 +688,19 @@ final class CaptchaBundle extends AbstractBundle
     private static function floatOrEnvPlaceholder(mixed $value, float $default, string $optionPath, ?ContainerBuilder $builder = null): float|string
     {
         self::assertStandaloneEnvIfPresent($value, $optionPath, $builder);
-        if (is_float($value) || (is_string($value) && Configuration::isEnvPlaceholder($value, $builder))) {
+        if (is_string($value) && Configuration::isEnvPlaceholder($value, $builder)) {
             return $value;
         }
+        if (is_float($value)) {
+            return is_finite($value) ? $value : $default;
+        }
+        if (is_numeric($value)) {
+            $parsed = (float) $value;
 
-        return is_numeric($value) ? (float) $value : $default;
+            return is_finite($parsed) ? $parsed : $default;
+        }
+
+        return $default;
     }
 
     private static function serviceIdFromConfig(mixed $value, string $default, string $optionName, ?ContainerBuilder $builder = null): string

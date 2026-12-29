@@ -105,8 +105,9 @@ test('CSS exposes compact error message, Turnstile state borders, and reduced-mo
     assert.match(cssCode, /\.liveux-captcha--mode-compact\.liveux-captcha--error \.liveux-captcha__status/);
     assert.match(cssCode, /\.liveux-captcha--error \.liveux-captcha__turnstile/);
     assert.match(cssCode, /\.liveux-captcha--verified \.liveux-captcha__turnstile/);
+    assert.match(cssCode, /(?:^|\n)\.liveux-captcha \.liveux-captcha__altcha\s*\{/);
     assert.match(cssCode, /\.liveux-captcha--mode-invisible \.liveux-captcha__turnstile-loading\s*\{\s*display:\s*none;/);
-    assert.match(cssCode, /\.liveux-captcha--mode-invisible:not\(\.liveux-captcha--error\) \.liveux-captcha__turnstile/);
+    assert.match(cssCode, /\.liveux-captcha--mode-invisible:not\(\.liveux-captcha--error, \.liveux-captcha--turnstile-interactive\) \.liveux-captcha__turnstile/);
     assert.match(cssCode, /@supports \(background: color-mix\(/);
     assert.match(cssCode, /@media \(prefers-reduced-motion: reduce\)/);
     assert.match(cssCode, /@media \(forced-colors: active\)/);
@@ -11676,4 +11677,97 @@ test('CaptchaController Web Worker PoW, Trusted Types blob URL scoping, and sile
     await new Promise((r) => setTimeout(r, 30));
     assert.equal(bareRequestSubmitCount, 0, 'Disconnected submitter with formaction override must not fall back to bare form.requestSubmit()');
     subCtrl.disconnect();
+
+    // Trailing lone high surrogate in pure-JS sha256FallbackHex matches TextEncoder UTF-8 replacement (U+FFFD)
+    const loneHighTail = 'prefix-\ud800';
+    assert.equal(
+        previewEnv.sha256FallbackHex(loneHighTail),
+        crypto.createHash('sha256').update(new TextEncoder().encode(loneHighTail)).digest('hex'),
+        'encodeUtf8Fallback must encode trailing lone high surrogate as U+FFFD (EF BF BD), matching TextEncoder'
+    );
+
+    // Morphed submitter inside ShadowRoot that mutated formaction is rejected on deferred auto-submit
+    const shadowSubmittedActions = [];
+    const shadowRootMock = {
+        host: previewEnv.createEl(),
+        getElementById: (id) => (id === 'btn-pay' ? hijackedReplacementBtn : null),
+    };
+    const shadowForm = previewEnv.createEl();
+    shadowForm.tagName = 'FORM';
+    shadowForm.getRootNode = () => shadowRootMock;
+    shadowForm.requestSubmit = (sub) => {
+        shadowSubmittedActions.push(sub ? sub.getAttribute('formaction') : 'default');
+    };
+    const origPayBtn = previewEnv.createEl();
+    origPayBtn.type = 'submit';
+    origPayBtn.form = shadowForm;
+    origPayBtn.setAttribute('id', 'btn-pay');
+    origPayBtn.setAttribute('formaction', '/checkout/pay');
+    origPayBtn.isConnected = false;
+
+    const hijackedReplacementBtn = previewEnv.createEl();
+    hijackedReplacementBtn.type = 'submit';
+    hijackedReplacementBtn.form = shadowForm;
+    hijackedReplacementBtn.setAttribute('id', 'btn-pay');
+    hijackedReplacementBtn.setAttribute('formaction', '/checkout/delete-account');
+    hijackedReplacementBtn.isConnected = true;
+
+    const shadowWidget = previewEnv.createEl(['liveux-captcha']);
+    shadowWidget.getRootNode = () => shadowRootMock;
+    shadowWidget.closest = (sel) => (sel === 'form' ? shadowForm : null);
+    const shadowTok = previewEnv.createEl();
+    shadowTok.getRootNode = () => shadowRootMock;
+    const shadowCtrl = new previewEnv.CaptchaController(shadowWidget);
+    shadowCtrl.providerValue = 'altcha';
+    shadowCtrl.modeValue = 'invisible';
+    shadowCtrl.hasChallengeUrlValue = false;
+    shadowCtrl.hasChallengeValue = true;
+    shadowCtrl.challengeValue = makeChallenge(4);
+    shadowCtrl.hasTokenInputTarget = true;
+    shadowCtrl.tokenInputTarget = shadowTok;
+    shadowCtrl.connect();
+    shadowForm.listeners.get('submit')({
+        type: 'submit',
+        submitter: origPayBtn,
+        defaultPrevented: false,
+        preventDefault() { this.defaultPrevented = true; },
+        stopImmediatePropagation() {},
+    });
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(shadowSubmittedActions.length, 0, 'Replacement submitter whose formaction changed during morph must not be auto-submitted');
+    shadowCtrl.disconnect();
+
+    // Synchronous reset() DURING bubbling submit (eventPhase = 2) on inline-only auto mode must not wastefully re-solve spent inline challenge
+    const bubbleForm = previewEnv.createEl();
+    bubbleForm.tagName = 'FORM';
+    bubbleForm.contains = () => true;
+    const bubbleWidget = previewEnv.createEl(['liveux-captcha']);
+    bubbleWidget.closest = (sel) => (sel === 'form' ? bubbleForm : null);
+    const bubbleTok = previewEnv.createEl();
+    const bubbleCtrl = new previewEnv.CaptchaController(bubbleWidget);
+    bubbleCtrl.providerValue = 'altcha';
+    bubbleCtrl.modeValue = 'auto';
+    bubbleCtrl.hasChallengeUrlValue = false;
+    bubbleCtrl.hasChallengeValue = true;
+    bubbleCtrl.challengeValue = makeChallenge(5);
+    bubbleCtrl.hasTokenInputTarget = true;
+    bubbleCtrl.tokenInputTarget = bubbleTok;
+    bubbleCtrl.connect();
+    bubbleForm.listeners.get('focusin')({ target: bubbleWidget });
+    await new Promise((r) => setTimeout(r, 20));
+    assert.notEqual(bubbleTok.value, '');
+    const bubblingEv = {
+        type: 'submit',
+        defaultPrevented: false,
+        eventPhase: 2,
+        preventDefault() { this.defaultPrevented = true; },
+        stopImmediatePropagation() {},
+    };
+    bubbleForm.listeners.get('submit')(bubblingEv);
+    bubbleCtrl.reset(); // called synchronously by downstream submit listener while eventPhase === 2
+    bubblingEv.eventPhase = 0;
+    await new Promise((r) => setTimeout(r, 25));
+    assert.equal(bubbleTok.value, '', 'Spent inline-only challenge must remain idle after bubbling submit completes');
+    assert.equal(bubbleWidget.classList.contains('liveux-captcha--error'), false);
+    bubbleCtrl.disconnect();
 });

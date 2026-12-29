@@ -406,7 +406,8 @@ final readonly class TurnstileService
         #[\SensitiveParameter]
         string $token = '',
     ): string {
-        $redacted = LogSanitizer::redactCredentials(LogSanitizer::stripControlChars($message));
+        $boundedMessage = strlen($message) > 65536 ? substr($message, 0, 65536) : $message;
+        $redacted = LogSanitizer::redactCredentials(LogSanitizer::stripControlChars($boundedMessage));
         $candidates = [];
         if ($secret !== '') {
             $candidates[] = $secret;

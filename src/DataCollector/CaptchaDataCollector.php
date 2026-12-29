@@ -116,7 +116,11 @@ final class CaptchaDataCollector extends DataCollector
      */
     public function __debugInfo(): array
     {
-        return ['data' => $this->data];
+        $info = (array) $this;
+        $info["\0" . self::class . "\0settingsProvider"] = $this->settingsProvider !== null ? $this->settingsProvider::class : null;
+        $info["\0" . self::class . "\0recorder"] = $this->recorder !== null ? $this->recorder::class : null;
+
+        return $info;
     }
 
     public function getConfiguredProvider(): string

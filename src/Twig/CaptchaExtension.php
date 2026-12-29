@@ -36,7 +36,7 @@ final class CaptchaExtension extends AbstractExtension
      */
     public static function extractLabelClass(string $html): string
     {
-        $trimmed = preg_replace('/^(?:[ \t\r\n\f]+|<!--.*?-->)+/s', '', $html) ?? '';
+        $trimmed = preg_replace('/^(?:[ \t\r\n\f]++|<!--.*?-->)+/s', '', $html) ?? '';
         if (preg_match('/^<[a-zA-Z][\w:-]*((?:[ \t\r\n\f]+[^ \t\r\n\f>"\'\/=]+(?:[ \t\r\n\f]*=[ \t\r\n\f]*(?:"[^"]*"|\'[^\']*\'|[^ \t\r\n\f"\'=<>`]+))?)*+)[ \t\r\n\f]*\/?>/s', $trimmed, $tagMatch) !== 1) {
             return '';
         }
@@ -46,7 +46,7 @@ final class CaptchaExtension extends AbstractExtension
             return $firstClass;
         }
 
-        if (preg_match('/<label\b((?:[ \t\r\n\f]+[^ \t\r\n\f>"\'\/=]+(?:[ \t\r\n\f]*=[ \t\r\n\f]*(?:"[^"]*"|\'[^\']*\'|[^ \t\r\n\f"\'=<>`]+))?)*+)[ \t\r\n\f]*\/?>/is', $trimmed, $labelMatch) === 1) {
+        if (preg_match('/<label\b((?:[ \t\r\n\f]+[^ \t\r\n\f>"\'\/=]+(?:[ \t\r\n\f]*=[ \t\r\n\f]*(?:"[^"]*"|\'[^\']*\'|[^ \t\r\n\f"\'=<>`]+))?)*+)[ \t\r\n\f]*\/?>/is', $trimmed, $labelMatch, 0, strlen($tagMatch[0])) === 1) {
             return self::decodeClassAttribute($labelMatch[1]);
         }
 

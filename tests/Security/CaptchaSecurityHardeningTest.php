@@ -4525,6 +4525,167 @@ final class CaptchaSecurityHardeningTest extends TestCase
         self::assertSame('shadcn', $processed['widget']['skin']);
         self::assertSame('dark', $processed['widget']['theme']);
         self::assertSame('flexible', $processed['widget']['turnstile_size']);
+
+        // 7. LogSanitizer handles leading whitespace padding before 16 KB window, camelCase secrets, NTLM/Digest/DPoP auth, JWTs, unclosed quotes, and runs fast under pcre.jit=0
+        $paddedDsn = str_repeat(' ', 16370) . 'pgsql://db_admin:SuperSecretPass99@db.internal:5432/prod';
+        $sanitizedPadded = \LiveUX\CaptchaBundle\Internal\LogSanitizer::sanitizeText($paddedDsn, 512);
+        self::assertStringNotContainsString('SuperSecretPass99', $sanitizedPadded);
+        self::assertStringContainsString('pgsql://[REDACTED]@db.internal:5432/prod', $sanitizedPadded);
+
+        $multiSecretPayload = implode(' | ', [
+            '{"turnstileSecretKey":"0x4AAAA_CAMEL_SECRET","appSecret":"MY_APP_SEC_123"}',
+            'Authorization: NTLM TlRMTVNTUAABAAAAB4IIogAAAAAAAAAAAAAAAAAAAAAGAbEdAAAADw==',
+            'Proxy-Authorization: Digest username="alice", realm="proxy", response="6629fae49393a05397450978507c4ef1"',
+            'token=eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c',
+            'bare_jwt eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJhZG1pbiI6dHJ1ZX0.signaturePartHere_12345',
+            '{"client_secret":"UNCLOSED_TRUNCATED_SECRET',
+        ]);
+        $sanitizedMulti = \LiveUX\CaptchaBundle\Internal\LogSanitizer::sanitizeText($multiSecretPayload, 2048);
+        foreach ([
+            '0x4AAAA_CAMEL_SECRET',
+            'MY_APP_SEC_123',
+            'TlRMTVNTUAABAAAAB4IIog',
+            '6629fae49393a05397450978507c4ef1',
+            'SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c',
+            'signaturePartHere_12345',
+            'UNCLOSED_TRUNCATED_SECRET',
+        ] as $leakedFragment) {
+            self::assertStringNotContainsString($leakedFragment, $sanitizedMulti);
+        }
+
+        $benign16k = str_repeat('Connection timeout while contacting upstream Turnstile edge node: ', 260);
+        $t0 = hrtime(true);
+        $sanitizedBenign = \LiveUX\CaptchaBundle\Internal\LogSanitizer::sanitizeText($benign16k, 512);
+        $elapsedMs = (hrtime(true) - $t0) / 1_000_000;
+        self::assertLessThan(200.0, $elapsedMs, 'LogSanitizer must scan 16 KB benign prose without quadratic backtracking.');
+        self::assertLessThanOrEqual(512, mb_strlen($sanitizedBenign, 'UTF-8'));
+
+        // 8. CaptchaSettings cold unserialize() re-registers VarDumper caster and re-clamps invariants; StaticCaptchaSettingsProvider & CaptchaDataCollector redact __debugInfo()
+        if (class_exists(\Symfony\Component\VarDumper\Cloner\AbstractCloner::class)) {
+            /** @var array<string, callable> $savedCasters */
+            $savedCasters = \Symfony\Component\VarDumper\Cloner\AbstractCloner::$defaultCasters;
+            try {
+                $castersWithoutSettings = $savedCasters;
+                unset($castersWithoutSettings[CaptchaSettings::class]);
+                \Symfony\Component\VarDumper\Cloner\AbstractCloner::$defaultCasters = $castersWithoutSettings;
+
+                $rawSerialized = serialize(new CaptchaSettings(
+                    provider: CaptchaProvider::TURNSTILE,
+                    altchaDifficulty: 20000,
+                    enabledForms: ['login'],
+                    turnstileSiteKey: '0x4PubSite',
+                    turnstileSecretKey: '0x4COLD_CACHE_SECRET_999',
+                ));
+                // Unset caster again to simulate a fresh PHP-FPM worker hydrating solely from PSR-6 cache
+                \Symfony\Component\VarDumper\Cloner\AbstractCloner::$defaultCasters = $castersWithoutSettings;
+                $hydrated = unserialize($rawSerialized);
+                self::assertInstanceOf(CaptchaSettings::class, $hydrated);
+
+                $cloner = new \Symfony\Component\VarDumper\Cloner\VarCloner();
+                $dumper = new \Symfony\Component\VarDumper\Dumper\CliDumper();
+                $dumpText = (string) $dumper->dump($cloner->cloneVar($hydrated), true);
+                self::assertStringNotContainsString('0x4COLD_CACHE_SECRET_999', $dumpText);
+                self::assertStringContainsString('[REDACTED]', $dumpText);
+            } finally {
+                \Symfony\Component\VarDumper\Cloner\AbstractCloner::$defaultCasters = $savedCasters;
+            }
+        }
+
+        $providerForDebug = new StaticCaptchaSettingsProvider(new CaptchaSettings(
+            provider: CaptchaProvider::TURNSTILE,
+            turnstileSiteKey: '0x4Pub',
+            turnstileSecretKey: '0x4PROVIDER_DEBUG_SECRET',
+        ));
+        $providerDump = print_r($providerForDebug, true);
+        self::assertStringNotContainsString('0x4PROVIDER_DEBUG_SECRET', $providerDump);
+
+        // 9. Configuration rejects NaN/INF across every scalar and array node
+        foreach ([
+            ['settings_provider' => \NAN],
+            ['cache_pool' => \INF],
+            ['lock_factory' => -\INF],
+            ['rate_limiter' => \NAN],
+            ['altcha' => ['hmac_namespace' => \NAN]],
+            ['turnstile' => ['site_key' => \NAN]],
+            ['turnstile' => ['secret_key' => \INF]],
+            ['turnstile' => ['allowed_hostnames' => [\NAN]]],
+            ['enabled_forms' => [\NAN]],
+            ['login_routes' => ['app_login' => \NAN]],
+        ] as $nanCfg) {
+            try {
+                $processor->processConfiguration(new Configuration(), [$nanCfg]);
+                self::fail('Non-finite float must be rejected by Configuration beforeNormalization.');
+            } catch (InvalidConfigurationException) {
+                $this->addToAssertionCount(1);
+            }
+        }
+
+        // 10. LoginCaptchaSubscriber skips null login_routes entries (unset %env(default::...)%) and syncs RequestContext method on plain UrlMatcherInterface for POST-only login routes
+        $postOnlyRoutes = new RouteCollection();
+        $postOnlyRoutes->add('app_login_check', new Route('/login_check', [], [], [], '', [], ['POST']));
+        $plainUrlMatcher = new UrlMatcher($postOnlyRoutes, new RequestContext('/', 'GET'));
+        $plainHttpUtils = new HttpUtils(null, $plainUrlMatcher);
+
+        $failClosedAltcha = new AltchaService('strong-login-secret-key-123456', new ArrayAdapter(), 600);
+        $loginVerifier = new CaptchaVerifier(
+            new StaticCaptchaSettingsProvider(new CaptchaSettings(provider: CaptchaProvider::ALTCHA, enabledForms: ['login'])),
+            $failClosedAltcha,
+            new TurnstileService(new MockHttpClient()),
+        );
+        $postLoginStack = new RequestStack();
+        $postLoginReq = Request::create('/login_check', 'POST');
+        $postLoginStack->push($postLoginReq);
+        $loginSub = new LoginCaptchaSubscriber(
+            $loginVerifier,
+            $postLoginStack,
+            ['app_login_check' => 'login', 'optional_unset_route' => null],
+            httpUtils: $plainHttpUtils,
+        );
+        $dummyAuth = new class extends \Symfony\Component\Security\Http\Authenticator\AbstractAuthenticator {
+            public function supports(Request $request): ?bool
+            {
+                return true;
+            }
+
+            public function authenticate(Request $request): Passport
+            {
+                throw new \LogicException('Unused');
+            }
+
+            public function onAuthenticationSuccess(Request $request, \Symfony\Component\Security\Core\Authentication\Token\TokenInterface $token, string $firewallName): ?\Symfony\Component\HttpFoundation\Response
+            {
+                return null;
+            }
+
+            public function onAuthenticationFailure(Request $request, \Symfony\Component\Security\Core\Exception\AuthenticationException $exception): ?\Symfony\Component\HttpFoundation\Response
+            {
+                return null;
+            }
+        };
+        $dummyPassport = new SelfValidatingPassport(
+            new UserBadge('alice'),
+        );
+        try {
+            $loginSub->onCheckPassport(new CheckPassportEvent($dummyAuth, $dummyPassport));
+            self::fail('POST-only login route matched via plain UrlMatcherInterface must enforce CAPTCHA.');
+        } catch (CustomUserMessageAuthenticationException) {
+            $this->addToAssertionCount(1);
+        } finally {
+            $postLoginStack->pop();
+        }
+        self::assertSame('GET', $plainUrlMatcher->getContext()->getMethod(), 'LoginCaptchaSubscriber must restore original RequestContext after matching.');
+
+        // Unset route with null formCode must be skipped cleanly instead of locking out logins
+        $unsetLoginStack = new RequestStack();
+        $unsetReq = Request::create('/optional', 'POST');
+        $unsetReq->attributes->set('_route', 'optional_unset_route');
+        $unsetLoginStack->push($unsetReq);
+        try {
+            $loginSub->onCheckPassport(new CheckPassportEvent($dummyAuth, $dummyPassport));
+            $this->addToAssertionCount(1);
+        } finally {
+            $unsetLoginStack->pop();
+        }
     }
 
     /**

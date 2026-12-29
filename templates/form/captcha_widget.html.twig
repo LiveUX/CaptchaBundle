@@ -8,7 +8,8 @@
             {%- set valid_label_id = (raw_label_id != '' and ' ' not in raw_label_id and "\t" not in raw_label_id and "\n" not in raw_label_id and "\r" not in raw_label_id and "\f" not in raw_label_id) ? raw_label_id : '' -%}
             {%- set _ = captcha_live_form.useLabelId(valid_label_id != '' ? valid_label_id : (id ~ '_label')) -%}
         {%- endif -%}
-        {{- form_row(form) -}}
+        {%- set _row_desc = attr['aria-describedby'] is defined ? attr['aria-describedby'] : null -%}
+        {{- form_row(form, {_liveux_row_describedby: _row_desc}) -}}
     {%- endif -%}
 {%- endblock %}
 
@@ -45,7 +46,7 @@
         {%- if required and not (current_label_class matches '/(?:^|[ \\t\\r\\n\\f])required(?:\\z|[ \\t\\r\\n\\f])/') -%}
             {%- set label_attr = label_attr|merge({class: (current_label_class ~ ' required')|trim}) -%}
         {%- endif -%}
-        {%- set label_attr = label_attr|merge({id: resolved_label_id}) -%}
+        {%- set label_attr = label_attr|merge({id: resolved_label_id != '' ? resolved_label_id : false}) -%}
         {%- if has_horiz_col and has_b4_errors -%}<div class="{{ block('form_label_class')|trim }}">{%- endif -%}
         <{{ element|default('div') }}{% with {attr: label_attr} %}{{ block('attributes') }}{% endwith %}>
             {{- block('form_label_content') -}}
@@ -77,13 +78,23 @@
         {%- set attr_class = (attr.class is defined and attr.class is not same as(false) and attr.class is not same as(true)) ? attr.class : '' -%}
         {%- set raw_form_attr = (attr.form is defined and attr.form is not same as(false) and attr.form is not same as(true)) ? ((attr.form ~ '')|trim) : '' -%}
         {%- set resolved_form_attr = (raw_form_attr != '' and ' ' not in raw_form_attr and "\t" not in raw_form_attr and "\n" not in raw_form_attr and "\r" not in raw_form_attr and "\f" not in raw_form_attr) ? raw_form_attr : null -%}
-        {%- set explicit_aria_labelledby = (attr['aria-labelledby'] is defined and attr['aria-labelledby'] is not same as(false) and attr['aria-labelledby'] is not same as(true) and attr['aria-labelledby'] != '') ? ((attr['aria-labelledby'] ~ '')|trim) : '' -%}
+        {%- set raw_explicit_labelledby = (attr['aria-labelledby'] is defined and attr['aria-labelledby'] is not same as(false) and attr['aria-labelledby'] is not same as(true)) ? ((attr['aria-labelledby'] ~ '')|replace({"\t": ' ', "\n": ' ', "\r": ' ', "\f": ' '})|trim) : '' -%}
+        {%- set labelledby_tokens = [] -%}
+        {%- for _lbl_part in raw_explicit_labelledby|split(' ') -%}
+            {%- set _clean_lbl = _lbl_part|trim -%}
+            {%- if _clean_lbl != '' and _clean_lbl not in labelledby_tokens -%}
+                {%- set labelledby_tokens = labelledby_tokens|merge([_clean_lbl]) -%}
+            {%- endif -%}
+        {%- endfor -%}
+        {%- set explicit_aria_labelledby = labelledby_tokens|join(' ') -%}
         {%- set rendered_label_id = captcha_live_form is defined ? captcha_live_form.labelId : null -%}
         {%- set resolved_aria_labelledby = explicit_aria_labelledby != '' ? explicit_aria_labelledby : rendered_label_id -%}
-        {%- set configured_describedby = (form.vars.attr['aria-describedby'] is defined and form.vars.attr['aria-describedby'] is not same as(false) and form.vars.attr['aria-describedby'] is not same as(true)) ? ((form.vars.attr['aria-describedby'] ~ '')|trim) : '' -%}
-        {%- set context_describedby = (attr['aria-describedby'] is defined and attr['aria-describedby'] is not same as(false) and attr['aria-describedby'] is not same as(true)) ? ((attr['aria-describedby'] ~ '')|trim) : '' -%}
+        {%- set desc_suppressed = (attr['aria-describedby'] is defined and attr['aria-describedby'] is same as(false)) or (_liveux_row_describedby is defined and _liveux_row_describedby is same as(false)) -%}
+        {%- set base_describedby_raw = desc_suppressed ? '' : (_liveux_row_describedby is defined ? ((_liveux_row_describedby is not same as(null) and _liveux_row_describedby is not same as(true)) ? (_liveux_row_describedby ~ '') : '') : ((form.vars.attr['aria-describedby'] is defined and form.vars.attr['aria-describedby'] is not same as(false) and form.vars.attr['aria-describedby'] is not same as(true)) ? (form.vars.attr['aria-describedby'] ~ '') : '')) -%}
+        {%- set context_describedby_raw = (attr['aria-describedby'] is defined and attr['aria-describedby'] is not same as(false) and attr['aria-describedby'] is not same as(true)) ? (attr['aria-describedby'] ~ '') : '' -%}
+        {%- set combined_describedby = (base_describedby_raw ~ ' ' ~ context_describedby_raw)|replace({"\t": ' ', "\n": ' ', "\r": ' ', "\f": ' '}) -%}
         {%- set describedby_tokens = [] -%}
-        {%- for _desc_part in (configured_describedby ~ ' ' ~ context_describedby)|split(' ') -%}
+        {%- for _desc_part in combined_describedby|split(' ') -%}
             {%- set _clean_desc = _desc_part|trim -%}
             {%- if _clean_desc != '' and _clean_desc not in describedby_tokens -%}
                 {%- set describedby_tokens = describedby_tokens|merge([_clean_desc]) -%}

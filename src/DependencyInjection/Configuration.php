@@ -37,6 +37,14 @@ final class Configuration implements ConfigurationInterface
     public function configureRootNode(ArrayNodeDefinition $rootNode): void
     {
         $container = $this->container;
+        $rootNode
+            ->beforeNormalization()
+                ->always(static function (mixed $v): mixed {
+                    self::assertFiniteFloatsInConfig($v, '');
+
+                    return $v;
+                })
+            ->end();
         $children = $rootNode->children();
 
         $children->scalarNode('provider')
@@ -52,6 +60,9 @@ final class Configuration implements ConfigurationInterface
             ->attribute('resolves_at_compile_time', true)
             ->defaultNull()
             ->info('Optional service ID implementing LiveUX\CaptchaBundle\Contract\CaptchaSettingsProviderInterface (e.g. database-backed settings).')
+            ->beforeNormalization()
+                ->always(self::nonFiniteFloatNormalizer('settings_provider'))
+            ->end()
             ->validate()
                 ->always(self::nullableServiceIdValidator('settings_provider'))
             ->end();
@@ -59,6 +70,9 @@ final class Configuration implements ConfigurationInterface
         $children->scalarNode('cache_pool')
             ->attribute('resolves_at_compile_time', true)
             ->defaultValue('cache.app')
+            ->beforeNormalization()
+                ->always(self::nonFiniteFloatNormalizer('cache_pool'))
+            ->end()
             ->validate()
                 ->always(static function (mixed $v): string {
                     if (!is_string($v) || trim($v) === '') {
@@ -73,6 +87,9 @@ final class Configuration implements ConfigurationInterface
             ->attribute('resolves_at_compile_time', true)
             ->defaultValue('lock.default.factory')
             ->info('Optional Symfony LockFactory service ID used to prevent concurrent ALTCHA replay race conditions.')
+            ->beforeNormalization()
+                ->always(self::nonFiniteFloatNormalizer('lock_factory'))
+            ->end()
             ->validate()
                 ->always(self::nullableServiceIdValidator('lock_factory'))
             ->end();
@@ -81,6 +98,9 @@ final class Configuration implements ConfigurationInterface
             ->attribute('resolves_at_compile_time', true)
             ->defaultNull()
             ->info('Optional Symfony RateLimiterFactory service ID (e.g. limiter.captcha_challenge) for the ALTCHA challenge endpoint.')
+            ->beforeNormalization()
+                ->always(self::nonFiniteFloatNormalizer('rate_limiter'))
+            ->end()
             ->validate()
                 ->always(self::nullableServiceIdValidator('rate_limiter'))
             ->end();
@@ -291,6 +311,9 @@ final class Configuration implements ConfigurationInterface
             ->end();
         $altchaChildren->scalarNode('hmac_namespace')
             ->defaultValue('liveux_captcha_altcha_hmac_v1')
+            ->beforeNormalization()
+                ->always(self::nonFiniteFloatNormalizer('altcha.hmac_namespace'))
+            ->end()
             ->validate()
                 ->always(static function (mixed $v) use ($container): string {
                     if (is_string($v) && self::containsEnvPlaceholder($v, $container)) {
@@ -318,6 +341,9 @@ final class Configuration implements ConfigurationInterface
             ->children();
         $turnstileChildren->scalarNode('site_key')
             ->defaultNull()
+            ->beforeNormalization()
+                ->always(self::nonFiniteFloatNormalizer('turnstile.site_key'))
+            ->end()
             ->validate()
                 ->always(static function (mixed $v): ?string {
                     if ($v !== null && !is_string($v)) {
@@ -329,6 +355,9 @@ final class Configuration implements ConfigurationInterface
             ->end();
         $turnstileChildren->scalarNode('secret_key')
             ->defaultNull()
+            ->beforeNormalization()
+                ->always(self::nonFiniteFloatNormalizer('turnstile.secret_key'))
+            ->end()
             ->validate()
                 ->always(static function (mixed $v): ?string {
                     if ($v !== null && !is_string($v)) {
@@ -529,6 +558,34 @@ final class Configuration implements ConfigurationInterface
         }
 
         return $map;
+    }
+
+    private static function assertFiniteFloatsInConfig(mixed $value, string $optionPath): void
+    {
+        if (is_float($value) && (is_nan($value) || is_infinite($value))) {
+            $pathLabel = $optionPath !== '' ? 'liveux_captcha.' . $optionPath : 'liveux_captcha';
+            $leaf = $optionPath !== '' ? $optionPath : 'liveux_captcha';
+
+            throw new InvalidConfigurationException(sprintf('Invalid configuration for path "%s": The value float is not allowed for "%s".', $pathLabel, $leaf));
+        }
+
+        if (is_array($value)) {
+            foreach ($value as $k => $child) {
+                $nextPath = $optionPath !== '' ? $optionPath . '.' . $k : (string) $k;
+                self::assertFiniteFloatsInConfig($child, $nextPath);
+            }
+        }
+    }
+
+    private static function nonFiniteFloatNormalizer(string $optionPath): \Closure
+    {
+        return static function (mixed $v) use ($optionPath): mixed {
+            if (is_float($v) && (is_nan($v) || is_infinite($v))) {
+                throw new InvalidConfigurationException(sprintf('Invalid configuration for path "liveux_captcha.%s": The value float is not allowed for "%s".', $optionPath, $optionPath));
+            }
+
+            return $v;
+        };
     }
 
     private static function standaloneEnvNormalizer(string $optionPath, ?ContainerBuilder $container = null): \Closure

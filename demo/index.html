@@ -225,8 +225,8 @@
                         <input id="demo-bs-password" class="bs-input" type="password" value="••••••••••••" readonly />
                     </div>
                     <div class="bs-row">
-                        <span class="bs-label">Security</span>
-                        <div class="liveux-captcha liveux-captcha--skin-bootstrap liveux-captcha--mode-compact" data-liveux-theme="light">
+                        <span id="demo-bs-sec-lbl" class="bs-label">Security</span>
+                        <div class="liveux-captcha liveux-captcha--skin-bootstrap liveux-captcha--mode-compact" data-liveux-theme="light" role="group" aria-labelledby="demo-bs-sec-lbl">
                             <button type="button" class="liveux-captcha__altcha" aria-pressed="false">
                                 <span class="liveux-captcha__altcha-main">
                                     <span class="liveux-captcha__icon liveux-captcha__icon--idle"></span>
@@ -424,13 +424,47 @@
                     clearTimeout(watchdog);
                     watchdog = null;
                 }
+                function getBoxRoot(box) {
+                    if (!box) {
+                        return null;
+                    }
+                    return typeof box.closest === 'function' ? box.closest('.liveux-captcha') : (box.parentElement || null);
+                }
                 function mountBox(box, options) {
                     if (!box) {
                         return;
                     }
+                    var root = getBoxRoot(box);
+                    if (root && root.classList) {
+                        root.classList.remove('liveux-captcha--verified', 'liveux-captcha--error');
+                    }
                     box.replaceChildren();
+                    var merged = Object.assign({
+                        callback: function (token) {
+                            if (root && root.classList && typeof token === 'string' && token !== '') {
+                                root.classList.remove('liveux-captcha--error');
+                                root.classList.add('liveux-captcha--verified');
+                            }
+                        },
+                        'expired-callback': function () {
+                            if (root && root.classList) {
+                                root.classList.remove('liveux-captcha--verified');
+                            }
+                        },
+                        'timeout-callback': function () {
+                            if (root && root.classList) {
+                                root.classList.remove('liveux-captcha--verified');
+                            }
+                        },
+                        'error-callback': function () {
+                            if (root && root.classList) {
+                                root.classList.remove('liveux-captcha--verified');
+                            }
+                            showError(box);
+                        }
+                    }, options);
                     try {
-                        var id = window.turnstile.render(box, options);
+                        var id = window.turnstile.render(box, merged);
                         if (id === undefined || id === null || id === '') {
                             showError(box);
                         }
@@ -438,6 +472,15 @@
                         showError(box);
                     }
                 }
+                var origShowError = showError;
+                showError = function (box) {
+                    var root = getBoxRoot(box);
+                    if (root && root.classList) {
+                        root.classList.remove('liveux-captcha--verified');
+                        root.classList.add('liveux-captcha--error');
+                    }
+                    origShowError(box);
+                };
                 mountBox(box1, {
                     sitekey: '1x00000000000000000000AA',
                     theme: 'light',

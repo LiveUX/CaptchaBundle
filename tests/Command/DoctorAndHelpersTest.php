@@ -541,5 +541,27 @@ final class DoctorAndHelpersTest extends TestCase
         self::assertSame('valid_form_id', $widget->getResolvedFormAttr());
         $widget->formAttr = 'invalid form id';
         self::assertNull($widget->getResolvedFormAttr());
+
+        // DoctorCommand skips null login_routes (unset %env(default::...)%), accepts null tokenField/honeypotField defaults, and strips ANSI escape sequences from route keys
+        $nullFieldsDoctor = new DoctorCommand(
+            settingsProvider: $settingsProvider,
+            altchaService: $altcha,
+            loginRoutes: [
+                'optional_unset_route' => null,
+                "/login\x1b[31m_ansi" => 'login',
+            ],
+            tokenField: null,
+            honeypotField: null,
+        );
+        $nullFieldsTester = new CommandTester($nullFieldsDoctor);
+        $nullFieldsTester->execute(['--skip-self-test' => true]);
+        $nullFieldsDisplay = $nullFieldsTester->getDisplay();
+        self::assertStringNotContainsString("\x1b[31m", $nullFieldsDisplay, 'DoctorCommand must strip ANSI escape characters from displayed route keys.');
+        self::assertStringNotContainsString('optional_unset_route', $nullFieldsDisplay, 'Null login_routes entries must be skipped.');
+
+        // CaptchaExtension::extractLabelClass handles 5000 leading spaces before comment/nested label without backtracking slowdown
+        $ext = new CaptchaExtension($settingsProvider);
+        $nestedHtml = str_repeat(' ', 5000) . '<!-- comment --><div><label class="form-label required" for="x">Check</label></div>';
+        self::assertSame('form-label required', $ext->extractLabelClass($nestedHtml));
     }
 }

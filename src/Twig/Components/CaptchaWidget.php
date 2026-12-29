@@ -244,16 +244,25 @@ final class CaptchaWidget
 
     public function getResolvedAriaLabelledby(): ?string
     {
-        $clean = $this->ariaLabelledby !== null ? trim($this->ariaLabelledby) : '';
-
-        return $clean !== '' ? $clean : null;
+        return self::normalizeIdRefList($this->ariaLabelledby);
     }
 
     public function getResolvedAriaDescribedby(): ?string
     {
-        $clean = $this->ariaDescribedby !== null ? trim($this->ariaDescribedby) : '';
+        return self::normalizeIdRefList($this->ariaDescribedby);
+    }
 
-        return $clean !== '' ? $clean : null;
+    private static function normalizeIdRefList(?string $raw): ?string
+    {
+        if ($raw === null) {
+            return null;
+        }
+        $parts = preg_split('/[ \t\r\n\f]+/', trim($raw, " \t\r\n\f"), -1, \PREG_SPLIT_NO_EMPTY);
+        if (!is_array($parts) || $parts === []) {
+            return null;
+        }
+
+        return implode(' ', array_values(array_unique($parts)));
     }
 
     public function getResetNonce(): ?string

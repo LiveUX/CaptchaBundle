@@ -26,13 +26,14 @@ use Symfony\Component\Form\RequestHandlerInterface;
 use Symfony\Component\Form\Util\InheritDataAwareIterator;
 use Symfony\Component\Form\Util\ServerParams;
 use Symfony\Component\HttpFoundation\RequestStack;
+use Symfony\Contracts\Service\ResetInterface;
 
 /**
  * Ensures compound forms (including nested sub-forms) submitted with clearMissing=false
  * (HTTP PATCH or partial submit) cannot bypass an enabled CaptchaType field by omitting its key,
  * and strips auxiliary widget inputs on unnamed root forms so extra-field validation passes.
  */
-final class CaptchaFormTypeExtension extends AbstractTypeExtension
+final class CaptchaFormTypeExtension extends AbstractTypeExtension implements ResetInterface
 {
     private const BACKTRACE_DEPTH = 128;
     private const SAFE_CORE_PRE_SUBMIT_SCOPES = [
@@ -110,13 +111,17 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
      */
     private static ?\WeakMap $activeDeleteEmptyMarkers = null;
     /**
-     * @var list<\WeakReference<FormInterface>>
+     * @var array<int, \WeakReference<FormInterface>>
      */
     private static array $activeDeleteEmptyForms = [];
     /**
-     * @var ?\WeakMap<\Closure, bool>
+     * @var ?\WeakMap<\Closure, string>
      */
-    private static ?\WeakMap $safeCoreClosures = null;
+    private static ?\WeakMap $safeCoreClosureScopes = null;
+    /**
+     * @var ?\WeakMap<FormInterface, array<int, \WeakReference<FormInterface>>>
+     */
+    private static ?\WeakMap $cleanRootSnapshots = null;
     private static ?\Closure $stripSentinelListener = null;
     private static ?\Closure $preSubmit256Listener = null;
     private static ?\Closure $guardDeleteEmptyListener = null;
@@ -222,6 +227,11 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
         self::drainAllDeleteEmptyMarkers();
     }
 
+    public function reset(): void
+    {
+        self::drainAllDeleteEmptyMarkers();
+    }
+
     private static function onStripSentinelsPreSubmit(FormEvent $event): void
     {
         if (self::$preserveSentinel === null) {
@@ -270,7 +280,12 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
             $map = self::rootStateMap();
             $entry = $map[$root] ?? null;
             if ($entry !== null && $entry['cleanTreeAt256'] && !$entry['hadForeignPreSubmit']) {
-                return;
+                $snapshot = self::$cleanRootSnapshots !== null ? (self::$cleanRootSnapshots[$root] ?? null) : null;
+                if ($snapshot !== null && self::isSubtreeUnchanged($form, $snapshot)) {
+                    return;
+                }
+                $entry['cleanTreeAt256'] = false;
+                $map[$root] = $entry;
             }
             if (self::isResizableCollectionWithDelete($form) && $event->getData() === null && self::isClearMissingFalse($form)) {
                 self::$nullPatchedCollections ??= new \WeakMap();
@@ -312,7 +327,14 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
         $entry['probedObjects'] = $discardCache ? [] : $probedObjects;
         $cleanTree = !$hadCaptcha && !$hitDepthLimit && !$hitProbeBudget && !$hitTypeLimit;
         $entry['cleanTreeAt256'] = $cleanTree;
-        $entry['hadForeignPreSubmit'] = $cleanTree ? self::hasForeignPreSubmitListenerInTree($form) : true;
+        $cleanNodes = [];
+        $entry['hadForeignPreSubmit'] = $cleanTree ? self::hasForeignPreSubmitListenerInTree($form, $cleanNodes) : true;
+        if ($cleanTree && !$entry['hadForeignPreSubmit']) {
+            self::$cleanRootSnapshots ??= new \WeakMap();
+            self::$cleanRootSnapshots[$form] = $cleanNodes;
+        } elseif (self::$cleanRootSnapshots !== null) {
+            unset(self::$cleanRootSnapshots[$form]);
+        }
         if (!$cleanTree || $entry['hadForeignPreSubmit']) {
             if (self::isResizableCollectionWithDelete($form) && $event->getData() === null && self::isClearMissingFalse($form)) {
                 self::$nullPatchedCollections ??= new \WeakMap();
@@ -476,7 +498,14 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
         if ($guarded !== []) {
             self::$activeDeleteEmptyMarkers ??= new \WeakMap();
             self::$activeDeleteEmptyMarkers[$form] = $guarded;
-            self::$activeDeleteEmptyForms[] = \WeakReference::create($form);
+            $formId = spl_object_id($form);
+            if (isset(self::$activeDeleteEmptyForms[$formId])) {
+                $existing = self::$activeDeleteEmptyForms[$formId]->get();
+                if ($existing !== null && $existing !== $form) {
+                    self::drainDeleteEmptyMarkers($existing);
+                }
+            }
+            self::$activeDeleteEmptyForms[$formId] = \WeakReference::create($form);
         }
     }
 
@@ -502,6 +531,7 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
 
     private static function drainDeleteEmptyMarkers(FormInterface $form): void
     {
+        unset(self::$activeDeleteEmptyForms[spl_object_id($form)]);
         if (self::$activeDeleteEmptyMarkers === null || !isset(self::$activeDeleteEmptyMarkers[$form])) {
             return;
         }
@@ -1433,8 +1463,12 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
         self::$ownPreSubmitListeners[$listener] = true;
     }
 
-    private static function hasForeignPreSubmitListenerInTree(FormInterface $form): bool
+    /**
+     * @param array<int, \WeakReference<FormInterface>> $cleanNodes
+     */
+    private static function hasForeignPreSubmitListenerInTree(FormInterface $form, array &$cleanNodes = []): bool
     {
+        $cleanNodes[spl_object_id($form)] = \WeakReference::create($form);
         if ($form->isDisabled()) {
             return false;
         }
@@ -1442,12 +1476,30 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
             return true;
         }
         foreach ($form->all() as $child) {
-            if (self::hasForeignPreSubmitListenerInTree($child)) {
+            if (self::hasForeignPreSubmitListenerInTree($child, $cleanNodes)) {
                 return true;
             }
         }
 
         return false;
+    }
+
+    /**
+     * @param array<int, \WeakReference<FormInterface>> $snapshot
+     */
+    private static function isSubtreeUnchanged(FormInterface $form, array $snapshot): bool
+    {
+        $ref = $snapshot[spl_object_id($form)] ?? null;
+        if ($ref === null || $ref->get() !== $form) {
+            return false;
+        }
+        foreach ($form->all() as $child) {
+            if (!self::isSubtreeUnchanged($child, $snapshot)) {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     private static function hasForeignPreSubmitListener(FormInterface $form): bool
@@ -1467,7 +1519,7 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
             ) {
                 continue;
             }
-            if ($listener instanceof \Closure && self::isSafeCorePreSubmitClosure($listener)) {
+            if ($listener instanceof \Closure && self::isSafeCorePreSubmitClosure($listener, $form)) {
                 continue;
             }
 
@@ -1477,22 +1529,36 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
         return false;
     }
 
-    private static function isSafeCorePreSubmitClosure(\Closure $closure): bool
+    private static function isSafeCorePreSubmitClosure(\Closure $closure, FormInterface $form): bool
     {
-        self::$safeCoreClosures ??= new \WeakMap();
-        if (isset(self::$safeCoreClosures[$closure])) {
-            return self::$safeCoreClosures[$closure];
+        self::$safeCoreClosureScopes ??= new \WeakMap();
+        if (isset(self::$safeCoreClosureScopes[$closure])) {
+            $scopeClass = self::$safeCoreClosureScopes[$closure];
+        } else {
+            try {
+                $scopeClass = (new \ReflectionFunction($closure))->getClosureScopeClass()?->getName() ?? '';
+            } catch (\Throwable) {
+                $scopeClass = '';
+            }
+            self::$safeCoreClosureScopes[$closure] = $scopeClass;
         }
 
-        try {
-            $scopeClass = (new \ReflectionFunction($closure))->getClosureScopeClass()?->getName();
-            $isSafe = $scopeClass !== null && isset(self::SAFE_CORE_PRE_SUBMIT_SCOPES[$scopeClass]);
-        } catch (\Throwable) {
-            $isSafe = false;
+        if ($scopeClass === '' || !isset(self::SAFE_CORE_PRE_SUBMIT_SCOPES[$scopeClass])) {
+            return false;
         }
-        self::$safeCoreClosures[$closure] = $isSafe;
 
-        return $isSafe;
+        // ChoiceType and FileType invoke custom empty_data closures inside PRE_SUBMIT; default non-closure values are side-effect free.
+        if (
+            (
+                $scopeClass === 'Symfony\\Component\\Form\\Extension\\Core\\Type\\ChoiceType'
+                || $scopeClass === 'Symfony\\Component\\Form\\Extension\\Core\\Type\\FileType'
+            )
+            && $form->getConfig()->getEmptyData() instanceof \Closure
+        ) {
+            return false;
+        }
+
+        return true;
     }
 
     private static function preserveEntrySentinel(): object
@@ -1616,6 +1682,9 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
     {
         if (self::$requestFieldsCache !== null) {
             unset(self::$requestFieldsCache[$root]);
+        }
+        if (self::$cleanRootSnapshots !== null) {
+            unset(self::$cleanRootSnapshots[$root]);
         }
         $map = self::rootStateMap();
         if (!isset($map[$root])) {
@@ -2317,21 +2386,26 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
                     return true;
                 }
             }
-            if (
-                $config->hasOption('entry_type')
-                && (
-                    !$prototypeInitialized
-                    || ($config->hasOption('prototype_data') && $config->getOption('prototype_data') !== null)
-                )
-            ) {
+            if ($config->hasOption('entry_type')) {
                 $entryOptions = $config->hasOption('entry_options') && is_array($config->getOption('entry_options'))
                     ? $config->getOption('entry_options')
                     : [];
                 if ($prototype instanceof FormInterface && $config->hasOption('prototype_options') && is_array($config->getOption('prototype_options'))) {
                     $entryOptions = array_replace($entryOptions, $config->getOption('prototype_options'));
                 }
-                if (self::entryTypeHasEnabledCaptcha($config, $config->getOption('entry_type'), $entryOptions, $probedTypes, $hitDepthLimit, $probeDepth, $probedObjects, $activeKeys, $cycleDeps, $probedCycleDeps, $activeTypeCounts, $probeCount, $hitProbeBudget, $hitTypeLimit)) {
-                    return true;
+                // CollectionType::buildForm() injects the collection's `required` and `__name__label__` into $prototype, whereas ResizeFormListener does not.
+                $prototypeOptionsDiverge = $prototype instanceof FormInterface && (
+                    (!array_key_exists('required', $entryOptions) && $config->hasOption('required') && $config->getOption('required') !== true)
+                    || !array_key_exists('label', $entryOptions)
+                );
+                if (
+                    !$prototypeInitialized
+                    || $prototypeOptionsDiverge
+                    || ($config->hasOption('prototype_data') && $config->getOption('prototype_data') !== null)
+                ) {
+                    if (self::entryTypeHasEnabledCaptcha($config, $config->getOption('entry_type'), $entryOptions, $probedTypes, $hitDepthLimit, $probeDepth, $probedObjects, $activeKeys, $cycleDeps, $probedCycleDeps, $activeTypeCounts, $probeCount, $hitProbeBudget, $hitTypeLimit)) {
+                        return true;
+                    }
                 }
             }
 
@@ -2356,14 +2430,17 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
                     $prototypeOptionsMap = $hasPrototypes && $config->hasOption('prototype_options') && is_array($config->getOption('prototype_options'))
                         ? $config->getOption('prototype_options')
                         : [];
+                    $collectionNonDefaultRequired = $config->hasOption('required') && $config->getOption('required') !== true;
                     foreach ($entryTypes as $key => $entryType) {
-                        $protoForKey = $hasPrototypes ? ($prototypes[$key] ?? null) : null;
-                        if ($protoForKey instanceof FormInterface && self::isPrototypeInitialized($protoForKey) && ($prototypeDataMap[$key] ?? null) === null) {
-                            continue;
-                        }
                         $perEntryOpts = is_array($entryOptionsMap[$key] ?? null) ? $entryOptionsMap[$key] : [];
                         if ($hasPrototypes && is_array($prototypeOptionsMap[$key] ?? null)) {
                             $perEntryOpts = array_replace($perEntryOpts, $prototypeOptionsMap[$key]);
+                        }
+                        $protoForKey = $hasPrototypes ? ($prototypes[$key] ?? null) : null;
+                        $protoDiverges = ($collectionNonDefaultRequired && !array_key_exists('required', $perEntryOpts))
+                            || !array_key_exists('label', $perEntryOpts);
+                        if ($protoForKey instanceof FormInterface && self::isPrototypeInitialized($protoForKey) && !$protoDiverges && ($prototypeDataMap[$key] ?? null) === null) {
+                            continue;
                         }
                         if (self::entryTypeHasEnabledCaptcha($config, $entryType, $perEntryOpts, $probedTypes, $hitDepthLimit, $probeDepth, $probedObjects, $activeKeys, $cycleDeps, $probedCycleDeps, $activeTypeCounts, $probeCount, $hitProbeBudget, $hitTypeLimit)) {
                             return true;
@@ -2633,7 +2710,9 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
         $initOptions = $resolvedOptions;
         unset($initOptions['auto_initialize']);
         try {
-            return $factory->createNamedBuilder('__name__', $entryType, null, $initOptions)->getForm();
+            return $factory->createNamedBuilder('__name__', $entryType, null, $initOptions)
+                ->setAutoInitialize(true)
+                ->getForm();
         } catch (\Throwable) {
         }
         try {
@@ -2644,7 +2723,9 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension
         }
         $usedFallback = true;
         try {
-            return $factory->createNamedBuilder('__name__', $entryType)->getForm();
+            return $factory->createNamedBuilder('__name__', $entryType)
+                ->setAutoInitialize(true)
+                ->getForm();
         } catch (\Throwable) {
         }
         try {

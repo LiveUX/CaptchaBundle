@@ -274,7 +274,13 @@ final readonly class AltchaService
             $item->set(true);
             $item->expiresAfter($cacheTtl);
 
-            return $this->cachePool->save($item);
+            if (!$this->cachePool->save($item)) {
+                $this->logger?->warning('ALTCHA replay protection cache pool returned false on save(); rejecting challenge.');
+
+                return false;
+            }
+
+            return true;
         } catch (\Throwable $e) {
             $this->logger?->warning('ALTCHA replay protection storage failed; rejecting challenge.', [
                 'exception_class' => $e::class,

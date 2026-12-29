@@ -50,10 +50,10 @@ final class CaptchaLiveFormProbe
 
     public function useLabelId(string $id): string
     {
-        $clean = trim($id);
-        $this->labelId = $clean !== '' ? $clean : null;
+        $clean = trim($id, " \t\r\n\f");
+        $this->labelId = ($clean !== '' && preg_match('/[ \t\r\n\f]/', $clean) !== 1) ? $clean : null;
 
-        return $clean;
+        return $this->labelId ?? '';
     }
 
     public function getLabelId(): ?string

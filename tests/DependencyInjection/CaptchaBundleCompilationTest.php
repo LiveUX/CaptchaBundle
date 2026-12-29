@@ -1798,5 +1798,37 @@ final class CaptchaBundleCompilationTest extends TestCase
         self::assertIsArray($routeMap);
         self::assertCount(2, $routeMap);
         self::assertSame('main_login', $routeMap['/login'] ?? null);
+
+        // When framework.profiler is disabled (no 'profiler' service/alias), recorder & collector definitions are removed and var_dumper.cloner receives addCasters
+        $noProfilerContainer = $this->createBaseContainer();
+        $noProfilerContainer->register('cache.app', ArrayAdapter::class);
+        $noProfilerContainer->register('request_stack', RequestStack::class);
+        if (class_exists(\Symfony\Component\VarDumper\Cloner\VarCloner::class)) {
+            $noProfilerContainer->register('var_dumper.cloner', \Symfony\Component\VarDumper\Cloner\VarCloner::class)->setPublic(true);
+        }
+        $npBundle = new CaptchaBundle();
+        $npExt = $npBundle->getContainerExtension();
+        self::assertNotNull($npExt);
+        $noProfilerContainer->registerExtension($npExt);
+        $noProfilerContainer->loadFromExtension('liveux_captcha', ['provider' => 'altcha']);
+        $npBundle->build($noProfilerContainer);
+        $noProfilerContainer->getCompilerPassConfig()->setRemovingPasses([]);
+        $noProfilerContainer->compile();
+
+        self::assertFalse($noProfilerContainer->hasDefinition(\LiveUX\CaptchaBundle\Profiler\CaptchaProfilerRecorder::class));
+        self::assertFalse($noProfilerContainer->hasDefinition(CaptchaDataCollector::class));
+        self::assertNull($noProfilerContainer->getDefinition(CaptchaVerifier::class)->getArgument(4));
+
+        if (class_exists(\Symfony\Component\VarDumper\Cloner\VarCloner::class)) {
+            $clonerCalls = $noProfilerContainer->getDefinition('var_dumper.cloner')->getMethodCalls();
+            $hasAddCasters = false;
+            foreach ($clonerCalls as $call) {
+                if (is_array($call) && ($call[0] ?? null) === 'addCasters') {
+                    $hasAddCasters = true;
+                    break;
+                }
+            }
+            self::assertTrue($hasAddCasters, 'LiveUXProfilerHubPass must register CaptchaSettings caster on var_dumper.cloner.');
+        }
     }
 }

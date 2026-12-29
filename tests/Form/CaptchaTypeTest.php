@@ -5642,6 +5642,136 @@ final class CaptchaTypeTest extends TestCase
         self::assertDoesNotMatchRegularExpression('/^ERROR:\s*$/m', (string) $throwingDeleteForm->getErrors(true), 'Temporary empty FormError marker must be drained by buildView().');
     }
 
+    public function testChoiceEmptyDataClosureSiblingMutationEntryAutoInitFalseAndAriaMerging(): void
+    {
+        $altcha = new AltchaService('round2-form-hardening-secret-9999', new ArrayAdapter(), 600);
+        $verifier = new CaptchaVerifier(
+            new StaticCaptchaSettingsProvider(new CaptchaSettings(provider: CaptchaProvider::ALTCHA, enabledForms: ['contact'])),
+            $altcha,
+            new TurnstileService(new MockHttpClient()),
+        );
+        $stack = new RequestStack();
+        $ext = new CaptchaFormTypeExtension(requestStack: $stack, captchaVerifier: $verifier);
+        $factory = Forms::createFormFactoryBuilder()
+            ->addExtension(new PreloadedExtension([new CaptchaType($verifier, $stack)], [FormType::class => [$ext]]))
+            ->getFormFactory();
+
+        // 1. ChoiceType with custom empty_data closure that mutates the parent form must NOT be skipped by clean-tree fast path
+        $choiceClosureForm = $factory->createBuilder(FormType::class)
+            ->add('topic', \Symfony\Component\Form\Extension\Core\Type\ChoiceType::class, [
+                'choices' => ['Support' => 'support'],
+                'required' => false,
+                'empty_data' => static function (\Symfony\Component\Form\FormInterface $choiceForm): string {
+                    $parent = $choiceForm->getParent();
+                    if ($parent !== null && !$parent->has('captcha')) {
+                        $parent->add('captcha', CaptchaType::class, ['form_code' => 'contact']);
+                    }
+
+                    return '';
+                },
+            ])
+            ->getForm();
+        $choiceClosureForm->submit([]);
+        self::assertFalse($choiceClosureForm->isValid(), 'CaptchaType dynamically added inside ChoiceType empty_data closure must fail closed when unsubmitted.');
+
+        // 2. Sibling SUBMIT listener adding CaptchaType to an unsubmitted later sibling compound child must fail closed via cleanRootSnapshots verification
+        $siblingBuilder = $factory->createBuilder(FormType::class);
+        $triggerBuilder = $siblingBuilder->create('trigger', TextType::class, ['required' => false]);
+        $triggerBuilder->addEventListener(\Symfony\Component\Form\FormEvents::SUBMIT, static function (\Symfony\Component\Form\FormEvent $event): void {
+            $root = $event->getForm()->getParent();
+            if ($root !== null && $root->has('meta')) {
+                $root->get('meta')->add('captcha', CaptchaType::class, ['form_code' => 'contact']);
+            }
+        });
+        $siblingBuilder->add($triggerBuilder);
+        $siblingBuilder->add('meta', FormType::class, ['required' => false]);
+        $siblingMutForm = $siblingBuilder->getForm();
+        $siblingMutForm->submit(['trigger' => 'hello']);
+        self::assertFalse($siblingMutForm->isValid(), 'CaptchaType added to unsubmitted sibling compound child during SUBMIT must fail closed.');
+
+        // 3. Custom entry_type configuring auto_initialize: false in configureOptions() must probe cleanly without LogicException
+        $noAutoInitEntry = new class extends \Symfony\Component\Form\AbstractType {
+            public function buildForm(\Symfony\Component\Form\FormBuilderInterface $builder, array $options): void
+            {
+                $builder->add('captcha', CaptchaType::class, ['form_code' => 'contact']);
+            }
+
+            public function configureOptions(\Symfony\Component\OptionsResolver\OptionsResolver $resolver): void
+            {
+                $resolver->setDefaults(['auto_initialize' => false]);
+            }
+        };
+        $noAutoEntryFactory = Forms::createFormFactoryBuilder()
+            ->addExtension(new PreloadedExtension([new CaptchaType($verifier, $stack), $noAutoInitEntry], [FormType::class => [$ext]]))
+            ->getFormFactory();
+        $colNoAuto = $noAutoEntryFactory->createBuilder(FormType::class)
+            ->add('rows', \Symfony\Component\Form\Extension\Core\Type\CollectionType::class, [
+                'entry_type' => $noAutoInitEntry::class,
+                'allow_add' => true,
+                'prototype' => false,
+            ])
+            ->getForm();
+        $colNoAuto->submit(['rows' => [[]]]);
+        self::assertFalse($colNoAuto->isValid(), 'CollectionType entry_type with configureOptions auto_initialize=false must probe and enforce CaptchaType.');
+
+        // 4. CaptchaFormTypeExtension implements ResetInterface cleanly
+        $ext->reset();
+
+        // 5. CaptchaType handles ConflictingHeadersException on Turnstile verification without crashing
+        $prevProxies = Request::getTrustedProxies();
+        /** @var int<0, 63> $prevHeaders */
+        $prevHeaders = Request::getTrustedHeaderSet();
+        Request::setTrustedProxies(['10.20.30.1'], Request::HEADER_FORWARDED | Request::HEADER_X_FORWARDED_FOR);
+        try {
+            $tsMock = new MockHttpClient([
+                new \Symfony\Component\HttpClient\Response\MockResponse('{"success":false,"error-codes":["invalid-input-response"]}'),
+            ]);
+            $tsVerifier = new CaptchaVerifier(
+                new StaticCaptchaSettingsProvider(new CaptchaSettings(
+                    provider: CaptchaProvider::TURNSTILE,
+                    enabledForms: ['contact'],
+                    turnstileSiteKey: '0x4PubSite',
+                    turnstileSecretKey: '0x4SecKey',
+                )),
+                $altcha,
+                new TurnstileService($tsMock),
+            );
+            $conflictReq = Request::create('/contact', 'POST', [], server: [
+                'REMOTE_ADDR' => '10.20.30.1',
+                'HTTP_FORWARDED' => 'for=198.51.100.1',
+                'HTTP_X_FORWARDED_FOR' => '203.0.113.2',
+            ]);
+            $tsStack = new RequestStack();
+            $tsStack->push($conflictReq);
+            $tsFactory = Forms::createFormFactoryBuilder()
+                ->addExtension(new PreloadedExtension([new CaptchaType($tsVerifier, $tsStack)], []))
+                ->getFormFactory();
+            $tsForm = $tsFactory->createBuilder(FormType::class)
+                ->add('captcha', CaptchaType::class, ['form_code' => 'contact'])
+                ->getForm();
+            $tsForm->submit(['captcha' => 'dummy_turnstile_token_12345']);
+            self::assertFalse($tsForm->isValid());
+        } finally {
+            Request::setTrustedProxies($prevProxies, $prevHeaders);
+        }
+
+        // 6. CaptchaWidget normalizes/deduplicates ASCII whitespace in aria-labelledby & aria-describedby; CaptchaLiveFormProbe rejects internal whitespace in useLabelId()
+        $widget = new \LiveUX\CaptchaBundle\Twig\Components\CaptchaWidget(
+            new StaticCaptchaSettingsProvider(new CaptchaSettings(provider: CaptchaProvider::ALTCHA, enabledForms: ['contact'])),
+            $altcha,
+        );
+        $widget->ariaLabelledby = "  lbl_one\t\nlbl_two   lbl_one\r\f ";
+        $widget->ariaDescribedby = "\thint_a\n\rhint_b  hint_a ";
+        self::assertSame('lbl_one lbl_two', $widget->getResolvedAriaLabelledby());
+        self::assertSame('hint_a hint_b', $widget->getResolvedAriaDescribedby());
+
+        $probe = new \LiveUX\CaptchaBundle\Form\CaptchaLiveFormProbe(true);
+        self::assertSame('', $probe->useLabelId("bad\tid"));
+        self::assertNull($probe->getLabelId());
+        self::assertSame('valid_lbl_id', $probe->useLabelId("  valid_lbl_id\t"));
+        self::assertSame('valid_lbl_id', $probe->getLabelId());
+    }
+
     /**
      * @param array{algorithm: string, challenge: string, maxnumber: int, salt: string, signature: string} $challenge
      */

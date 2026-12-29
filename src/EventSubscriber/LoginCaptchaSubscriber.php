@@ -74,6 +74,9 @@ final readonly class LoginCaptchaSubscriber implements EventSubscriberInterface
             if (ctype_digit($key)) {
                 throw new \InvalidArgumentException('login_routes must map non-empty route names or URL paths to form codes, not numeric keys.');
             }
+            if ($formCode === null) {
+                continue;
+            }
             $isPath = str_starts_with($key, '/');
             if ($isPath) {
                 $key = self::normalizePath($key);
@@ -171,9 +174,18 @@ final readonly class LoginCaptchaSubscriber implements EventSubscriberInterface
         $effectiveRequest = $request;
         if (!$request->attributes->has('_route') && $this->resolvedUrlMatcher !== null) {
             try {
-                $parameters = $this->resolvedUrlMatcher instanceof RequestMatcherInterface
-                    ? $this->resolvedUrlMatcher->matchRequest($request)
-                    : $this->resolvedUrlMatcher->match($request->getPathInfo());
+                if ($this->resolvedUrlMatcher instanceof RequestMatcherInterface) {
+                    $parameters = $this->resolvedUrlMatcher->matchRequest($request);
+                } else {
+                    $originalContext = $this->resolvedUrlMatcher->getContext();
+                    $requestContext = (clone $originalContext)->fromRequest($request);
+                    $this->resolvedUrlMatcher->setContext($requestContext);
+                    try {
+                        $parameters = $this->resolvedUrlMatcher->match($request->getPathInfo());
+                    } finally {
+                        $this->resolvedUrlMatcher->setContext($originalContext);
+                    }
+                }
                 if (is_string($parameters['_route'] ?? null) && $parameters['_route'] !== '') {
                     $effectiveRequest = clone $request;
                     $routeParams = [];

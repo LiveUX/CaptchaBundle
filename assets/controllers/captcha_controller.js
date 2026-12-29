@@ -634,7 +634,7 @@ function encodeUtf8Fallback(str) {
             } else {
                 bytes.push(0xef, 0xbf, 0xbd);
             }
-        } else if (code >= 0xdc00 && code <= 0xdfff) {
+        } else if (code >= 0xd800 && code <= 0xdfff) {
             bytes.push(0xef, 0xbf, 0xbd);
         } else {
             bytes.push(0xe0 | (code >> 12), 0x80 | ((code >> 6) & 0x3f), 0x80 | (code & 0x3f));
@@ -882,7 +882,7 @@ async function solvePowInMainThread(salt, targetChallenge, max, signal) {
         if (sha256FallbackHex(salt + n) === targetChallenge) {
             return n;
         }
-        if (n > 0 && n % 500 === 0) {
+        if (n > 0 && (n & 4095) === 0) {
             await new Promise((r) => setTimeout(r, 0));
         }
     }
@@ -983,7 +983,8 @@ export default class extends Controller {
             }
             elRemoveClass(this.element, 
                 'liveux-captcha--loading',
-                'liveux-captcha--verified'
+                'liveux-captcha--verified',
+                'liveux-captcha--turnstile-interactive'
             );
             if (this.#resolvedProvider() === 'altcha' || this.#hasAltchaTargets()) {
                 const preserveError = this._hasActiveServerError;
@@ -1014,7 +1015,8 @@ export default class extends Controller {
                     const mode = this.#resolvedMode();
                     if (mode === 'auto' || mode === 'invisible') {
                         if (
-                            this._onDomReady !== null
+                            this.#isTurboPreview()
+                            || this._onDomReady !== null
                             || this.#isDisabled()
                             || this.#isInlineOnlyChallengeSpent()
                             || this._hasActiveServerError
@@ -1119,7 +1121,8 @@ export default class extends Controller {
             }
             elRemoveClass(this.element, 
                 'liveux-captcha--loading',
-                'liveux-captcha--verified'
+                'liveux-captcha--verified',
+                'liveux-captcha--turnstile-interactive'
             );
             const initialProvider = this.#resolvedProvider();
             if (initialProvider === 'altcha' || this.#hasAltchaTargets()) {
@@ -1321,7 +1324,8 @@ export default class extends Controller {
                 && (!this.hasTokenInputTarget || this.tokenInputTarget.value === '')
             ) {
                 if (
-                    this._onDomReady !== null
+                    this.#isTurboPreview()
+                    || this._onDomReady !== null
                     || this.#isDisabled()
                     || this.#isInlineOnlyChallengeSpent()
                     || this._hasActiveServerError
@@ -2350,7 +2354,7 @@ export default class extends Controller {
                                 }
                             }
                             if (((!this.hasTokenInputTarget || this.tokenInputTarget.value === '') && needsSolvedTurnstileReset) || clearedForeignToken) {
-                                elRemoveClass(this.element, 'liveux-captcha--verified');
+                                elRemoveClass(this.element, 'liveux-captcha--verified', 'liveux-captcha--turnstile-interactive');
                                 const turnstile = getTurnstileApi();
                                 const prevWidgetId = this._widgetId;
                                 if (turnstile && typeof turnstile.reset === 'function' && !this.#hasTurnstileThemeDrifted()) {
@@ -2502,7 +2506,7 @@ export default class extends Controller {
                 || this._cachedForTurbo
                 || this.#resolvedProvider() !== 'altcha'
                 || (activeMode !== 'auto' && activeMode !== 'invisible')
-                || this._inlineChallengeExpired
+                || this.#isInlineOnlyChallengeSpent()
             ) {
                 this.#disarmAutoFocusListeners();
                 return;
@@ -2598,19 +2602,7 @@ export default class extends Controller {
                             if (this._disconnected || this._cachedForTurbo || this.#resolvedProvider() !== 'altcha') {
                                 return;
                             }
-                            for (const entry of pending) {
-                                if (!entry.event.defaultPrevented && !BLOCKED_SUBMIT_EVENTS.has(entry.event)) {
-                                    if (entry.challenge !== null && this._inlineChallengeUsed && this._lastInlineChallenge === entry.challenge) {
-                                        this._inlineChallengeSubmitted = true;
-                                        if (!this.#hasChallengeEndpoint()) {
-                                            this._inlineChallengeExpired = true;
-                                        }
-                                    }
-                                    if (entry.token !== '' && this._lastSolvedToken === entry.token) {
-                                        this._solvedTokenSubmitted = true;
-                                    }
-                                }
-                            }
+                            this.#commitPendingSubmits(pending);
                         }, 0);
                     }
                 }
@@ -2666,18 +2658,38 @@ export default class extends Controller {
                             ) {
                                 const subId = elemGetAttr ? elemGetAttr.call(candidateSubmitter, 'id') : null;
                                 if (typeof subId === 'string' && subId !== '') {
+                                    const customRoot = getCustomRootNode(submittedForm);
+                                    const fragProto = typeof DocumentFragment !== 'undefined' ? DocumentFragment : null;
                                     const docProto = typeof Document !== 'undefined' ? Document : null;
-                                    const replacement = docCall('getElementById', docProto, subId);
-                                    if (replacement && replacement.form === submittedForm) {
+                                    const rootGetById = customRoot ? getUnclobberedMethod(customRoot, 'getElementById', fragProto) : null;
+                                    const replacement = customRoot
+                                        ? (rootGetById
+                                            ? rootGetById.call(customRoot, subId)
+                                            : (typeof customRoot.getElementById === 'function' ? customRoot.getElementById(subId) : null))
+                                        : docCall('getElementById', docProto, subId);
+                                    if (
+                                        replacement
+                                        && replacement.form === submittedForm
+                                        && this.#matchesSubmitterSemantics(activeSubmitter, replacement, elemProto)
+                                    ) {
                                         candidateSubmitter = replacement;
                                     }
+                                }
+                            }
+                            const candMatches = candidateSubmitter ? getUnclobberedMethod(candidateSubmitter, 'matches', elemProto) : null;
+                            let candidateMatchesDisabled = false;
+                            if (candMatches) {
+                                try {
+                                    candidateMatchesDisabled = Boolean(candMatches.call(candidateSubmitter, ':disabled'));
+                                } catch {
+                                    candidateMatchesDisabled = false;
                                 }
                             }
                             const isCandidateSubmitterValid = Boolean(
                                 candidateSubmitter
                                 && getUnclobberedProp(candidateSubmitter, 'isConnected', nodeProto) !== false
                                 && !candidateSubmitter.disabled
-                                && !getUnclobberedMethod(candidateSubmitter, 'matches', elemProto)?.call(candidateSubmitter, ':disabled')
+                                && !candidateMatchesDisabled
                                 && candidateSubmitter.form === submittedForm
                                 && (candidateSubmitter.type === 'submit' || candidateSubmitter.type === 'image')
                             );
@@ -2686,6 +2698,7 @@ export default class extends Controller {
                             }
                             const validSubmitter = isCandidateSubmitterValid ? candidateSubmitter : undefined;
                             const formProto = typeof HTMLFormElement !== 'undefined' ? HTMLFormElement : null;
+                            const htmlProto = typeof HTMLElement !== 'undefined' ? HTMLElement : null;
                             const reqSubmitFn = getUnclobberedMethod(submittedForm, 'requestSubmit', formProto);
                             const submitFn = getUnclobberedMethod(submittedForm, 'submit', formProto);
                             if (reqSubmitFn) {
@@ -2699,6 +2712,15 @@ export default class extends Controller {
                                         } catch {
                                             // ignore detached form submission errors
                                         }
+                                    }
+                                }
+                            } else if (activeSubmitter && hasSubmitterOverrides) {
+                                const clickFn = validSubmitter ? getUnclobberedMethod(validSubmitter, 'click', htmlProto) : null;
+                                if (clickFn) {
+                                    try {
+                                        clickFn.call(validSubmitter);
+                                    } catch {
+                                        // ignore detached submitter click errors
                                     }
                                 }
                             } else if (submitFn) {
@@ -2731,7 +2753,7 @@ export default class extends Controller {
                             }
                         } else if (!ok && !this.#isDisabled() && this.hasAltchaButtonTarget) {
                             this.#forceRevealBody();
-                            this.altchaButtonTarget.focus();
+                            this.#focusAltchaButton();
                         }
                     })
                     .finally(() => {
@@ -2752,7 +2774,7 @@ export default class extends Controller {
                 this.#forceRevealBody();
                 this.#setAltchaState('error', this.labelIdleValue, this.errorMissingValue, 'missing');
                 if (this.hasAltchaButtonTarget) {
-                    this.altchaButtonTarget.focus();
+                    this.#focusAltchaButton();
                 }
             } else if (provider === 'turnstile') {
                 this.#forceRevealBody();
@@ -3030,8 +3052,10 @@ export default class extends Controller {
             clearTimeout(this._submitCheckTimer);
             this._submitCheckTimer = null;
         }
+        let hasDispatchingInlineOnlySubmit = false;
         if (this._pendingSubmits && this._pendingSubmits.length > 0) {
             const pendingSubmits = this._pendingSubmits.splice(0);
+            const settledSubmits = [];
             const stillDispatching = [];
             for (const entry of pendingSubmits) {
                 const phase = typeof entry.event?.eventPhase === 'number' ? entry.event.eventPhase : 0;
@@ -3039,22 +3063,15 @@ export default class extends Controller {
                     stillDispatching.push(entry);
                     continue;
                 }
-                if (this.#resolvedProvider() === 'altcha' && !entry.event.defaultPrevented && !BLOCKED_SUBMIT_EVENTS.has(entry.event)) {
-                    if (entry.challenge !== null && this._inlineChallengeUsed && this._lastInlineChallenge === entry.challenge) {
-                        this._inlineChallengeSubmitted = true;
-                        if (!this.#hasChallengeEndpoint()) {
-                            this._inlineChallengeExpired = true;
-                        }
-                    }
-                    if (entry.token !== '' && this._lastSolvedToken === entry.token) {
-                        this._solvedTokenSubmitted = true;
-                    }
-                }
+                settledSubmits.push(entry);
+            }
+            if (settledSubmits.length > 0 && this.#resolvedProvider() === 'altcha') {
+                this.#commitPendingSubmits(settledSubmits);
             }
             if (stillDispatching.length > 0) {
-                const snapshotChallenge = this._lastInlineChallenge;
-                const snapshotUsed = this._inlineChallengeUsed;
-                const snapshotToken = this._lastSolvedToken;
+                hasDispatchingInlineOnlySubmit = !this.#hasChallengeEndpoint();
+                const deferredSkipAutoSolve = Boolean(this._skipResetAutoSolve);
+                const deferredSuppressFocusArm = Boolean(this._suppressResetFocusArm);
                 this._pendingSubmits.push(...stillDispatching);
                 this._submitCheckTimer = setTimeout(() => {
                     this._submitCheckTimer = null;
@@ -3062,16 +3079,38 @@ export default class extends Controller {
                     if (this._disconnected || this._cachedForTurbo) {
                         return;
                     }
-                    for (const entry of rest) {
-                        if (!entry.event.defaultPrevented && !BLOCKED_SUBMIT_EVENTS.has(entry.event)) {
-                            if (entry.challenge !== null && snapshotUsed && snapshotChallenge === entry.challenge && this._lastInlineChallenge === entry.challenge) {
-                                this._inlineChallengeSubmitted = true;
-                                if (!this.#hasChallengeEndpoint()) {
-                                    this._inlineChallengeExpired = true;
-                                }
+                    if (this.#resolvedProvider() === 'altcha') {
+                        this.#commitPendingSubmits(rest, true);
+                    }
+                    if (
+                        hasDispatchingInlineOnlySubmit
+                        && this._resetSeq === resetSeq
+                        && !this._disconnected
+                        && !this._cachedForTurbo
+                        && this.#resolvedProvider() === 'altcha'
+                    ) {
+                        const activeMode = this.#resolvedMode();
+                        if (
+                            this._solvePromise === null
+                            && !this._hasActiveServerError
+                            && !this._preserveResetError
+                            && !this._altchaError
+                            && (activeMode === 'auto' || activeMode === 'invisible')
+                            && (!this.hasTokenInputTarget || this.tokenInputTarget.value === '')
+                        ) {
+                            if (this.#isTurboPreview()) {
+                                this._deferredForTurboPreview = true;
+                                return;
                             }
-                            if (entry.token !== '' && snapshotToken === entry.token) {
-                                this._solvedTokenSubmitted = true;
+                            if (this.#isInlineOnlyChallengeSpent() || this._onDomReady !== null) {
+                                return;
+                            }
+                            if (deferredSkipAutoSolve || this.#isDisabled()) {
+                                if (!deferredSuppressFocusArm) {
+                                    this.#armAutoFocusListeners();
+                                }
+                            } else {
+                                void this.solveAltcha();
                             }
                         }
                     }
@@ -3103,7 +3142,8 @@ export default class extends Controller {
         elRemoveClass(this.element, 
             'liveux-captcha--loading',
             'liveux-captcha--verified',
-            'liveux-captcha--error'
+            'liveux-captcha--error',
+            'liveux-captcha--turnstile-interactive'
         );
         this._solvePromise = null;
         if (initialProvider === 'altcha' || this.#hasAltchaTargets()) {
@@ -3123,6 +3163,22 @@ export default class extends Controller {
 
         if (initialProvider === 'turnstile') {
             const turnstile = getTurnstileApi();
+            if (this.#isTurboPreview()) {
+                const prevWidgetId = this._widgetId;
+                this._widgetId = null;
+                if (prevWidgetId !== null && turnstile && typeof turnstile.remove === 'function') {
+                    try {
+                        turnstile.remove(prevWidgetId);
+                    } catch {
+                        // ignore cleanup errors
+                    }
+                }
+                if (this.hasTurnstileBoxTarget) {
+                    this.turnstileBoxTarget.replaceChildren();
+                }
+                this._deferredForTurboPreview = true;
+                return;
+            }
             const boxMounted = this.#turnstileBoxHasMountedWidget();
             if (this._widgetId !== null && boxMounted && turnstile && typeof turnstile.reset === 'function' && !this.#hasTurnstileThemeDrifted()) {
                 const prevWidgetId = this._widgetId;
@@ -3185,7 +3241,11 @@ export default class extends Controller {
                 && !this._altchaError
                 && (mode === 'auto' || mode === 'invisible')
             ) {
-                if (this.#isInlineOnlyChallengeSpent() || this._onDomReady !== null || this.#isTurboPreview()) {
+                if (this.#isTurboPreview()) {
+                    this._deferredForTurboPreview = true;
+                    return;
+                }
+                if (hasDispatchingInlineOnlySubmit || this.#isInlineOnlyChallengeSpent() || this._onDomReady !== null) {
                     return;
                 }
                 if (this._skipResetAutoSolve || this.#isDisabled()) {
@@ -3247,7 +3307,8 @@ export default class extends Controller {
             this.element,
             'liveux-captcha--loading',
             'liveux-captcha--verified',
-            'liveux-captcha--error'
+            'liveux-captcha--error',
+            'liveux-captcha--turnstile-interactive'
         );
 
         const provider = this.#resolvedProvider();
@@ -3348,7 +3409,8 @@ export default class extends Controller {
     }
 
     #hasFreshUnusedInlineChallenge() {
-        if (this._inlineChallengeUsed || this._inlineChallengeSubmitted || !this.hasChallengeValue || !this.challengeValue) {
+        const hasNewInline = Boolean(this.hasChallengeValue && this.challengeValue && this.challengeValue !== this._lastInlineChallenge);
+        if ((!hasNewInline && (this._inlineChallengeUsed || this._inlineChallengeSubmitted)) || !this.hasChallengeValue || !this.challengeValue) {
             return false;
         }
         try {
@@ -3404,14 +3466,23 @@ export default class extends Controller {
         this._tokenExpiresAt = expiresAt;
         this._tokenExpiryLeadOverride = insideLeadWindow ? 0 : null;
         const delayMs = remainingMs - effectiveLeadMs;
-        // Cap timeout to max signed 32-bit int to prevent immediate-fire overflow in browsers.
-        const safeDelay = Math.min(delayMs, 2147483647);
+        // Chain timeouts above the 32-bit signed int limit (24.8 days) so long-TTL tokens neither fire immediately nor expire prematurely.
+        const maxTimeoutMs = 2147483647;
+        if (delayMs > maxTimeoutMs) {
+            this._expiryTimer = setTimeout(() => {
+                this._expiryTimer = null;
+                if (!this._disconnected && ((this.hasTokenInputTarget && this.tokenInputTarget.value !== '') || Boolean(this._lastSolvedToken))) {
+                    this.#scheduleTokenExpiry(salt);
+                }
+            }, maxTimeoutMs);
+            return;
+        }
         this._expiryTimer = setTimeout(() => {
             this._expiryTimer = null;
             if (!this._disconnected && ((this.hasTokenInputTarget && this.tokenInputTarget.value !== '') || Boolean(this._lastSolvedToken))) {
                 this.#resetAfterExpiry();
             }
-        }, safeDelay);
+        }, delayMs);
     }
 
     #isSolvedTokenExpired() {
@@ -3901,9 +3972,12 @@ export default class extends Controller {
 
             if (typeof response.text === 'function') {
                 const rawText = await response.text();
+                if (rawText.length > 16384) {
+                    throw new Error('Challenge response exceeded maximum allowed size.');
+                }
                 const byteLength = TEXT_ENCODER
                     ? TEXT_ENCODER.encode(rawText).byteLength
-                    : rawText.length;
+                    : encodeUtf8Fallback(rawText).byteLength;
                 if (byteLength > 16384) {
                     throw new Error('Challenge response exceeded maximum allowed size.');
                 }
@@ -3959,7 +4033,11 @@ export default class extends Controller {
             return null;
         }
         try {
-            const parsed = JSON.parse(atob(payloadBase64));
+            const rawJson = atob(payloadBase64);
+            if (typeof btoa === 'function' && btoa(rawJson) !== payloadBase64) {
+                return null;
+            }
+            const parsed = JSON.parse(rawJson);
             if (
                 !parsed
                 || typeof parsed !== 'object'
@@ -4468,7 +4546,7 @@ export default class extends Controller {
                     if (
                         rearmAutoAltcha
                         && !this._cachedForTurbo
-                        && !this._inlineChallengeExpired
+                        && !this.#isInlineOnlyChallengeSpent()
                         && (!this._altchaError || this._hasActiveServerError || this._preserveResetError)
                         && this._solvePromise === null
                         && this.#resolvedProvider() === 'altcha'
@@ -4611,7 +4689,7 @@ export default class extends Controller {
             this._lastSolvedToken = '';
             this._turnstileFailed = false;
             this._turnstileMissingError = false;
-            elRemoveClass(this.element, 'liveux-captcha--verified');
+            elRemoveClass(this.element, 'liveux-captcha--verified', 'liveux-captcha--turnstile-interactive');
             if (!this._preserveResetError && !this._hasActiveServerError) {
                 elRemoveClass(this.element, 'liveux-captcha--error');
                 this.#showMessage('');
@@ -4747,9 +4825,14 @@ export default class extends Controller {
             if (explicitFormId !== '') {
                 const customRoot = (this.hasTokenInputTarget ? getCustomRootNode(this.tokenInputTarget) : null)
                     || getCustomRootNode(this.element);
+                const fragProto = typeof DocumentFragment !== 'undefined' ? DocumentFragment : null;
+                const docProto = typeof Document !== 'undefined' ? Document : null;
+                const rootGetById = customRoot ? getUnclobberedMethod(customRoot, 'getElementById', fragProto) : null;
                 const byId = customRoot
-                    ? (typeof customRoot.getElementById === 'function' ? customRoot.getElementById(explicitFormId) : null)
-                    : docCall('getElementById', typeof Document !== 'undefined' ? Document : null, explicitFormId);
+                    ? (rootGetById
+                        ? rootGetById.call(customRoot, explicitFormId)
+                        : (typeof customRoot.getElementById === 'function' ? customRoot.getElementById(explicitFormId) : null))
+                    : docCall('getElementById', docProto, explicitFormId);
                 if (byId && String(getUnclobberedProp(byId, 'tagName', elemProto) || '').toUpperCase() === 'FORM') {
                     return byId;
                 }
@@ -4827,8 +4910,77 @@ export default class extends Controller {
         return Boolean(this._inlineChallengeExpired || this._inlineChallengeSubmitted);
     }
 
+    #commitPendingSubmits(entries, ignoreUsedFlag = false) {
+        const hasEndpoint = this.#hasChallengeEndpoint();
+        for (const entry of entries) {
+            if (!entry.event.defaultPrevented && !BLOCKED_SUBMIT_EVENTS.has(entry.event)) {
+                if (
+                    entry.challenge !== null
+                    && (ignoreUsedFlag || this._inlineChallengeUsed)
+                    && this._lastInlineChallenge === entry.challenge
+                ) {
+                    this._inlineChallengeSubmitted = true;
+                    if (!hasEndpoint) {
+                        this._inlineChallengeExpired = true;
+                    }
+                }
+                if (entry.token !== '' && this._lastSolvedToken === entry.token) {
+                    this._solvedTokenSubmitted = true;
+                }
+            }
+        }
+    }
+
+    #matchesSubmitterSemantics(original, candidate, elemProto) {
+        if (!original || !candidate) {
+            return false;
+        }
+        const origGetAttr = getUnclobberedMethod(original, 'getAttribute', elemProto);
+        const candGetAttr = getUnclobberedMethod(candidate, 'getAttribute', elemProto);
+        const candHasAttr = getUnclobberedMethod(candidate, 'hasAttribute', elemProto);
+        const readOrig = (attr) => String((origGetAttr ? origGetAttr.call(original, attr) : null) ?? '');
+        const readCand = (attr) => String((candGetAttr ? candGetAttr.call(candidate, attr) : null) ?? '');
+        if (
+            candidate.formNoValidate === true
+            || Boolean(candHasAttr && candHasAttr.call(candidate, 'formnovalidate'))
+            || Boolean(candHasAttr && candHasAttr.call(candidate, 'data-liveux-captcha-skip'))
+        ) {
+            return false;
+        }
+        const origType = typeof original.type === 'string' ? original.type.toLowerCase() : readOrig('type').toLowerCase();
+        const candType = typeof candidate.type === 'string' ? candidate.type.toLowerCase() : readCand('type').toLowerCase();
+        const origVal = typeof original.value === 'string' ? original.value : readOrig('value');
+        const candVal = typeof candidate.value === 'string' ? candidate.value : readCand('value');
+        return (
+            origType === candType
+            && readOrig('name') === readCand('name')
+            && origVal === candVal
+            && readOrig('formaction') === readCand('formaction')
+            && readOrig('formmethod').toLowerCase() === readCand('formmethod').toLowerCase()
+            && readOrig('formenctype').toLowerCase() === readCand('formenctype').toLowerCase()
+            && readOrig('formtarget') === readCand('formtarget')
+        );
+    }
+
+    #focusAltchaButton() {
+        if (!this.hasAltchaButtonTarget) {
+            return;
+        }
+        const htmlProto = typeof HTMLElement !== 'undefined' ? HTMLElement : null;
+        const focusFn = getUnclobberedMethod(this.altchaButtonTarget, 'focus', htmlProto);
+        if (focusFn) {
+            focusFn.call(this.altchaButtonTarget);
+        } else if (typeof this.altchaButtonTarget.focus === 'function') {
+            this.altchaButtonTarget.focus();
+        }
+    }
+
     #rearmAutoAltchaIfNeeded() {
-        if (this._disconnected || this._cachedForTurbo || this.#isTurboPreview() || this.#resolvedProvider() !== 'altcha') {
+        if (this._disconnected || this._cachedForTurbo || this.#resolvedProvider() !== 'altcha') {
+            return;
+        }
+        if (this.#isTurboPreview()) {
+            this._deferredForTurboPreview = true;
             return;
         }
         const mode = this.#resolvedMode();
@@ -4857,63 +5009,82 @@ export default class extends Controller {
     }
 
     #isDisabled() {
+        const elemProto = typeof Element !== 'undefined' ? Element : null;
+        const isTargetDisabled = (el) => {
+            if (!el) {
+                return false;
+            }
+            if (el.disabled === true) {
+                return true;
+            }
+            const hasAttrFn = getUnclobberedMethod(el, 'hasAttribute', elemProto);
+            if (hasAttrFn && hasAttrFn.call(el, 'disabled')) {
+                return true;
+            }
+            const matchesFn = getUnclobberedMethod(el, 'matches', elemProto);
+            if (matchesFn) {
+                try {
+                    return Boolean(matchesFn.call(el, ':disabled'));
+                } catch {
+                    return false;
+                }
+            }
+            return false;
+        };
         if (
-            (this.hasTokenInputTarget && (this.tokenInputTarget.disabled || this.tokenInputTarget.matches?.(':disabled')))
-            || (this.hasAltchaButtonTarget && (this.altchaButtonTarget.disabled || this.altchaButtonTarget.matches?.(':disabled')))
+            (this.hasTokenInputTarget && isTargetDisabled(this.tokenInputTarget))
+            || (this.hasAltchaButtonTarget && isTargetDisabled(this.altchaButtonTarget))
         ) {
             return true;
         }
         // Hidden token inputs do not match :disabled inside <fieldset disabled> (HTML Living Standard),
-        // so Turnstile widgets (which lack altchaButtonTarget) must walk ancestor fieldsets explicitly.
-        if (!this.hasAltchaButtonTarget) {
-            const elemProto = typeof Element !== 'undefined' ? Element : null;
-            let child = this.element;
-            let parent = getParentElement(child);
-            let depth = 0;
-            while (parent && depth < 64) {
-                const parentTag = getUnclobberedProp(parent, 'tagName', elemProto);
-                if (typeof parentTag === 'string' && parentTag.toUpperCase() === 'FIELDSET') {
-                    const hasAttrFn = getUnclobberedMethod(parent, 'hasAttribute', elemProto);
-                    const hasDisabledAttr = Boolean(
-                        parent.disabled === true
-                        || (hasAttrFn && hasAttrFn.call(parent, 'disabled'))
-                    );
-                    if (hasDisabledAttr) {
-                        let firstLegend = null;
-                        const children = getUnclobberedProp(parent, 'children', elemProto);
-                        if (children && typeof children[Symbol.iterator] === 'function') {
-                            for (const fsChild of children) {
-                                const childTag = getUnclobberedProp(fsChild, 'tagName', elemProto);
-                                if (fsChild && typeof childTag === 'string' && childTag.toUpperCase() === 'LEGEND') {
-                                    firstLegend = fsChild;
-                                    break;
-                                }
-                            }
-                        } else {
-                            for (
-                                let fsChild = getUnclobberedProp(parent, 'firstElementChild', elemProto);
-                                fsChild;
-                                fsChild = getUnclobberedProp(fsChild, 'nextElementSibling', elemProto)
-                            ) {
-                                const childTag = getUnclobberedProp(fsChild, 'tagName', elemProto);
-                                if (typeof childTag === 'string' && childTag.toUpperCase() === 'LEGEND') {
-                                    firstLegend = fsChild;
-                                    break;
-                                }
+        // and custom/headless DOM environments may not propagate :disabled to descendant buttons either.
+        let child = this.element;
+        let parent = getParentElement(child);
+        let depth = 0;
+        while (parent && depth < 64) {
+            const parentTag = getUnclobberedProp(parent, 'tagName', elemProto);
+            if (typeof parentTag === 'string' && parentTag.toUpperCase() === 'FIELDSET') {
+                const hasAttrFn = getUnclobberedMethod(parent, 'hasAttribute', elemProto);
+                const hasDisabledAttr = Boolean(
+                    parent.disabled === true
+                    || (hasAttrFn && hasAttrFn.call(parent, 'disabled'))
+                );
+                if (hasDisabledAttr) {
+                    let firstLegend = null;
+                    const children = getUnclobberedProp(parent, 'children', elemProto);
+                    if (children && typeof children[Symbol.iterator] === 'function') {
+                        for (const fsChild of children) {
+                            const childTag = getUnclobberedProp(fsChild, 'tagName', elemProto);
+                            if (fsChild && typeof childTag === 'string' && childTag.toUpperCase() === 'LEGEND') {
+                                firstLegend = fsChild;
+                                break;
                             }
                         }
-                        const isInsideFirstLegend = Boolean(
-                            firstLegend && (firstLegend === child || nodeContains(firstLegend, child))
-                        );
-                        if (!isInsideFirstLegend) {
-                            return true;
+                    } else {
+                        for (
+                            let fsChild = getUnclobberedProp(parent, 'firstElementChild', elemProto);
+                            fsChild;
+                            fsChild = getUnclobberedProp(fsChild, 'nextElementSibling', elemProto)
+                        ) {
+                            const childTag = getUnclobberedProp(fsChild, 'tagName', elemProto);
+                            if (typeof childTag === 'string' && childTag.toUpperCase() === 'LEGEND') {
+                                firstLegend = fsChild;
+                                break;
+                            }
                         }
                     }
+                    const isInsideFirstLegend = Boolean(
+                        firstLegend && (firstLegend === child || nodeContains(firstLegend, child))
+                    );
+                    if (!isInsideFirstLegend) {
+                        return true;
+                    }
                 }
-                child = parent;
-                parent = getParentElement(child);
-                depth += 1;
             }
+            child = parent;
+            parent = getParentElement(child);
+            depth += 1;
         }
 
         return false;
@@ -4937,7 +5108,7 @@ export default class extends Controller {
         }
         this._turnstileFailed = true;
         this._turnstileMissingError = false;
-        elRemoveClass(this.element, 'liveux-captcha--verified');
+        elRemoveClass(this.element, 'liveux-captcha--verified', 'liveux-captcha--turnstile-interactive');
         elAddClass(this.element, 'liveux-captcha--error');
         if (!this._preserveResetError && !this._hasActiveServerError) {
             this.#showMessage('');
@@ -4960,6 +5131,10 @@ export default class extends Controller {
         if (this._disconnected || this._cachedForTurbo || this.#resolvedProvider() !== 'turnstile' || !this.hasTurnstileBoxTarget) {
             return;
         }
+        if (this.#isTurboPreview()) {
+            this._deferredForTurboPreview = true;
+            return;
+        }
         if (this._mountingTurnstile) {
             this._remountTurnstileQueued = true;
             return;
@@ -4969,7 +5144,7 @@ export default class extends Controller {
         const gen = (this._mountGen = (this._mountGen || 0) + 1);
         const resetSeq = this._resetSeq || 0;
         // Clear any browser-restored or pre-reparent token immediately so forms cannot submit a stale token while api.js loads.
-        elRemoveClass(this.element, 'liveux-captcha--verified');
+        elRemoveClass(this.element, 'liveux-captcha--verified', 'liveux-captcha--turnstile-interactive');
         this.#setToken('');
         if (
             this._disconnected
@@ -5040,7 +5215,7 @@ export default class extends Controller {
 
             this._turnstileFailed = false;
             this._turnstileMissingError = false;
-            elRemoveClass(this.element, 'liveux-captcha--verified');
+            elRemoveClass(this.element, 'liveux-captcha--verified', 'liveux-captcha--turnstile-interactive');
             if (!this._preserveResetError && !this._hasActiveServerError) {
                 elRemoveClass(this.element, 'liveux-captcha--error');
                 this.#showMessage('');
@@ -5061,6 +5236,7 @@ export default class extends Controller {
                     if (this._disconnected || this._mountGen !== gen) {
                         return;
                     }
+                    elRemoveClass(this.element, 'liveux-captcha--turnstile-interactive');
                     const cleanToken = (typeof token === 'string' && token.length > 0 && token.length <= 4096 && /^[\x21-\x7e]+$/.test(token))
                         ? token
                         : '';
@@ -5070,11 +5246,24 @@ export default class extends Controller {
                     elToggleClass(this.element, 'liveux-captcha--verified', cleanToken !== '');
                     this.#setToken(cleanToken);
                 },
+                'before-interactive-callback': () => {
+                    if (this._disconnected || this._mountGen !== gen) {
+                        return;
+                    }
+                    this.#forceRevealBody();
+                    elAddClass(this.element, 'liveux-captcha--turnstile-interactive');
+                },
+                'after-interactive-callback': () => {
+                    if (this._disconnected || this._mountGen !== gen) {
+                        return;
+                    }
+                    elRemoveClass(this.element, 'liveux-captcha--turnstile-interactive');
+                },
                 'expired-callback': () => {
                     if (this._disconnected || this._mountGen !== gen) {
                         return;
                     }
-                    elRemoveClass(this.element, 'liveux-captcha--verified');
+                    elRemoveClass(this.element, 'liveux-captcha--verified', 'liveux-captcha--turnstile-interactive');
                     this.#setToken('');
                     if (!this._disconnected && !this._cachedForTurbo && this._mountGen === gen && this.#resolvedProvider() === 'turnstile' && this.#hasTurnstileThemeDrifted()) {
                         void this.#mountTurnstile();
@@ -5084,7 +5273,7 @@ export default class extends Controller {
                     if (this._disconnected || this._mountGen !== gen) {
                         return;
                     }
-                    elRemoveClass(this.element, 'liveux-captcha--verified');
+                    elRemoveClass(this.element, 'liveux-captcha--verified', 'liveux-captcha--turnstile-interactive');
                     this.#setToken('');
                     if (!this._disconnected && !this._cachedForTurbo && this._mountGen === gen && this.#resolvedProvider() === 'turnstile' && this.#hasTurnstileThemeDrifted()) {
                         void this.#mountTurnstile();
@@ -5096,7 +5285,7 @@ export default class extends Controller {
                     }
                     this._turnstileFailed = true;
                     this._turnstileMissingError = false;
-                    elRemoveClass(this.element, 'liveux-captcha--verified');
+                    elRemoveClass(this.element, 'liveux-captcha--verified', 'liveux-captcha--turnstile-interactive');
                     elAddClass(this.element, 'liveux-captcha--error');
                     this.#showMessage(this.turnstileErrorValue);
                     this.#setToken('');
@@ -5467,7 +5656,8 @@ export default class extends Controller {
             this.element,
             'liveux-captcha--loading',
             'liveux-captcha--verified',
-            'liveux-captcha--error'
+            'liveux-captcha--error',
+            'liveux-captcha--turnstile-interactive'
         );
         if (state === 'loading') {
             elAddClass(this.element, 'liveux-captcha--loading');

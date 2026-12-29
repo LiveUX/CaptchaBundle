@@ -29,7 +29,7 @@ final readonly class StaticCaptchaSettingsProvider implements CaptchaSettingsPro
     public function __debugInfo(): array
     {
         $info = (array) $this;
-        $info["\0" . self::class . "\0settings"] = $this->settings;
+        $info["\0" . self::class . "\0settings"] = $this->settings->__debugInfo();
 
         return $info;
     }

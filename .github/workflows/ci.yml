@@ -63,15 +63,34 @@ jobs:
           php -r '
             $data = json_decode(file_get_contents("composer.json"), true, 512, JSON_THROW_ON_ERROR);
             $target = getenv("SYMFONY_REQUIRE");
+            $parts = explode(".", $target);
+            $majorPrefix = $parts[0] . ".";
+            $minorPrefix = $parts[0] . "." . $parts[1];
             foreach (["require", "require-dev"] as $section) {
               foreach ($data[$section] as $pkg => $ver) {
-                if (str_starts_with($pkg, "symfony/") && str_ends_with($ver, "|^7.0|^8.0")) {
-                  if ($target === "6.4.*") {
-                    $firstBranch = explode("|", $ver)[0];
-                    $data[$section][$pkg] = $firstBranch === "^6.4" ? "6.4.*" : $firstBranch;
-                  } else {
-                    $data[$section][$pkg] = $target;
+                if (!str_starts_with($pkg, "symfony/") || !str_contains($ver, "|")) {
+                  continue;
+                }
+                $branches = explode("|", $ver);
+                $matched = null;
+                foreach ($branches as $b) {
+                  $clean = ltrim($b, "^~");
+                  if ($clean === $minorPrefix || str_starts_with($clean, $minorPrefix . ".")) {
+                    $matched = $b;
+                    break;
                   }
+                }
+                if ($matched === null) {
+                  foreach ($branches as $b) {
+                    $clean = ltrim($b, "^~");
+                    if (str_starts_with($clean, $majorPrefix)) {
+                      $matched = $b;
+                      break;
+                    }
+                  }
+                }
+                if ($matched !== null) {
+                  $data[$section][$pkg] = $matched . "," . $target;
                 }
               }
             }
@@ -85,8 +104,8 @@ jobs:
             COMPOSER=composer.ci.json composer update --prefer-dist --prefer-lowest --prefer-stable --no-interaction --no-progress
           else
             COMPOSER=composer.ci.json composer update --prefer-dist --prefer-stable --no-interaction --no-progress
-            COMPOSER=composer.ci.json composer audit --locked --no-interaction
           fi
+          COMPOSER=composer.ci.json composer audit --locked --no-interaction
           rm -f composer.ci.json composer.ci.lock
 
       - name: Check coding standard
