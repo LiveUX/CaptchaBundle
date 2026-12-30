@@ -1830,5 +1830,21 @@ final class CaptchaBundleCompilationTest extends TestCase
             }
             self::assertTrue($hasAddCasters, 'LiveUXProfilerHubPass must register CaptchaSettings caster on var_dumper.cloner.');
         }
+
+        // Custom var_dumper.cloner class without addCasters() must NOT receive an invalid addCasters method call
+        $customClonerObj = new class {};
+        $customClonerContainer = $this->createBaseContainer();
+        $customClonerContainer->register('cache.app', ArrayAdapter::class);
+        $customClonerContainer->register('request_stack', RequestStack::class);
+        $customClonerContainer->register('var_dumper.cloner', $customClonerObj::class)->setPublic(true);
+        $ccBundle = new CaptchaBundle();
+        $ccExt = $ccBundle->getContainerExtension();
+        self::assertNotNull($ccExt);
+        $customClonerContainer->registerExtension($ccExt);
+        $customClonerContainer->loadFromExtension('liveux_captcha', ['provider' => 'disabled']);
+        $ccBundle->build($customClonerContainer);
+        $customClonerContainer->getCompilerPassConfig()->setRemovingPasses([]);
+        $customClonerContainer->compile();
+        self::assertSame([], $customClonerContainer->getDefinition('var_dumper.cloner')->getMethodCalls());
     }
 }

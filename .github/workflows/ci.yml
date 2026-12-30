@@ -81,8 +81,11 @@ jobs:
                   }
                 }
                 if ($matched === null) {
-                  foreach ($branches as $b) {
+                  foreach (array_reverse($branches) as $b) {
                     $clean = ltrim($b, "^~");
+                    if (str_starts_with($b, "~") && substr_count($clean, ".") >= 2) {
+                      continue;
+                    }
                     if (str_starts_with($clean, $majorPrefix)) {
                       $matched = $b;
                       break;

@@ -252,7 +252,7 @@ final class Configuration implements ConfigurationInterface
                         return true;
                     }
                     foreach (array_keys($routes) as $route) {
-                        if (!is_string($route) || trim($route) === '' || ctype_digit(trim($route))) {
+                        if (!is_string($route) || trim($route) === '' || preg_match('/^\d+\z/', trim($route)) === 1) {
                             return true;
                         }
                     }

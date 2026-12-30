@@ -11,7 +11,7 @@
   <a href="https://packagist.org/packages/liveux/captcha-bundle"><img src="https://img.shields.io/packagist/v/liveux/captcha-bundle?style=for-the-badge&logo=packagist&logoColor=white&label=Packagist&color=F28D1A" alt="Packagist Sürümü"></a>
   <a href="https://github.com/LiveUX/CaptchaBundle/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/LiveUX/CaptchaBundle/ci.yml?style=for-the-badge&logo=githubactions&logoColor=white&label=CI" alt="CI Durumu"></a>
   <a href="../../README.md"><img src="https://img.shields.io/badge/Docs-English-0EA5E9?style=for-the-badge&logo=readthedocs&logoColor=white" alt="English Documentation"></a>
-  <a href="https://symfony.com"><img src="https://img.shields.io/badge/Symfony-6.4%20|%207.x%20|%208.x-000000?style=for-the-badge&logo=symfony" alt="Symfony 6.4 | 7.x | 8.x"></a>
+  <a href="https://symfony.com"><img src="https://img.shields.io/badge/Symfony-6.4%20|%207.4%20|%208.1%2B-000000?style=for-the-badge&logo=symfony" alt="Symfony 6.4 | 7.4 | 8.1+"></a>
   <a href="https://www.php.net"><img src="https://img.shields.io/badge/PHP-8.3%2B-777BB4?style=for-the-badge&logo=php&logoColor=white" alt="PHP 8.3+"></a>
   <a href="../../LICENSE"><img src="https://img.shields.io/badge/License-MIT-10B981?style=for-the-badge" alt="MIT Lisansı"></a>
 </p>
@@ -20,7 +20,7 @@
 
 **Diller:** [English](../../README.md) | Türkçe
 
-`LiveUX\CaptchaBundle`, Symfony 6.4, 7.x ve 8.x projelerine tek bir merkezden bot koruması ekler. Tek bir Twig bileşeni, tek bir Symfony FormType (`CaptchaType`), tek bir Stimulus controller, framework'ten bağımsız CSS ve tek bir sunucu doğrulayıcısı üzerinden üç farklı çalışma modunu yönetmenizi sağlar.
+`LiveUX\CaptchaBundle`, Symfony 6.4, 7.4 ve 8.1+ projelerine tek bir merkezden bot koruması ekler. Tek bir Twig bileşeni, tek bir Symfony FormType (`CaptchaType`), tek bir Stimulus controller, framework'ten bağımsız CSS ve tek bir sunucu doğrulayıcısı üzerinden üç farklı çalışma modunu yönetmenizi sağlar.
 
 ![LiveUX CaptchaBundle Light Mode Showcase](https://raw.githubusercontent.com/LiveUX/CaptchaBundle/main/docs/images/showcase-light.png)
 
@@ -70,7 +70,7 @@ Eğer sağlayıcı olarak `turnstile` seçilmiş ancak `site_key` veya `secret_k
 ## 2. Gereksinimler
 
 - PHP 8.3 veya üzeri
-- Symfony 6.4, 7.x veya 8.x
+- Symfony 6.4, 7.4 veya 8.1+
 - `symfony/twig-bundle`, `symfony/ux-twig-component`, `symfony/stimulus-bundle`
 - İsteğe bağlı (önerilen) paketler:
   - `ext-intl`: Uluslararası alan adları (IDN) için Turnstile `allowed_hostnames` doğrulaması ve punycode dönüşümü için
@@ -139,6 +139,7 @@ security:
 Botların `/_captcha/altcha-challenge` ucunu suistimal etmesini engellemek için `config/packages/rate_limiter.yaml` dosyasına ekleyin:
 
 ```yaml
+# Symfony 8.2+ projelerinde rate_limiter: doğrudan kök anahtar olarak da tanımlanabilir (framework: olmadan).
 framework:
     rate_limiter:
         captcha_challenge:
@@ -230,7 +231,7 @@ Uygulamanızdaki her forma kısa bir **form kodu** verirsiniz (örneğin `login`
 
 ## 5. Ön Yüz Kurulumu (AssetMapper ve Webpack Encore)
 
-`LiveUX\CaptchaBundle`, standart Symfony UX [`assets/package.json`](../../assets/package.json) dosyasıyla gelir ve hem **Symfony AssetMapper** (Symfony 6.4, 7.x, 8.x) hem de **Webpack Encore** (`@symfony/stimulus-bridge`) ile kutudan çıktığı gibi çalışır. `"fetch": "lazy"` ve `"webpackMode": "lazy"` tanımlı olduğu için CAPTCHA bileşeni bulunmayan sayfalarda tarayıcı **0 KB** CAPTCHA JS/CSS indirir.
+`LiveUX\CaptchaBundle`, standart Symfony UX [`assets/package.json`](../../assets/package.json) dosyasıyla gelir ve hem **Symfony AssetMapper** (Symfony 6.4, 7.4, 8.1+) hem de **Webpack Encore** (`@symfony/stimulus-bridge`) ile kutudan çıktığı gibi çalışır. `"fetch": "lazy"` ve `"webpackMode": "lazy"` tanımlı olduğu için CAPTCHA bileşeni bulunmayan sayfalarda tarayıcı **0 KB** CAPTCHA JS/CSS indirir.
 
 Tembel CSS yüklemesi sırasında ham/stilsiz HTML görüntüsünün (FOUC) anlık yanıp sönmesini önlemek için `captcha_widget.html.twig`, stilli temalarda (`default`, `shadcn`, `bootstrap`, `minimal`) `.liveux-captcha__body` sarmalayıcısına `hidden="until-found"` özniteliği ekler. `captcha.css` yüklendiği anda stil dosyası widget'ı doğrudan stilli hâliyle gösterir (Tailwind CSS v4 `@layer base` dâhil) ve Stimulus controller `hidden` özniteliğini temizler. Giriş sayfası gibi ekranın ilk görünümündeki formlarda yerleşim kaymasını (CLS) da sıfırlamak isterseniz `assets/app.js` dosyasının üstüne statik `import '@liveux/captcha-bundle/styles/captcha.css';` satırını ekleyerek stilin doğrudan `<head>` içinde yüklenmesini sağlayabilirsiniz.
 

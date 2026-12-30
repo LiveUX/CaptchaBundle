@@ -20,13 +20,12 @@ final class LogSanitizer
             return '';
         }
 
-        $preBounded = self::sliceUtf8Bytes($exception->getMessage(), self::MAX_RAW_INPUT_BYTES);
-        $clean = trim(self::stripControlChars($preBounded));
-        if ($clean === '') {
+        $collapsed = self::collapseWhitespacePreservingNewlines($exception->getMessage());
+        if ($collapsed === '') {
             return $exception::class;
         }
 
-        return self::truncate(self::redactCredentials($clean), $maxLength);
+        return self::truncate(trim(self::stripControlChars(self::redactCredentials($collapsed))), $maxLength);
     }
 
     public static function sanitizeFormCode(string $formCode, int $maxLength = 64): string
@@ -47,9 +46,17 @@ final class LogSanitizer
         }
 
         $preBounded = self::sliceUtf8Bytes($value, self::MAX_RAW_INPUT_BYTES);
-        $clean = self::stripControlChars($preBounded, '');
+        $utf8 = self::scrubUtf8($preBounded);
+        // Strip non-whitespace control/format characters first (catching NUL/ZWSP-split keywords) while keeping whitespace/newlines intact for redaction boundaries.
+        $withoutInvisible = preg_replace('/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\p{Cf}]/u', '', $utf8);
+        if ($withoutInvisible === null) {
+            $withoutInvisible = preg_replace('/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]|\xc2[\x80-\x9f]|\xe2\x80[\x8b-\x8f\xa8-\xae]|\xe2\x81[\xa0-\xaf]|\xef\xbb\xbf/', '', $utf8) ?? $utf8;
+        }
+        $collapsed = self::collapseWhitespacePreservingNewlines($withoutInvisible);
+        $redactedFirst = self::redactCredentials($collapsed);
+        $stripped = self::stripControlChars($redactedFirst, '');
 
-        return self::truncate(self::redactCredentials($clean), $maxLength);
+        return self::truncate(self::redactCredentials($stripped), $maxLength);
     }
 
     public static function sanitizeText(string $value, int $maxLength = 128): string
@@ -58,10 +65,9 @@ final class LogSanitizer
             return '';
         }
 
-        $preBounded = self::sliceUtf8Bytes($value, self::MAX_RAW_INPUT_BYTES);
-        $clean = self::stripControlChars($preBounded);
+        $collapsed = self::collapseWhitespacePreservingNewlines($value);
 
-        return self::truncate(self::redactCredentials($clean), $maxLength);
+        return self::truncate(self::stripControlChars(self::redactCredentials($collapsed)), $maxLength);
     }
 
     public static function redactCredentials(string $value): string
@@ -71,45 +77,50 @@ final class LogSanitizer
             ? self::scrubUtf8(self::sliceUtf8Bytes($value, self::MAX_SCAN_BYTES))
             : self::scrubUtf8($value);
 
-        // Redact URI / DSN userinfo credentials (including @ inside passwords and URL-encoded authority delimiters).
+        // Possessive unescaped-run batching avoids PCRE2 JIT stack recursion on 8-16 KB quoted strings and handles escaped quotes, multiline values, and trailing backslashes at \z.
+        $quotedVal = '\x5c"(?:[^\x5c"]++|\x5c{4}|\x5c{3}"|\x5c{1,2}(?!["\x5c])(?s:.|\z)|\x5c+\z)*+(?:\x5c{1,2}"|"|\z)'
+            . '|\x5c\'(?:[^\x5c\']++|\x5c{4}|\x5c{3}\'|\x5c{1,2}(?![\'\x5c])(?s:.|\z)|\x5c+\z)*+(?:\x5c{1,2}\'|\'|\z)'
+            . '|"(?:[^\x5c"]++|\x5c(?s:.|\z))*+(?:"|\z)'
+            . '|\'(?:[^\x5c\']++|\x5c(?s:.|\z))*+(?:\'|\z)';
+
+        // Redact URI / DSN userinfo credentials (including @ inside passwords and mixed URL-encoded authority delimiters).
         $redacted = preg_replace(
-            '#(?<![a-z0-9+.-])([a-z][a-z0-9+.-]{0,31}(?:://|%3a%2f%2f))(?:(?!%2f|%3f|%23)[^\s/?\#\'",;)\]])+(@|%40)#i',
+            '#(?<![a-z0-9+.-])([a-z][a-z0-9+.-]{0,31}(?::|%3a)(?://|%2f%2f))(?:(?!%2f|%3f|%23)[^\s/?\#\'",;)\]])+(@|%40)#i',
             '$1[REDACTED]$2',
             $working,
         ) ?? $working;
 
-        // If truncation cut inside scheme://user:pass@... before the @ delimiter, redact the trailing user:pass authority.
-        if ($wasTruncated) {
-            $redacted = preg_replace(
-                '#(?<![a-z0-9+.-])([a-z][a-z0-9+.-]{0,31}(?:://|%3a%2f%2f))(?:(?!%2f|%3f|%23)[^\s/?\#\'",;)\]:])+:(?:(?!%2f|%3f|%23)[^\s/?\#\'",;)\]])*\z#i',
-                '$1[REDACTED]',
-                $redacted,
-            ) ?? $redacted;
-        }
-
-        // Redact explicit Authorization / Proxy-Authorization headers (quoted values, Digest/AWS parameter lists, or <Scheme> <Token>).
+        // If input (or MAX_SCAN_BYTES slicing) cut inside scheme://[user]:pass@... before @, redact the authority without touching plain scheme://host:port.
+        $portGuard = $wasTruncated ? '(?!\d{1,5}[\s/?\#\'",;)\]])' : '(?!\d{1,5}(?:[\s/?\#\'",;)\]]|\z))';
         $redacted = preg_replace(
-            '#(?<![a-z0-9_.-])((?:proxy-)?authorization["\']?\s*[:=]\s*)(?:"(?:\\\\.|[^"\\\\])*(?:"|\z)|\'(?:\\\\.|[^\'\\\\])*(?:\'|\z)|(digest|aws4-hmac-sha256)\s+[^\r\n;}\]]+|([a-z][a-z0-9._-]{0,31})\s+[^\s,;\'"\])}]+|[^\s,;\'"\])}]+)#i',
+            '#(?<![a-z0-9+.-])([a-z][a-z0-9+.-]{0,31}(?::|%3a)(?://|%2f%2f))(?:(?::|%3a)(?:(?!%2f|%3f|%23)[^\s/?\#\'",;)\]])+|(?:(?!%2f|%3f|%23|%3a)[^\s/?\#\'",;)\[\]:])+(?::|%3a)' . $portGuard . '(?:(?!%2f|%3f|%23)[^\s/?\#\'",;)\]])*)(?=[\s\'",;)\]]|\z)#i',
+            '$1[REDACTED]',
+            $redacted,
+        ) ?? $redacted;
+
+        // Redact explicit Authorization / Proxy-Authorization / HTTP_AUTHORIZATION headers (quoted/escaped values, PHP =>, print_r [key] =>, Digest/AWS parameter lists, or <Scheme> <Token>).
+        $redacted = preg_replace(
+            '#(?<![a-z0-9_.-])((?:(?:redirect_)?http_)?(?:proxy[_-])?authorization(?:\x5c?["\']|\]|%5d|%22|%27)?\s*(?:=>|[=:]|%3d|%3a)\s*)(?:' . $quotedVal . '|(digest|aws4-hmac-sha256)(?:\s+|%20)[^\r\n;}\]]+|([a-z][a-z0-9._-]{0,31})(?:\s+|%20)[^\s,&;\'"\])\x5c}]+|[^\s,&;\'"\])\x5c}]+)#i',
             '$1[REDACTED]',
             $redacted,
         ) ?? $redacted;
 
         // Redact standalone Bearer and Basic credentials without redacting ordinary English error prose.
         $redacted = preg_replace(
-            '#\b(Bearer)\s+(?!(?:token|auth|authentication|authorization|header|scheme)\b)[^\s,;\'"\])}]+#i',
+            '#\b(Bearer)(?:\s+|%20)(?!(?:token|auth|authentication|authorization|header|scheme)\b)[^\s,&;\'"\])\x5c}]+#i',
             '$1 [REDACTED]',
             $redacted,
         ) ?? $redacted;
 
         $redacted = preg_replace(
-            '#\b(Basic)\s+(?!(?:authentication|auth|authorization|config|configuration|validation|error|check|mode|support|access|http|request|response)\b)[A-Za-z0-9+/]{4,}=*(?=[\s,;\'"\])}]|\z)#i',
+            '#\b(Basic)(?:\s+|%20)(?!(?:authentication|auth|authorization|config|configuration|validation|error|check|mode|support|access|http|request|response)\b)(?!(?-i:[a-z]+)(?![A-Za-z0-9+/=%]))[A-Za-z0-9+/]{4,}(?:={0,2}|(?:%3d){0,2})(?=[\s,&;\'"\])\x5c}]|\z)#i',
             '$1 [REDACTED]',
             $redacted,
         ) ?? $redacted;
 
-        // Redact key=value, key: value, "key": "value", and 'key' => 'value' credentials (snake_case, kebab-case, camelCase, escaped or truncated quotes).
+        // Redact key=value, key: value, "key": "value", \"key\":\"value\", 'key' => 'value', [key] => value, and form[key]=value credentials.
         $redacted = preg_replace(
-            '#(?<![a-z0-9_.-])([a-z0-9_.-]*(?:password|passwd|pwd|secret(?:[_-]?key)?|token|(?:api|access|private|client|auth|signing|encryption|master|hmac)[_-]?(?:key|secret|token))|(?:[a-z0-9_.-]*[_-])?pass)(["\']?\s*(?:=>|[=:]|%3d)\s*)(?:"(?:\\\\.|[^"\\\\])*(?:"|\z)|\'(?:\\\\.|[^\'\\\\])*(?:\'|\z)|[^\s;&,\'")\]}]+)#i',
+            '#(?<![a-z0-9_.-])([a-z0-9_.-]*(?:password|passwd|pwd|secret(?:[_-]?key)?|token|(?:api|access|private|client|auth|signing|encryption|master|hmac)[_-]?(?:key|secret|token))|(?:[a-z0-9_.-]*[_-])?pass|(?-i:[a-zA-Z0-9_.-]*[a-z0-9]Pass(?![a-z])))((?:\x5c?["\']|\]|%5d|%22|%27)?\s*(?:=>|[=:]|%3d|%3a)\s*)(?:' . $quotedVal . '|[^\s;&,\'")\]\x5c}]+)#i',
             '$1$2[REDACTED]',
             $redacted,
         ) ?? $redacted;
@@ -128,7 +139,7 @@ final class LogSanitizer
             ? self::sliceUtf8Bytes($value, self::MAX_RAW_INPUT_BYTES)
             : $value;
         $utf8 = self::scrubUtf8($bounded);
-        $stripped = preg_replace('/\p{Cc}/u', $replacement, $utf8);
+        $stripped = preg_replace('/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u', $replacement, $utf8);
         if ($stripped !== null) {
             if ($replacement === ' ') {
                 return preg_replace('/ {2,}/', ' ', $stripped) ?? $stripped;
@@ -139,7 +150,7 @@ final class LogSanitizer
 
         $fallback = $utf8;
         do {
-            $fallback = preg_replace('/[\x00-\x1f\x7f]|\xc2[\x80-\x9f]/', $replacement, $fallback, -1, $count) ?? '';
+            $fallback = preg_replace('/[\x00-\x1f\x7f]|\xc2[\x80-\x9f]|\xe2\x80[\x8b-\x8f\xa8-\xae]|\xe2\x81[\xa0-\xaf]|\xef\xbb\xbf/', $replacement, $fallback, -1, $count) ?? '';
         } while ($count > 0);
 
         if ($replacement === ' ') {
@@ -147,6 +158,27 @@ final class LogSanitizer
         }
 
         return $fallback;
+    }
+
+    private static function collapseWhitespacePreservingNewlines(string $value): string
+    {
+        $bounded = strlen($value) > self::MAX_RAW_INPUT_BYTES
+            ? self::sliceUtf8Bytes($value, self::MAX_RAW_INPUT_BYTES)
+            : $value;
+        $utf8 = self::scrubUtf8($bounded);
+        $cleaned = preg_replace('/\p{Cf}/u', '', $utf8);
+        if ($cleaned !== null) {
+            $cleaned = preg_replace('/[\p{Zl}\p{Zp}]/u', "\n", $cleaned) ?? $cleaned;
+            $cleaned = preg_replace('/[^\P{Cc}\t\r\n]+/u', ' ', $cleaned) ?? $cleaned;
+        } else {
+            $cleaned = preg_replace('/\xe2\x80[\x8b-\x8f\xa9-\xae]|\xe2\x81[\xa0-\xaf]|\xef\xbb\xbf/', '', $utf8) ?? $utf8;
+            $cleaned = str_replace(["\xe2\x80\xa8", "\xe2\x80\xa9"], "\n", $cleaned);
+            $cleaned = preg_replace('/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]|\xc2[\x80-\x9f]/', ' ', $cleaned) ?? $cleaned;
+        }
+        $horizontal = preg_replace('/[^\S\r\n]+/', ' ', $cleaned) ?? $cleaned;
+        $lines = preg_replace('/ *[\r\n][\r\n ]*/', "\n", $horizontal) ?? $horizontal;
+
+        return trim($lines, " \n");
     }
 
     private static function sliceUtf8Bytes(string $value, int $maxBytes): string

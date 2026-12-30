@@ -28,8 +28,11 @@ final readonly class StaticCaptchaSettingsProvider implements CaptchaSettingsPro
      */
     public function __debugInfo(): array
     {
-        $info = (array) $this;
-        $info["\0" . self::class . "\0settings"] = $this->settings->__debugInfo();
+        /** @var array<string, mixed> $info */
+        $info = get_mangled_object_vars($this);
+        $key = "\0" . self::class . "\0settings";
+        $rawSettings = $info[$key] ?? null;
+        $info[$key] = $rawSettings instanceof CaptchaSettings ? $rawSettings->__debugInfo() : null;
 
         return $info;
     }
@@ -45,7 +48,7 @@ final readonly class StaticCaptchaSettingsProvider implements CaptchaSettingsPro
     /**
      * @param array<string, mixed> $data
      */
-    public function __unserialize(array $data): void
+    public function __unserialize(#[\SensitiveParameter] array $data): void
     {
         throw new \BadMethodCallException('Cannot unserialize ' . self::class);
     }

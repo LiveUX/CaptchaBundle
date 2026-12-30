@@ -951,6 +951,7 @@ export default class extends Controller {
             this._solvePromise = null;
             this._turnstileFailed = false;
             this._turnstileMissingError = false;
+            this._turnstileInteractive = false;
             this._altchaError = false;
             this._altchaErrorKind = null;
             const mountGen = this._mountGen;
@@ -1066,6 +1067,7 @@ export default class extends Controller {
             const hadFailedWithoutWidget = Boolean(this._turnstileFailed && this._widgetId === null);
             this._turnstileFailed = false;
             this._turnstileMissingError = false;
+            this._turnstileInteractive = false;
             this._altchaError = false;
             this._altchaErrorKind = null;
             this._lastSolvedToken = '';
@@ -1183,6 +1185,7 @@ export default class extends Controller {
         if (this._disconnected === false && this._lastInlineChallenge !== '') {
             if (this._cachedForTurbo) {
                 this._cachedForTurbo = false;
+                this.#syncThemeObserver();
                 if (this.#resolvedProvider() === 'altcha') {
                     this.#rearmAutoAltchaIfNeeded();
                 }
@@ -1198,6 +1201,7 @@ export default class extends Controller {
             this._inlineChallengeExpired = false;
             if (this._cachedForTurbo) {
                 this._cachedForTurbo = false;
+                this.#syncThemeObserver();
                 if (this.#resolvedProvider() === 'altcha' && this._onDomReady === null) {
                     this.#rearmAutoAltchaIfNeeded();
                 }
@@ -1797,6 +1801,7 @@ export default class extends Controller {
         this._focusRoot = null;
         this._altchaError = false;
         this._altchaErrorKind = null;
+        this._turnstileInteractive = false;
         this._altchaTextRefreshQueued = false;
         this._submitCheckTimer = null;
         this._pendingSubmits = [];
@@ -2121,9 +2126,12 @@ export default class extends Controller {
                     && this.#resolvedProvider() === 'turnstile'
                     && !this._turnstileFailed
                     && !this._mountingTurnstile
-                    && (this._widgetId === null || !this.#turnstileBoxHasMountedWidget())
                 ) {
-                    void this.#mountTurnstile();
+                    if (this._widgetId === null || !this.#turnstileBoxHasMountedWidget()) {
+                        void this.#mountTurnstile();
+                    } else if (this._turnstileInteractive) {
+                        elAddClass(this.element, 'liveux-captcha--turnstile-interactive');
+                    }
                 }
             });
         };
@@ -2354,6 +2362,7 @@ export default class extends Controller {
                                 }
                             }
                             if (((!this.hasTokenInputTarget || this.tokenInputTarget.value === '') && needsSolvedTurnstileReset) || clearedForeignToken) {
+                                this._turnstileInteractive = false;
                                 elRemoveClass(this.element, 'liveux-captcha--verified', 'liveux-captcha--turnstile-interactive');
                                 const turnstile = getTurnstileApi();
                                 const prevWidgetId = this._widgetId;
@@ -2391,6 +2400,8 @@ export default class extends Controller {
                                         void this.#mountTurnstile();
                                     }
                                 }
+                            } else if (this._turnstileInteractive) {
+                                elAddClass(this.element, 'liveux-captcha--turnstile-interactive');
                             }
                         }
                     }
@@ -2545,7 +2556,7 @@ export default class extends Controller {
             if (event.defaultPrevented || this._disconnected || this._cachedForTurbo || this.#isDisabled()) {
                 return;
             }
-            const skipSubmitter = Boolean(
+            const skipSubmitter = this.#isDialogSubmission(submitter, this._form, elemProto) || Boolean(
                 submitter
                 && (
                     submitter.formNoValidate === true
@@ -2652,10 +2663,12 @@ export default class extends Controller {
                                 )
                             );
                             let candidateSubmitter = activeSubmitter;
-                            if (
+                            let hadFormReplacement = false;
+                            const submitterDisconnected = Boolean(
                                 candidateSubmitter
                                 && getUnclobberedProp(candidateSubmitter, 'isConnected', nodeProto) === false
-                            ) {
+                            );
+                            if (submitterDisconnected) {
                                 const subId = elemGetAttr ? elemGetAttr.call(candidateSubmitter, 'id') : null;
                                 if (typeof subId === 'string' && subId !== '') {
                                     const customRoot = getCustomRootNode(submittedForm);
@@ -2667,12 +2680,11 @@ export default class extends Controller {
                                             ? rootGetById.call(customRoot, subId)
                                             : (typeof customRoot.getElementById === 'function' ? customRoot.getElementById(subId) : null))
                                         : docCall('getElementById', docProto, subId);
-                                    if (
-                                        replacement
-                                        && replacement.form === submittedForm
-                                        && this.#matchesSubmitterSemantics(activeSubmitter, replacement, elemProto)
-                                    ) {
-                                        candidateSubmitter = replacement;
+                                    if (replacement && replacement.form === submittedForm) {
+                                        hadFormReplacement = true;
+                                        if (this.#matchesSubmitterSemantics(activeSubmitter, replacement, elemProto)) {
+                                            candidateSubmitter = replacement;
+                                        }
                                     }
                                 }
                             }
@@ -2693,7 +2705,8 @@ export default class extends Controller {
                                 && candidateSubmitter.form === submittedForm
                                 && (candidateSubmitter.type === 'submit' || candidateSubmitter.type === 'image')
                             );
-                            if (activeSubmitter && hasSubmitterOverrides && !isCandidateSubmitterValid) {
+                            const allowBareFallback = submitterDisconnected && !hasSubmitterOverrides && !hadFormReplacement;
+                            if (activeSubmitter && !isCandidateSubmitterValid && !allowBareFallback) {
                                 return;
                             }
                             const validSubmitter = isCandidateSubmitterValid ? candidateSubmitter : undefined;
@@ -2725,7 +2738,7 @@ export default class extends Controller {
                                 }
                             } else if (submitFn) {
                                 const formHasAttr = getUnclobberedMethod(submittedForm, 'hasAttribute', elemProto);
-                                const skipValidation = submittedForm.noValidate === true
+                                const skipValidation = getUnclobberedProp(submittedForm, 'noValidate', formProto) === true
                                     || Boolean(formHasAttr && formHasAttr.call(submittedForm, 'novalidate'));
                                 if (!skipValidation) {
                                     const reportValidityFn = getUnclobberedMethod(submittedForm, 'reportValidity', formProto)
@@ -2813,6 +2826,7 @@ export default class extends Controller {
             const submitter = event?.detail?.formSubmission?.submitter || null;
             if (
                 this.#isDisabled()
+                || this.#isDialogSubmission(submitter, this._form, elemProto)
                 || Boolean(
                     submitter
                     && (
@@ -3124,6 +3138,7 @@ export default class extends Controller {
         this._hasActiveServerError = false;
         this._turnstileFailed = false;
         this._turnstileMissingError = false;
+        this._turnstileInteractive = false;
         this._altchaError = false;
         this._altchaErrorKind = null;
         if (this._resetCheckTimer !== null) {
@@ -3294,6 +3309,7 @@ export default class extends Controller {
         this._hasActiveServerError = false;
         this._turnstileFailed = false;
         this._turnstileMissingError = false;
+        this._turnstileInteractive = false;
         this._altchaError = false;
         this._altchaErrorKind = null;
         this._solvePromise = null;
@@ -3465,24 +3481,39 @@ export default class extends Controller {
         const effectiveLeadMs = insideLeadWindow ? 0 : leadMs;
         this._tokenExpiresAt = expiresAt;
         this._tokenExpiryLeadOverride = insideLeadWindow ? 0 : null;
+        const targetExpireSec = expiresAt - (effectiveLeadMs / 1000);
         const delayMs = remainingMs - effectiveLeadMs;
-        // Chain timeouts above the 32-bit signed int limit (24.8 days) so long-TTL tokens neither fire immediately nor expire prematurely.
+        // Chain timeouts above the 32-bit signed int limit (24.8 days) while preserving _tokenExpiresAt and targetExpireSec across hops.
         const maxTimeoutMs = 2147483647;
-        if (delayMs > maxTimeoutMs) {
+        const hasActiveSolvedToken = () => (
+            !this._disconnected
+            && !this._cachedForTurbo
+            && ((this.hasTokenInputTarget && this.tokenInputTarget.value !== '') || Boolean(this._lastSolvedToken))
+        );
+        const armTimer = (nextDelayMs) => {
+            if (nextDelayMs > maxTimeoutMs) {
+                this._expiryTimer = setTimeout(() => {
+                    this._expiryTimer = null;
+                    if (!hasActiveSolvedToken()) {
+                        return;
+                    }
+                    const remMs = (targetExpireSec - Math.floor(Date.now() / 1000)) * 1000;
+                    if (remMs <= 0) {
+                        this.#resetAfterExpiry();
+                    } else {
+                        armTimer(remMs);
+                    }
+                }, maxTimeoutMs);
+                return;
+            }
             this._expiryTimer = setTimeout(() => {
                 this._expiryTimer = null;
-                if (!this._disconnected && ((this.hasTokenInputTarget && this.tokenInputTarget.value !== '') || Boolean(this._lastSolvedToken))) {
-                    this.#scheduleTokenExpiry(salt);
+                if (hasActiveSolvedToken()) {
+                    this.#resetAfterExpiry();
                 }
-            }, maxTimeoutMs);
-            return;
-        }
-        this._expiryTimer = setTimeout(() => {
-            this._expiryTimer = null;
-            if (!this._disconnected && ((this.hasTokenInputTarget && this.tokenInputTarget.value !== '') || Boolean(this._lastSolvedToken))) {
-                this.#resetAfterExpiry();
-            }
-        }, delayMs);
+            }, nextDelayMs);
+        };
+        armTimer(delayMs);
     }
 
     #isSolvedTokenExpired() {
@@ -3872,12 +3903,25 @@ export default class extends Controller {
 
         const fetchController = new AbortController();
         let fetchTimer = null;
+        let activeReader = null;
+        const abortFetchAndReader = () => {
+            fetchController.abort();
+            if (activeReader) {
+                const readerToCancel = activeReader;
+                activeReader = null;
+                try {
+                    void Promise.resolve(readerToCancel.cancel()).catch(() => {});
+                } catch {
+                    // ignore synchronous cancel errors
+                }
+            }
+        };
         const onParentAbort = () => {
             if (fetchTimer !== null) {
                 clearTimeout(fetchTimer);
                 fetchTimer = null;
             }
-            fetchController.abort();
+            abortFetchAndReader();
         };
         if (signal) {
             if (signal.aborted) {
@@ -3886,7 +3930,7 @@ export default class extends Controller {
             signal.addEventListener('abort', onParentAbort, { once: true });
         }
         if (!fetchController.signal.aborted) {
-            fetchTimer = setTimeout(() => fetchController.abort(), 15000);
+            fetchTimer = setTimeout(abortFetchAndReader, 15000);
         }
 
         let response;
@@ -3939,12 +3983,17 @@ export default class extends Controller {
             // Stream at most 16 KB inside the timeout window so chunked responses without Content-Length cannot exhaust memory or hang.
             if (response.body && !response.body.locked && typeof response.body.getReader === 'function' && typeof TextDecoder !== 'undefined') {
                 const reader = response.body.getReader();
+                activeReader = reader;
                 const decoder = new TextDecoder('utf-8');
                 let totalBytes = 0;
                 let jsonText = '';
                 while (true) {
                     const { done, value } = await reader.read();
+                    if (fetchController.signal.aborted) {
+                        throw new Error('Challenge request aborted.');
+                    }
                     if (done) {
+                        activeReader = null;
                         break;
                     }
                     if (value) {
@@ -3955,12 +4004,7 @@ export default class extends Controller {
                                 : new Uint8Array(value));
                         totalBytes += chunk.byteLength;
                         if (totalBytes > 16384) {
-                            fetchController.abort();
-                            try {
-                                void Promise.resolve(reader.cancel()).catch(() => {});
-                            } catch {
-                                // ignore synchronous cancel errors
-                            }
+                            abortFetchAndReader();
                             throw new Error('Challenge response exceeded maximum allowed size.');
                         }
                         jsonText += decoder.decode(chunk, { stream: true });
@@ -4689,6 +4733,7 @@ export default class extends Controller {
             this._lastSolvedToken = '';
             this._turnstileFailed = false;
             this._turnstileMissingError = false;
+            this._turnstileInteractive = false;
             elRemoveClass(this.element, 'liveux-captcha--verified', 'liveux-captcha--turnstile-interactive');
             if (!this._preserveResetError && !this._hasActiveServerError) {
                 elRemoveClass(this.element, 'liveux-captcha--error');
@@ -4931,15 +4976,48 @@ export default class extends Controller {
         }
     }
 
+    #isDialogSubmission(submitter, form, elemProto) {
+        if (submitter) {
+            const subHasAttr = getUnclobberedMethod(submitter, 'hasAttribute', elemProto);
+            const subGetAttr = getUnclobberedMethod(submitter, 'getAttribute', elemProto);
+            if (subHasAttr ? subHasAttr.call(submitter, 'formmethod') : (subGetAttr && subGetAttr.call(submitter, 'formmethod') !== null)) {
+                const rawFormMethod = subGetAttr ? subGetAttr.call(submitter, 'formmethod') : null;
+                return typeof rawFormMethod === 'string' && rawFormMethod.trim().toLowerCase() === 'dialog';
+            }
+            if (!subHasAttr && !subGetAttr && typeof submitter.formMethod === 'string' && submitter.formMethod !== '') {
+                return submitter.formMethod.trim().toLowerCase() === 'dialog';
+            }
+        }
+        if (form) {
+            const formGetAttr = getUnclobberedMethod(form, 'getAttribute', elemProto);
+            const rawMethod = formGetAttr ? formGetAttr.call(form, 'method') : (typeof form.method === 'string' ? form.method : null);
+            return typeof rawMethod === 'string' && rawMethod.trim().toLowerCase() === 'dialog';
+        }
+        return false;
+    }
+
     #matchesSubmitterSemantics(original, candidate, elemProto) {
         if (!original || !candidate) {
             return false;
         }
         const origGetAttr = getUnclobberedMethod(original, 'getAttribute', elemProto);
+        const origHasAttr = getUnclobberedMethod(original, 'hasAttribute', elemProto);
         const candGetAttr = getUnclobberedMethod(candidate, 'getAttribute', elemProto);
         const candHasAttr = getUnclobberedMethod(candidate, 'hasAttribute', elemProto);
-        const readOrig = (attr) => String((origGetAttr ? origGetAttr.call(original, attr) : null) ?? '');
-        const readCand = (attr) => String((candGetAttr ? candGetAttr.call(candidate, attr) : null) ?? '');
+        const readOrigRaw = (attr) => {
+            if (origHasAttr && !origHasAttr.call(original, attr)) {
+                return null;
+            }
+            const val = origGetAttr ? origGetAttr.call(original, attr) : null;
+            return val === null || val === undefined ? null : String(val);
+        };
+        const readCandRaw = (attr) => {
+            if (candHasAttr && !candHasAttr.call(candidate, attr)) {
+                return null;
+            }
+            const val = candGetAttr ? candGetAttr.call(candidate, attr) : null;
+            return val === null || val === undefined ? null : String(val);
+        };
         if (
             candidate.formNoValidate === true
             || Boolean(candHasAttr && candHasAttr.call(candidate, 'formnovalidate'))
@@ -4947,18 +5025,22 @@ export default class extends Controller {
         ) {
             return false;
         }
-        const origType = typeof original.type === 'string' ? original.type.toLowerCase() : readOrig('type').toLowerCase();
-        const candType = typeof candidate.type === 'string' ? candidate.type.toLowerCase() : readCand('type').toLowerCase();
-        const origVal = typeof original.value === 'string' ? original.value : readOrig('value');
-        const candVal = typeof candidate.value === 'string' ? candidate.value : readCand('value');
+        const origType = typeof original.type === 'string' ? original.type.toLowerCase() : (readOrigRaw('type') ?? '').toLowerCase();
+        const candType = typeof candidate.type === 'string' ? candidate.type.toLowerCase() : (readCandRaw('type') ?? '').toLowerCase();
+        const origValAttr = readOrigRaw('value');
+        const candValAttr = readCandRaw('value');
+        const origVal = typeof original.value === 'string' ? original.value : (origValAttr ?? '');
+        const candVal = typeof candidate.value === 'string' ? candidate.value : (candValAttr ?? '');
+        const sameCaseInsensitiveNullable = (a, b) => (a === null || b === null ? a === b : a.toLowerCase() === b.toLowerCase());
         return (
             origType === candType
-            && readOrig('name') === readCand('name')
+            && (readOrigRaw('name') ?? '') === (readCandRaw('name') ?? '')
+            && (origValAttr !== null) === (candValAttr !== null)
             && origVal === candVal
-            && readOrig('formaction') === readCand('formaction')
-            && readOrig('formmethod').toLowerCase() === readCand('formmethod').toLowerCase()
-            && readOrig('formenctype').toLowerCase() === readCand('formenctype').toLowerCase()
-            && readOrig('formtarget') === readCand('formtarget')
+            && readOrigRaw('formaction') === readCandRaw('formaction')
+            && sameCaseInsensitiveNullable(readOrigRaw('formmethod'), readCandRaw('formmethod'))
+            && sameCaseInsensitiveNullable(readOrigRaw('formenctype'), readCandRaw('formenctype'))
+            && readOrigRaw('formtarget') === readCandRaw('formtarget')
         );
     }
 
@@ -5108,6 +5190,8 @@ export default class extends Controller {
         }
         this._turnstileFailed = true;
         this._turnstileMissingError = false;
+        this._turnstileInteractive = false;
+        this.#forceRevealBody();
         elRemoveClass(this.element, 'liveux-captcha--verified', 'liveux-captcha--turnstile-interactive');
         elAddClass(this.element, 'liveux-captcha--error');
         if (!this._preserveResetError && !this._hasActiveServerError) {
@@ -5132,6 +5216,27 @@ export default class extends Controller {
             return;
         }
         if (this.#isTurboPreview()) {
+            const previewGen = (this._mountGen = (this._mountGen || 0) + 1);
+            this._mountingTurnstile = false;
+            this._remountTurnstileQueued = false;
+            this._turnstileFailed = false;
+            this._turnstileMissingError = false;
+            this._turnstileInteractive = false;
+            const prevWidgetId = this._widgetId;
+            this._widgetId = null;
+            const turnstile = getTurnstileApi();
+            if (prevWidgetId !== null && turnstile && typeof turnstile.remove === 'function') {
+                try {
+                    turnstile.remove(prevWidgetId);
+                } catch {
+                    // ignore cleanup errors
+                }
+            }
+            elRemoveClass(this.element, 'liveux-captcha--verified', 'liveux-captcha--turnstile-interactive');
+            this.#setToken('');
+            if (!this._disconnected && !this._cachedForTurbo && this._mountGen === previewGen && this.hasTurnstileBoxTarget) {
+                this.turnstileBoxTarget.replaceChildren();
+            }
             this._deferredForTurboPreview = true;
             return;
         }
@@ -5140,6 +5245,7 @@ export default class extends Controller {
             return;
         }
         this._pendingMorphTurnstileReset = false;
+        this._turnstileInteractive = false;
         // Increment mount generation on every mount/remount so stale callbacks from replaced or removed widgets are ignored.
         const gen = (this._mountGen = (this._mountGen || 0) + 1);
         const resetSeq = this._resetSeq || 0;
@@ -5215,6 +5321,7 @@ export default class extends Controller {
 
             this._turnstileFailed = false;
             this._turnstileMissingError = false;
+            this._turnstileInteractive = false;
             elRemoveClass(this.element, 'liveux-captcha--verified', 'liveux-captcha--turnstile-interactive');
             if (!this._preserveResetError && !this._hasActiveServerError) {
                 elRemoveClass(this.element, 'liveux-captcha--error');
@@ -5236,6 +5343,7 @@ export default class extends Controller {
                     if (this._disconnected || this._mountGen !== gen) {
                         return;
                     }
+                    this._turnstileInteractive = false;
                     elRemoveClass(this.element, 'liveux-captcha--turnstile-interactive');
                     const cleanToken = (typeof token === 'string' && token.length > 0 && token.length <= 4096 && /^[\x21-\x7e]+$/.test(token))
                         ? token
@@ -5250,6 +5358,7 @@ export default class extends Controller {
                     if (this._disconnected || this._mountGen !== gen) {
                         return;
                     }
+                    this._turnstileInteractive = true;
                     this.#forceRevealBody();
                     elAddClass(this.element, 'liveux-captcha--turnstile-interactive');
                 },
@@ -5257,12 +5366,14 @@ export default class extends Controller {
                     if (this._disconnected || this._mountGen !== gen) {
                         return;
                     }
+                    this._turnstileInteractive = false;
                     elRemoveClass(this.element, 'liveux-captcha--turnstile-interactive');
                 },
                 'expired-callback': () => {
                     if (this._disconnected || this._mountGen !== gen) {
                         return;
                     }
+                    this._turnstileInteractive = false;
                     elRemoveClass(this.element, 'liveux-captcha--verified', 'liveux-captcha--turnstile-interactive');
                     this.#setToken('');
                     if (!this._disconnected && !this._cachedForTurbo && this._mountGen === gen && this.#resolvedProvider() === 'turnstile' && this.#hasTurnstileThemeDrifted()) {
@@ -5273,6 +5384,7 @@ export default class extends Controller {
                     if (this._disconnected || this._mountGen !== gen) {
                         return;
                     }
+                    this._turnstileInteractive = false;
                     elRemoveClass(this.element, 'liveux-captcha--verified', 'liveux-captcha--turnstile-interactive');
                     this.#setToken('');
                     if (!this._disconnected && !this._cachedForTurbo && this._mountGen === gen && this.#resolvedProvider() === 'turnstile' && this.#hasTurnstileThemeDrifted()) {
@@ -5285,6 +5397,8 @@ export default class extends Controller {
                     }
                     this._turnstileFailed = true;
                     this._turnstileMissingError = false;
+                    this._turnstileInteractive = false;
+                    this.#forceRevealBody();
                     elRemoveClass(this.element, 'liveux-captcha--verified', 'liveux-captcha--turnstile-interactive');
                     elAddClass(this.element, 'liveux-captcha--error');
                     this.#showMessage(this.turnstileErrorValue);

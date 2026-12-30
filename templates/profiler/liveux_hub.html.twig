@@ -20,52 +20,54 @@
             {% endif %}
         {% endfor %}
 
-        {% set status_color = has_error ? 'red' : (has_warning ? 'yellow' : (has_success ? 'green' : '')) %}
+        {% if active_panels is not empty %}
+            {% set status_color = has_error ? 'red' : (has_warning ? 'yellow' : (has_success ? 'green' : '')) %}
 
-        {% set icon %}
-            {{ block('liveux_hub_svg') }}
-            <span class="sf-toolbar-value">{{ active_panels|length }}</span>
-            <span class="sf-toolbar-label">LiveUX</span>
-        {% endset %}
+            {% set icon %}
+                {{ block('liveux_hub_svg') }}
+                <span class="sf-toolbar-value">{{ active_panels|length }}</span>
+                <span class="sf-toolbar-label">LiveUX</span>
+            {% endset %}
 
-        {% set text %}
-            <div class="sf-toolbar-info-piece">
-                <b>LiveUX Ecosystem</b>
-                <span class="sf-toolbar-status">{{ active_panels|length }} {{ active_panels|length == 1 ? 'bundle' : 'bundles' }}</span>
-            </div>
-
-            {% set resolved_token = (token is defined and token is not null and token != '') ? token : (profile.token|default(null)) %}
-            {% for item in active_panels %}
-                <div class="sf-toolbar-info-group">
-                    <div class="sf-toolbar-info-piece">
-                        <b>
-                            {% if profiler_url is defined and profiler_url and resolved_token is not null and resolved_token != '' %}
-                                <a href="{{ url('_profiler', { token: resolved_token, panel: 'liveux', liveux_tab: item.panel.id }) }}">
-                                    {{ item.summary.label }}{% if item.summary.version is not null and item.summary.version != '' %} <small>v{{ item.summary.version }}</small>{% endif %}
-                                </a>
-                            {% else %}
-                                {{ item.summary.label }}{% if item.summary.version is not null and item.summary.version != '' %} <small>v{{ item.summary.version }}</small>{% endif %}
-                            {% endif %}
-                        </b>
-                        <span>
-                            {% if item.summary.badge is not null %}
-                                <span class="sf-toolbar-status {{ item.summary.status == 'error' ? 'sf-toolbar-status-red' : (item.summary.status == 'warning' ? 'sf-toolbar-status-yellow' : (item.summary.status == 'success' ? 'sf-toolbar-status-green' : '')) }}">{{ item.summary.badge }}</span>
-                            {% else %}
-                                <span class="sf-toolbar-status">OK</span>
-                            {% endif %}
-                        </span>
-                    </div>
-                    {% for metric in item.summary.metrics %}
-                        <div class="sf-toolbar-info-piece">
-                            <b>{{ metric.label }}</b>
-                            <span class="{{ metric.status is defined and metric.status ? 'sf-toolbar-status sf-toolbar-status-' ~ metric.status : '' }}">{{ metric.value }}</span>
-                        </div>
-                    {% endfor %}
+            {% set text %}
+                <div class="sf-toolbar-info-piece">
+                    <b>LiveUX Ecosystem</b>
+                    <span class="sf-toolbar-status">{{ active_panels|length }} {{ active_panels|length == 1 ? 'bundle' : 'bundles' }}</span>
                 </div>
-            {% endfor %}
-        {% endset %}
 
-        {{ include('@WebProfiler/Profiler/toolbar_item.html.twig', { link: profiler_url|default(false), status: status_color }) }}
+                {% set resolved_token = (token is defined and token is not null and token != '') ? token : (profile.token|default(null)) %}
+                {% for item in active_panels %}
+                    <div class="sf-toolbar-info-group">
+                        <div class="sf-toolbar-info-piece">
+                            <b>
+                                {% if profiler_url is defined and profiler_url and resolved_token is not null and resolved_token != '' %}
+                                    <a href="{{ url('_profiler', { token: resolved_token, panel: 'liveux', liveux_tab: item.panel.id }) }}">
+                                        {{ item.summary.label }}{% if item.summary.version is not null and item.summary.version != '' %} <small>v{{ item.summary.version }}</small>{% endif %}
+                                    </a>
+                                {% else %}
+                                    {{ item.summary.label }}{% if item.summary.version is not null and item.summary.version != '' %} <small>v{{ item.summary.version }}</small>{% endif %}
+                                {% endif %}
+                            </b>
+                            <span>
+                                {% if item.summary.badge is not null %}
+                                    <span class="sf-toolbar-status {{ item.summary.status == 'error' ? 'sf-toolbar-status-red' : (item.summary.status == 'warning' ? 'sf-toolbar-status-yellow' : (item.summary.status == 'success' ? 'sf-toolbar-status-green' : '')) }}">{{ item.summary.badge }}</span>
+                                {% else %}
+                                    <span class="sf-toolbar-status">OK</span>
+                                {% endif %}
+                            </span>
+                        </div>
+                        {% for metric in item.summary.metrics %}
+                            <div class="sf-toolbar-info-piece">
+                                <b>{{ metric.label }}</b>
+                                <span class="{{ metric.status is defined and metric.status ? 'sf-toolbar-status sf-toolbar-status-' ~ metric.status : '' }}">{{ metric.value }}</span>
+                            </div>
+                        {% endfor %}
+                    </div>
+                {% endfor %}
+            {% endset %}
+
+            {{ include('@WebProfiler/Profiler/toolbar_item.html.twig', { link: profiler_url|default(false), status: status_color }) }}
+        {% endif %}
     {% endif %}
 {% endblock %}
 
@@ -132,7 +134,7 @@
                     </h3>
                     <div class="tab-content">
                         {% set mapped_template = (templates is defined and attribute(templates, item.panel.id) is defined) ? attribute(templates, item.panel.id) : item.panel.template %}
-                        {% set panel_template = mapped_template ends with '.twig' ? mapped_template : mapped_template ~ '.html.twig' %}
+                        {% set panel_template = mapped_template.templateName is defined ? mapped_template : (mapped_template ends with '.twig' ? mapped_template : mapped_template ~ '.html.twig') %}
                         {% with { collector: item.collector } %}
                             {% if block('panel', panel_template) is defined %}{{ block('panel', panel_template) }}{% endif %}
                         {% endwith %}

@@ -70,8 +70,11 @@ final readonly class AltchaService
      */
     public function __debugInfo(): array
     {
-        $info = (array) $this;
-        $info["\0" . self::class . "\0derivedHmacKey"] = $this->hasValidSecret ? '[REDACTED]' : '';
+        /** @var array<string, mixed> $info */
+        $info = get_mangled_object_vars($this);
+        $hasValidKey = "\0" . self::class . "\0hasValidSecret";
+        $hmacKey = "\0" . self::class . "\0derivedHmacKey";
+        $info[$hmacKey] = (($info[$hasValidKey] ?? false) === true || ($info[$hmacKey] ?? '') !== '') ? '[REDACTED]' : '';
 
         return $info;
     }
@@ -87,7 +90,7 @@ final readonly class AltchaService
     /**
      * @param array<string, mixed> $data
      */
-    public function __unserialize(array $data): void
+    public function __unserialize(#[\SensitiveParameter] array $data): void
     {
         throw new \BadMethodCallException('Cannot unserialize ' . self::class);
     }

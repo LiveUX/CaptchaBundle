@@ -85,7 +85,7 @@ final readonly class CaptchaSettings implements \JsonSerializable
      */
     public static function castForVarDumper(self $settings, array $a): array
     {
-        if ($settings->turnstileSecretKey !== null) {
+        if (($a['turnstileSecretKey'] ?? null) !== null) {
             $a['turnstileSecretKey'] = '[REDACTED]';
         }
         foreach (array_keys($a) as $key) {
@@ -134,13 +134,15 @@ final readonly class CaptchaSettings implements \JsonSerializable
      */
     public function __debugInfo(): array
     {
+        $raw = get_mangled_object_vars($this);
+
         return [
-            'provider' => $this->provider,
-            'altchaDifficulty' => $this->altchaDifficulty,
-            'enabledForms' => $this->enabledForms,
-            'honeypotEnabled' => $this->honeypotEnabled,
-            'turnstileSiteKey' => $this->turnstileSiteKey,
-            'turnstileSecretKey' => $this->turnstileSecretKey !== null ? '[REDACTED]' : null,
+            'provider' => $raw['provider'] ?? CaptchaProvider::DISABLED,
+            'altchaDifficulty' => $raw['altchaDifficulty'] ?? 20000,
+            'enabledForms' => $raw['enabledForms'] ?? [],
+            'honeypotEnabled' => $raw['honeypotEnabled'] ?? true,
+            'turnstileSiteKey' => $raw['turnstileSiteKey'] ?? null,
+            'turnstileSecretKey' => ($raw['turnstileSecretKey'] ?? null) !== null ? '[REDACTED]' : null,
         ];
     }
 
@@ -184,12 +186,14 @@ final readonly class CaptchaSettings implements \JsonSerializable
     /**
      * @param array<string, mixed> $data
      */
-    public function __unserialize(array $data): void
+    public function __unserialize(#[\SensitiveParameter] array $data): void
     {
+        self::registerVarDumperCaster();
+
         $rawProvider = $data['provider'] ?? null;
-        $this->provider = ($rawProvider instanceof CaptchaProvider || is_string($rawProvider) || $rawProvider === null)
-            ? self::resolveProvider($rawProvider)
-            : CaptchaProvider::DISABLED;
+        $this->provider = $rawProvider instanceof CaptchaProvider
+            ? $rawProvider
+            : (is_string($rawProvider) ? (CaptchaProvider::tryFrom(strtolower(trim($rawProvider))) ?? CaptchaProvider::DISABLED) : CaptchaProvider::DISABLED);
 
         $rawSiteKey = $data['turnstileSiteKey'] ?? null;
         $cleanSiteKey = is_string($rawSiteKey) ? trim($rawSiteKey) : '';
@@ -210,8 +214,6 @@ final readonly class CaptchaSettings implements \JsonSerializable
 
         $rawHoneypot = $data['honeypotEnabled'] ?? true;
         $this->honeypotEnabled = is_bool($rawHoneypot) ? $rawHoneypot : true;
-
-        self::registerVarDumperCaster();
     }
 
     private static function resolveProvider(CaptchaProvider|string|null $provider): CaptchaProvider

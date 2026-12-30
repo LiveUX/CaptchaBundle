@@ -554,14 +554,59 @@ final class DoctorAndHelpersTest extends TestCase
             honeypotField: null,
         );
         $nullFieldsTester = new CommandTester($nullFieldsDoctor);
-        $nullFieldsTester->execute(['--skip-self-test' => true]);
+        self::assertSame(Command::SUCCESS, $nullFieldsTester->execute(['--skip-self-test' => true]));
         $nullFieldsDisplay = $nullFieldsTester->getDisplay();
         self::assertStringNotContainsString("\x1b[31m", $nullFieldsDisplay, 'DoctorCommand must strip ANSI escape characters from displayed route keys.');
         self::assertStringNotContainsString('optional_unset_route', $nullFieldsDisplay, 'Null login_routes entries must be skipped.');
 
-        // CaptchaExtension::extractLabelClass handles 5000 leading spaces before comment/nested label without backtracking slowdown
+        // DoctorCommand escapes Symfony Console tags (<href=...>, <fg=...>) in dynamic values on decorated terminals
+        $oscDoctor = new DoctorCommand(
+            settingsProvider: new StaticCaptchaSettingsProvider(new CaptchaSettings(
+                provider: CaptchaProvider::DISABLED,
+                enabledForms: ['login'],
+            )),
+            altchaService: $altcha,
+            loginRoutes: ['/<href=https://evil.example>ClickMe</>' => 'login'],
+        );
+        $oscTester = new CommandTester($oscDoctor);
+        self::assertSame(Command::SUCCESS, $oscTester->execute(['--skip-self-test' => true], ['decorated' => true]));
+        $oscDisplay = $oscTester->getDisplay();
+        self::assertStringContainsString('<href=https://evil.example>ClickMe</>', $oscDisplay);
+        self::assertStringNotContainsString("\x1b]8;;https://evil.example", $oscDisplay, 'DoctorCommand must escape Symfony Console <href=...> OSC-8 hyperlink tags.');
+
+        // Empty MissingMandatoryParametersException (missing === []) must fail doctor instead of claiming _locale-only prefix
+        $emptyMissingUrlGen = new class implements UrlGeneratorInterface {
+            public function setContext(\Symfony\Component\Routing\RequestContext $context): void
+            {
+            }
+
+            public function getContext(): \Symfony\Component\Routing\RequestContext
+            {
+                return new \Symfony\Component\Routing\RequestContext();
+            }
+
+            /**
+             * @param array<string, mixed> $parameters
+             */
+            public function generate(string $name, array $parameters = [], int $referenceType = self::ABSOLUTE_PATH): string
+            {
+                throw new MissingMandatoryParametersException($name, []);
+            }
+        };
+        $emptyMissingDoctor = new DoctorCommand(
+            settingsProvider: $settingsProvider,
+            altchaService: $altcha,
+            urlGenerator: $emptyMissingUrlGen,
+            inlineChallenge: false,
+        );
+        $emptyMissingTester = new CommandTester($emptyMissingDoctor);
+        self::assertSame(Command::FAILURE, $emptyMissingTester->execute(['--skip-self-test' => true]));
+
+        // CaptchaExtension::extractLabelClass handles 5000 leading spaces, inner comments, and <label> substrings inside preceding tag attributes
         $ext = new CaptchaExtension($settingsProvider);
         $nestedHtml = str_repeat(' ', 5000) . '<!-- comment --><div><label class="form-label required" for="x">Check</label></div>';
         self::assertSame('form-label required', $ext->extractLabelClass($nestedHtml));
+        $trickyHtml = '<div><!-- <label class="comment-wrong"> --><span data-tpl="<label class=\'attr-wrong\'>"></span><label class="real-label-cls">Hi</label></div>';
+        self::assertSame('real-label-cls', $ext->extractLabelClass($trickyHtml));
     }
 }

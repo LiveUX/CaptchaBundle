@@ -2060,6 +2060,20 @@
           }
           const replayKey = `turnstile:${seq}:${token}`;
           if (state.replayEnabled && state.usedSignatures.has(replayKey)) {
+            if (overrideToken === null) {
+              $('captchaTokenInput').value = '';
+              $('payloadPreview').style.display = 'none';
+              $('payloadPreview').textContent = '';
+              const tsRoot = $('turnstileRoot');
+              if (tsRoot) {
+                tsRoot.classList.remove('liveux-captcha--verified', 'liveux-captcha--turnstile-interactive');
+                tsRoot.classList.add('liveux-captcha--error');
+              }
+              const tsApi = getTurnstileGlobal();
+              if (state.turnstileWidgetId !== null && tsApi && typeof tsApi.reset === 'function') {
+                try { tsApi.reset(state.turnstileWidgetId); } catch {}
+              }
+            }
             showAlert('err', t('alertReplay'));
             addLog(false, overrideScope, 'turnstile', 'replay_blocked', 'Cloudflare Turnstile token already spent', dt);
             return;

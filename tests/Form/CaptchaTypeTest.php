@@ -5751,6 +5751,7 @@ final class CaptchaTypeTest extends TestCase
                 ->getForm();
             $tsForm->submit(['captcha' => 'dummy_turnstile_token_12345']);
             self::assertFalse($tsForm->isValid());
+            self::assertSame(1, $tsMock->getRequestsCount(), 'Turnstile verification must execute with remoteIp=null rather than crashing on ConflictingHeadersException.');
         } finally {
             Request::setTrustedProxies($prevProxies, $prevHeaders);
         }
@@ -5770,6 +5771,114 @@ final class CaptchaTypeTest extends TestCase
         self::assertNull($probe->getLabelId());
         self::assertSame('valid_lbl_id', $probe->useLabelId("  valid_lbl_id\t"));
         self::assertSame('valid_lbl_id', $probe->getLabelId());
+        self::assertSame('', $probe->useLabelId(''));
+        self::assertNull($probe->getLabelId(), 'Empty useLabelId("") must clear any previously stored label ID.');
+
+        // 7a. PATCH (clearMissing=false) on a non-inherit_data child subform with explicit 'data' (data_locked=true) adding CaptchaType in PRE_SET_DATA must fail closed when omitted
+        $lockedSubType = new class extends \Symfony\Component\Form\AbstractType {
+            public function buildForm(\Symfony\Component\Form\FormBuilderInterface $builder, array $options): void
+            {
+                $builder->add('note', TextType::class, ['required' => false]);
+                $builder->addEventListener(\Symfony\Component\Form\FormEvents::PRE_SET_DATA, static function (\Symfony\Component\Form\FormEvent $event): void {
+                    $event->getForm()->add('captcha', CaptchaType::class, ['form_code' => 'contact']);
+                });
+            }
+        };
+        $patchHardeningFactory = Forms::createFormFactoryBuilder()
+            ->addExtension(new PreloadedExtension([new CaptchaType($verifier, $stack), $lockedSubType], [FormType::class => [$ext]]))
+            ->getFormFactory();
+        $lockedPatchForm = $patchHardeningFactory->createBuilder(FormType::class)
+            ->add('title', TextType::class, ['required' => false])
+            ->add('security', $lockedSubType::class, [
+                'mapped' => false,
+                'data' => ['note' => 'locked-default'],
+            ])
+            ->getForm();
+        $lockedPatchForm->submit(['title' => 'Edited'], false);
+        self::assertFalse($lockedPatchForm->isValid(), 'PATCH omitting a data_locked child subform that adds CaptchaType in PRE_SET_DATA must fail closed.');
+
+        // 7b. PATCH (clearMissing=false) omitting a nullable data_class child subform containing CaptchaType must keep $order->billingAddress === null
+        $addressSubType = new class extends \Symfony\Component\Form\AbstractType {
+            public function buildForm(\Symfony\Component\Form\FormBuilderInterface $builder, array $options): void
+            {
+                $builder
+                    ->add('city', TextType::class, ['required' => false])
+                    ->add('captcha', CaptchaType::class, ['form_code' => 'contact']);
+            }
+
+            public function configureOptions(\Symfony\Component\OptionsResolver\OptionsResolver $resolver): void
+            {
+                $resolver->setDefaults([
+                    'data_class' => CaptchaTestNullableAddressStub::class,
+                ]);
+            }
+        };
+        $nullablePatchFactory = Forms::createFormFactoryBuilder()
+            ->addExtension(new PreloadedExtension([new CaptchaType($verifier, $stack), $addressSubType], [FormType::class => [$ext]]))
+            ->getFormFactory();
+
+        $orderWithoutToken = new CaptchaTestOrderWithNullableAddressStub();
+        $nullAddrInvalidForm = $nullablePatchFactory->createBuilder(FormType::class, $orderWithoutToken, [
+            'data_class' => CaptchaTestOrderWithNullableAddressStub::class,
+        ])
+            ->add('reference', TextType::class, ['required' => false])
+            ->add('billingAddress', $addressSubType::class, ['required' => false])
+            ->getForm();
+        $nullAddrInvalidForm->submit(['reference' => 'ORD-1'], false);
+        self::assertFalse($nullAddrInvalidForm->isValid(), 'Omitted nullable data_class subform with active CaptchaType must still enforce CAPTCHA on PATCH.');
+        self::assertNull($orderWithoutToken->billingAddress, 'Failed PATCH must leave omitted nullable data_class property null.');
+
+        $validPatchTok = $this->solveChallenge($altcha->createChallenge(10, 'contact'));
+        self::assertNotNull($validPatchTok);
+        $validPatchReq = Request::create('/orders/1', 'PATCH', ['_captcha_token' => $validPatchTok]);
+        $stack->push($validPatchReq);
+        try {
+            $orderWithValidToken = new CaptchaTestOrderWithNullableAddressStub();
+            $nullAddrValidForm = $nullablePatchFactory->createBuilder(FormType::class, $orderWithValidToken, [
+                'data_class' => CaptchaTestOrderWithNullableAddressStub::class,
+            ])
+                ->add('reference', TextType::class, ['required' => false])
+                ->add('billingAddress', $addressSubType::class, ['required' => false])
+                ->getForm();
+            $nullAddrValidForm->submit(['reference' => 'ORD-2'], false);
+            self::assertTrue($nullAddrValidForm->isValid(), 'PATCH with valid request _captcha_token must pass.');
+            self::assertSame('ORD-2', $orderWithValidToken->reference);
+            self::assertNull($orderWithValidToken->billingAddress, 'Omitted nullable data_class subform must stay null instead of instantiating an empty object on PATCH.');
+        } finally {
+            $stack->pop();
+        }
+
+        // Also verify provider=DISABLED skips synthesizing omitted subforms altogether and keeps $order->billingAddress === null
+        $disabledVerifier = new CaptchaVerifier(
+            new StaticCaptchaSettingsProvider(new CaptchaSettings(provider: CaptchaProvider::DISABLED, honeypotEnabled: false)),
+            $altcha,
+            new TurnstileService(new MockHttpClient()),
+        );
+        $disabledExt = new CaptchaFormTypeExtension(requestStack: $stack, captchaVerifier: $disabledVerifier);
+        $disabledPatchFactory = Forms::createFormFactoryBuilder()
+            ->addExtension(new PreloadedExtension([new CaptchaType($disabledVerifier, $stack), $addressSubType], [FormType::class => [$disabledExt]]))
+            ->getFormFactory();
+        $orderDisabled = new CaptchaTestOrderWithNullableAddressStub();
+        $disabledAddrForm = $disabledPatchFactory->createBuilder(FormType::class, $orderDisabled, [
+            'data_class' => CaptchaTestOrderWithNullableAddressStub::class,
+        ])
+            ->add('reference', TextType::class, ['required' => false])
+            ->add('billingAddress', $addressSubType::class, ['required' => false])
+            ->getForm();
+        $disabledAddrForm->submit(['reference' => 'ORD-DISABLED'], false);
+        self::assertTrue($disabledAddrForm->isValid());
+        self::assertNull($orderDisabled->billingAddress);
+
+        // 7c. CaptchaFormTypeExtension::reset() clears transient static WeakMaps and drains any active delete_empty markers
+        $ext->reset();
+        $capturedStateRef = new \ReflectionProperty(CaptchaFormTypeExtension::class, 'capturedRootState');
+        self::assertNull($capturedStateRef->getValue());
+
+        // 7d. Form theme honors label_attr.id=false, clears probe labelId on label=false, and avoids duplicate col-form-label
+        $formThemeSource = (string) file_get_contents(\dirname(__DIR__, 2) . '/templates/form/captcha_widget.html.twig');
+        self::assertStringContainsString('label_attr.id is same as(false)', $formThemeSource);
+        self::assertStringContainsString("captcha_live_form.useLabelId('')", $formThemeSource);
+        self::assertStringContainsString('errors: has_b4_errors ? [] : errors', $formThemeSource);
     }
 
     /**
@@ -5832,4 +5941,15 @@ final class ShadowedConcreteLiveFormComponentStub extends AbstractBaseLiveFormCo
     {
         return $this->form;
     }
+}
+
+final class CaptchaTestNullableAddressStub
+{
+    public ?string $city = null;
+}
+
+final class CaptchaTestOrderWithNullableAddressStub
+{
+    public ?string $reference = null;
+    public ?CaptchaTestNullableAddressStub $billingAddress = null;
 }

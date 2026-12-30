@@ -389,7 +389,7 @@ final readonly class TurnstileService
     /**
      * @param array<string, mixed> $data
      */
-    public function __unserialize(array $data): void
+    public function __unserialize(#[\SensitiveParameter] array $data): void
     {
         throw new \BadMethodCallException('Cannot unserialize ' . self::class);
     }
@@ -406,18 +406,23 @@ final readonly class TurnstileService
         #[\SensitiveParameter]
         string $token = '',
     ): string {
-        $boundedMessage = strlen($message) > 65536 ? substr($message, 0, 65536) : $message;
-        $redacted = LogSanitizer::redactCredentials(LogSanitizer::stripControlChars($boundedMessage));
+        $redacted = LogSanitizer::redactCredentials(LogSanitizer::stripControlChars($message));
         $candidates = [];
         if ($secret !== '') {
-            $candidates[] = $secret;
+            $candidates[] = ['value' => $secret, 'minNormalizedLen' => 1];
         }
         // Skip short (<6 byte) client tokens so 1-character inputs like "@" or "e" cannot corrupt delimiters or diagnostic prose.
         if (strlen($token) >= 6) {
-            $candidates[] = $token;
+            $candidates[] = ['value' => $token, 'minNormalizedLen' => 6];
         }
-        foreach ($candidates as $sensitive) {
-            foreach (array_unique([$sensitive, rawurlencode($sensitive), urlencode($sensitive)]) as $variant) {
+        foreach ($candidates as $candidate) {
+            $sensitive = $candidate['value'];
+            $normalizedSensitive = LogSanitizer::stripControlChars($sensitive);
+            $rawVariants = [$sensitive, rawurlencode($sensitive), urlencode($sensitive)];
+            if (strlen($normalizedSensitive) >= $candidate['minNormalizedLen']) {
+                $rawVariants[] = $normalizedSensitive;
+            }
+            foreach (array_unique($rawVariants) as $variant) {
                 if (!str_contains($redacted, $variant)) {
                     continue;
                 }

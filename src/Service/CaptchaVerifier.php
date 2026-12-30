@@ -580,7 +580,7 @@ final readonly class CaptchaVerifier
             }
             $trimmedLength = trim($rawLength, " \t");
             $normalizedLength = ltrim($trimmedLength, '0');
-            if ($trimmedLength === '' || !ctype_digit($trimmedLength)) {
+            if ($trimmedLength === '' || preg_match('/^\d+\z/', $trimmedLength) !== 1) {
                 return ['valid' => false, 'oversized' => false];
             }
             $canonicalLength = $normalizedLength === '' ? '0' : $normalizedLength;
@@ -651,7 +651,8 @@ final readonly class CaptchaVerifier
             $offset += strlen($matches[0]);
         }
 
-        return $boundary ?? '';
+        // RFC 2046 Section 5.1.1 limits multipart boundaries to 1..70 characters; cap at 256 bytes so preg_match() compilation never overflows.
+        return ($boundary !== null && strlen($boundary) <= 256) ? $boundary : '';
     }
 
     /**

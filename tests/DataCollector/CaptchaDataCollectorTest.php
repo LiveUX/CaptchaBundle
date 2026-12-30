@@ -500,5 +500,20 @@ final class CaptchaDataCollectorTest extends TestCase
             'templates' => ['liveux_captcha' => 'profiler/captcha.html.twig'],
         ]);
         self::assertStringContainsString('token=fallback-profile-tok-42', $toolbarHtml);
+
+        // liveux_hub.html.twig accepts Twig\TemplateWrapper instances in `templates` (Symfony WebProfilerController) and hides toolbar when active_panels is empty
+        $hubWrapperPanelHtml = $hubTwig->load('profiler/liveux_hub.html.twig')->renderBlock('panel', [
+            'profile' => $hubProfile,
+            'collector' => $hubCollector,
+            'templates' => ['liveux_captcha' => $hubTwig->load('profiler/captcha.html.twig')],
+        ]);
+        self::assertStringContainsString('LiveUX CaptchaBundle', $hubWrapperPanelHtml);
+
+        $emptyActiveToolbar = $hubTwig->load('profiler/liveux_hub.html.twig')->renderBlock('toolbar', [
+            'profile' => $hubProfile,
+            'collector' => $hubCollector,
+            'templates' => ['other_collector' => 'profiler/other.html.twig'],
+        ]);
+        self::assertSame('', trim($emptyActiveToolbar), 'Hub toolbar must render empty when all tagged sub-collectors are inactive in templates.');
     }
 }

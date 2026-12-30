@@ -13,6 +13,7 @@ use LiveUX\CaptchaBundle\Service\AltchaService;
 use LiveUX\CaptchaBundle\Service\TurnstileService;
 use Symfony\Component\Console\Attribute\AsCommand;
 use Symfony\Component\Console\Command\Command;
+use Symfony\Component\Console\Formatter\OutputFormatter;
 use Symfony\Component\Console\Input\InputInterface;
 use Symfony\Component\Console\Input\InputOption;
 use Symfony\Component\Console\Output\OutputInterface;
@@ -79,7 +80,7 @@ final class DoctorCommand extends Command
             if ($cleanRoute === '') {
                 continue;
             }
-            if (ctype_digit($cleanRoute)) {
+            if (preg_match('/^\d+\z/', $cleanRoute) === 1) {
                 $invalidRouteKeys[] = $cleanRoute;
                 continue;
             }
@@ -131,13 +132,17 @@ final class DoctorCommand extends Command
                 $routeMounted = true;
             } catch (RouteNotFoundException) {
             } catch (MissingMandatoryParametersException $e) {
-                $missingNonLocale = array_values(array_diff($e->getMissingParameters(), ['_locale']));
+                $missingParams = $e->getMissingParameters();
+                $missingNonLocale = array_values(array_diff($missingParams, ['_locale']));
                 $routeMounted = true;
-                if ($missingNonLocale === []) {
+                if ($missingParams !== [] && $missingNonLocale === []) {
                     $challengeRoute = 'mounted (parameterized route prefix)';
-                } else {
-                    $challengeRoute = sprintf('mounted (missing mandatory parameters: %s)', implode(', ', $missingNonLocale));
+                } elseif ($missingNonLocale !== []) {
+                    $challengeRoute = sprintf('mounted (missing mandatory parameters: %s)', implode(', ', array_map(static fn (string $p): string => LogSanitizer::stripControlChars($p, ''), $missingNonLocale)));
                     $routeGenerationError = LogSanitizer::sanitizeException($e);
+                } else {
+                    $routeGenerationError = LogSanitizer::sanitizeException($e);
+                    $challengeRoute = sprintf('mounted (missing mandatory parameters: %s)', $routeGenerationError);
                 }
             } catch (ExceptionInterface $e) {
                 $sanitizedRouteErr = LogSanitizer::sanitizeException($e);
@@ -151,20 +156,27 @@ final class DoctorCommand extends Command
 
         $resolvedHostnames = $this->turnstileService?->getAllowedHostnames() ?? [];
 
+        $protectedFormsDisplay = $settings->enabledForms !== []
+            ? implode(', ', array_map(static fn (string $f): string => LogSanitizer::sanitizeFormCode($f), $settings->enabledForms))
+            : '(none)';
+        $loginRoutesDisplay = $this->loginRoutes !== []
+            ? implode(', ', array_map(static fn (array $entry): string => sprintf('%s -> %s', LogSanitizer::stripControlChars($entry['route'], ''), $entry['formCode'] !== '' ? LogSanitizer::sanitizeFormCode($entry['formCode']) : '(empty)'), $this->loginRoutes))
+            : '(none)';
+
         $io->definitionList(
-            ['Settings Provider' => $this->settingsProvider::class],
-            ['Configured Provider' => $settings->provider->value],
-            ['Effective Provider' => $effective->value . ($lockoutFallback ? ' (lockout fallback active)' : '')],
+            ['Settings Provider' => OutputFormatter::escape($this->settingsProvider::class)],
+            ['Configured Provider' => OutputFormatter::escape($settings->provider->value)],
+            ['Effective Provider' => OutputFormatter::escape($effective->value . ($lockoutFallback ? ' (lockout fallback active)' : ''))],
             ['Honeypot Trap' => $settings->honeypotEnabled ? 'enabled' : 'disabled'],
             ['ALTCHA Inline Challenge' => $this->inlineChallenge ? 'enabled (0 extra HTTP requests)' : 'disabled (endpoint mode)'],
             ['ALTCHA Difficulty' => (string) $settings->altchaDifficulty],
-            ['ALTCHA Challenge Route' => $challengeRoute],
+            ['ALTCHA Challenge Route' => OutputFormatter::escape($challengeRoute)],
             ['ALTCHA Replay Lock' => $this->altchaService->hasReplayLock() ? 'configured' : 'not configured (optional symfony/lock)'],
             ['Challenge Rate Limiter' => $this->hasRateLimiter ? 'configured' : 'not configured'],
-            ['Turnstile Hostnames' => $resolvedHostnames !== [] ? implode(', ', $resolvedHostnames) : 'unrestricted'],
-            ['Widget Default Mode / Skin' => sprintf('%s / %s', $this->defaultMode, $this->defaultSkin)],
-            ['Protected Forms' => $settings->enabledForms !== [] ? implode(', ', array_map(static fn (string $f): string => LogSanitizer::sanitizeFormCode($f), $settings->enabledForms)) : '(none)'],
-            ['Login Routes' => $this->loginRoutes !== [] ? implode(', ', array_map(static fn (array $entry): string => sprintf('%s -> %s', LogSanitizer::stripControlChars($entry['route'], ''), $entry['formCode'] !== '' ? LogSanitizer::sanitizeFormCode($entry['formCode']) : '(empty)'), $this->loginRoutes)) : '(none)'],
+            ['Turnstile Hostnames' => OutputFormatter::escape($resolvedHostnames !== [] ? implode(', ', $resolvedHostnames) : 'unrestricted')],
+            ['Widget Default Mode / Skin' => OutputFormatter::escape(sprintf('%s / %s', LogSanitizer::stripControlChars($this->defaultMode, ''), LogSanitizer::stripControlChars($this->defaultSkin, '')))],
+            ['Protected Forms' => OutputFormatter::escape($protectedFormsDisplay)],
+            ['Login Routes' => OutputFormatter::escape($loginRoutesDisplay)],
         );
 
         $hasError = false;

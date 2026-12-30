@@ -422,28 +422,28 @@
     display: flex;
 }
 
-.liveux-captcha--mode-invisible .liveux-captcha__turnstile-loading {
+.liveux-captcha.liveux-captcha--mode-invisible .liveux-captcha__turnstile-loading {
     display: none;
 }
 
-.liveux-captcha--mode-invisible:not(.liveux-captcha--error, .liveux-captcha--turnstile-interactive) .liveux-captcha__turnstile,
-.liveux-captcha--mode-invisible.liveux-captcha--error:not(.liveux-captcha--turnstile-interactive) .liveux-captcha__turnstile:not(:has(.liveux-captcha__turnstile-error)) {
+.liveux-captcha.liveux-captcha--mode-invisible:not(.liveux-captcha--error, .liveux-captcha--turnstile-interactive) .liveux-captcha__turnstile,
+.liveux-captcha.liveux-captcha--mode-invisible.liveux-captcha--error:not(.liveux-captcha--turnstile-interactive) .liveux-captcha__turnstile:not(:has(.liveux-captcha__turnstile-error)) {
     min-height: 0;
     padding: 0;
     border-width: 0;
     background: transparent;
 }
 
-.liveux-captcha--mode-invisible.liveux-captcha--error:not(.liveux-captcha--turnstile-interactive) .liveux-captcha__turnstile:has(.liveux-captcha__turnstile-error) {
+.liveux-captcha.liveux-captcha--mode-invisible.liveux-captcha--error:not(.liveux-captcha--turnstile-interactive) .liveux-captcha__turnstile:has(.liveux-captcha__turnstile-error) {
     min-height: 0;
 }
 
 /* States */
-.liveux-captcha.liveux-captcha--loading .liveux-captcha__altcha {
+.liveux-captcha.liveux-captcha--loading .liveux-captcha__altcha:not(:disabled) {
     cursor: wait;
 }
 
-.liveux-captcha.liveux-captcha--verified .liveux-captcha__altcha {
+.liveux-captcha.liveux-captcha--verified .liveux-captcha__altcha:not(:disabled) {
     cursor: default;
 }
 
@@ -531,11 +531,6 @@
         color: HighlightText;
     }
 
-    .liveux-captcha .liveux-captcha__altcha:disabled {
-        border-color: GrayText;
-        color: GrayText;
-    }
-
     .liveux-captcha.liveux-captcha--verified .liveux-captcha__altcha,
     .liveux-captcha.liveux-captcha--verified .liveux-captcha__turnstile {
         border-color: Highlight;
@@ -545,6 +540,11 @@
     .liveux-captcha.liveux-captcha--error .liveux-captcha__turnstile {
         border-color: Mark;
         border-style: dashed;
+    }
+
+    .liveux-captcha .liveux-captcha__altcha:disabled {
+        border-color: GrayText;
+        color: GrayText;
     }
 
     .liveux-captcha .liveux-captcha__altcha:focus-visible {

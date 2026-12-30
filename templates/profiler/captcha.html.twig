@@ -1,7 +1,7 @@
 {% extends '@WebProfiler/Profiler/layout.html.twig' %}
 
 {% block toolbar %}
-    {% set liveux_hub_active = templates is defined ? (templates.liveux is defined) : (profile is defined and profile and profile.hasCollector('liveux')) %}
+    {% set liveux_hub_active = (profile is defined and profile) ? (profile.hasCollector('liveux') and (templates is not defined or templates.liveux is defined)) : (templates is defined and templates.liveux is defined) %}
     {% if not liveux_hub_active and collector is defined and collector %}
         {% set status_color = collector.failedCount > 0 ? 'red' : ((collector.lockoutFallback or collector.settingsError is not null) ? 'yellow' : (collector.passedCount > 0 ? 'green' : '')) %}
 
@@ -31,7 +31,7 @@
 {% endblock %}
 
 {% block menu %}
-    {% set liveux_hub_active = templates is defined ? (templates.liveux is defined) : (profile is defined and profile and profile.hasCollector('liveux')) %}
+    {% set liveux_hub_active = (profile is defined and profile) ? (profile.hasCollector('liveux') and (templates is not defined or templates.liveux is defined)) : (templates is defined and templates.liveux is defined) %}
     {% if not liveux_hub_active and collector is defined and collector %}
         <span class="label {{ collector.failedCount > 0 ? 'label-status-error' : ((collector.lockoutFallback or collector.settingsError is not null) ? 'label-status-warning' : '') }}">
             <span class="icon">

@@ -4686,6 +4686,211 @@ final class CaptchaSecurityHardeningTest extends TestCase
         } finally {
             $unsetLoginStack->pop();
         }
+
+        // Round 3 hardening checks:
+        // (a) LogSanitizer PCRE2 JIT safety on 9 KB quoted strings, trailing backslash, identifier pre/post-strip redaction,
+        //     escaped JSON, PHP =>, HTTP_AUTHORIZATION, bracket keys, *Pass vs compass, Basic prose vs %3d, multiline Digest, BiDi, and truncated URIs
+        $jitBomb = new \RuntimeException('{"turnstileSecretKey":"0x4REAL_PROD_SECRET","token":"' . str_repeat('x', 9000) . '"}');
+        $sanitizedJit = \LiveUX\CaptchaBundle\Internal\LogSanitizer::sanitizeException($jitBomb);
+        self::assertSame(\PREG_NO_ERROR, preg_last_error(), 'Possessive quoted-run pattern must not overflow PCRE2 JIT stack.');
+        self::assertStringNotContainsString('0x4REAL_PROD_SECRET', $sanitizedJit);
+
+        $trailSlash = \LiveUX\CaptchaBundle\Internal\LogSanitizer::sanitizeException(new \RuntimeException('{"secret":"0x4TRAIL\\'));
+        self::assertStringNotContainsString('0x4TRAIL', $trailSlash);
+
+        self::assertStringNotContainsString('0x4TAB_SECRET', \LiveUX\CaptchaBundle\Internal\LogSanitizer::sanitizeIdentifier("Bearer\t0x4TAB_SECRET"));
+        self::assertStringNotContainsString('NullSplit99', \LiveUX\CaptchaBundle\Internal\LogSanitizer::sanitizeIdentifier("pa\x00ssword=NullSplit99"));
+        $bidiClean = \LiveUX\CaptchaBundle\Internal\LogSanitizer::sanitizeIdentifier("form\u{202E}code\u{2028}next");
+        self::assertStringNotContainsString("\u{202E}", $bidiClean);
+        self::assertStringNotContainsString("\u{2028}", $bidiClean);
+
+        $escapedJson = \LiveUX\CaptchaBundle\Internal\LogSanitizer::sanitizeException(
+            new \RuntimeException('payload="{\"turnstileSecretKey\":\"0x4ESC_JSON\"}"'),
+        );
+        self::assertStringNotContainsString('0x4ESC_JSON', $escapedJson);
+
+        $phpArrow = \LiveUX\CaptchaBundle\Internal\LogSanitizer::sanitizeException(
+            new \RuntimeException("['Authorization' => 'ApiKey 0x4ARROW_KEY', 'dbPass' => 'CamelPass99', 'compass' => 'north']"),
+        );
+        self::assertStringNotContainsString('0x4ARROW_KEY', $phpArrow);
+        self::assertStringNotContainsString('CamelPass99', $phpArrow);
+        self::assertStringContainsString("'compass' => 'north'", $phpArrow);
+
+        $cgiAndBracket = \LiveUX\CaptchaBundle\Internal\LogSanitizer::sanitizeException(
+            new \RuntimeException('HTTP_AUTHORIZATION=NTLM TlRMTVNTUAABAAA&login[password]=BracketPass99'),
+        );
+        self::assertStringNotContainsString('TlRMTVNTUAABAAA', $cgiAndBracket);
+        self::assertStringNotContainsString('BracketPass99', $cgiAndBracket);
+
+        $basicProse = \LiveUX\CaptchaBundle\Internal\LogSanitizer::sanitizeException(
+            new \RuntimeException('Basic usage requires PHP 8.3; auth=Basic dXNlcjoxMg%3d%3d&next=1'),
+        );
+        self::assertStringContainsString('Basic usage requires PHP 8.3', $basicProse);
+        self::assertStringNotContainsString('dXNlcjoxMg', $basicProse);
+
+        $multilineDigest = \LiveUX\CaptchaBundle\Internal\LogSanitizer::sanitizeException(
+            new \RuntimeException("Authorization: Digest username=\"alice\", response=\"deadbeef\"\nStatus: 503 Upstream Timeout"),
+        );
+        self::assertStringNotContainsString('deadbeef', $multilineDigest);
+        self::assertStringContainsString('Status: 503 Upstream Timeout', $multilineDigest);
+
+        $truncUris = \LiveUX\CaptchaBundle\Internal\LogSanitizer::sanitizeException(
+            new \RuntimeException('Connect failed: redis://:EmptyUserRedisSec and http://proxy_u:TruncProxySec and http://localhost:8000/health'),
+        );
+        self::assertStringNotContainsString('EmptyUserRedisSec', $truncUris);
+        self::assertStringNotContainsString('TruncProxySec', $truncUris);
+        self::assertStringContainsString('http://localhost:8000/health', $truncUris);
+
+        // (b) 40 KB multipart boundary= header must be bounded without PCRE compilation overflow
+        $hugeBoundaryReq = Request::create(
+            '/contact',
+            'POST',
+            server: ['CONTENT_TYPE' => 'multipart/form-data; boundary=' . str_repeat('a', 40000)],
+            content: '{"_captcha_token":"x"}',
+        );
+        self::assertNotNull($loginVerifier->verifyRequest($hugeBoundaryReq, 'login'));
+
+        // (c) CaptchaSettings::__unserialize() degrades unknown cached providers to DISABLED without throwing,
+        //     CaptchaBundle::boot() re-registers defaultCasters, and uninitialized readonly instances never crash VarCloner/print_r
+        $corruptSettings = (new \ReflectionClass(CaptchaSettings::class))->newInstanceWithoutConstructor();
+        $corruptSettings->__unserialize(['provider' => 'recaptcha', 'turnstileSecretKey' => '0x4CORRUPT_CACHE_SEC']);
+        self::assertSame(CaptchaProvider::DISABLED, $corruptSettings->provider);
+        self::assertSame('[REDACTED]', $corruptSettings->__debugInfo()['turnstileSecretKey']);
+
+        if (class_exists(\Symfony\Component\VarDumper\Cloner\AbstractCloner::class)) {
+            $castersRef = new \ReflectionProperty(\Symfony\Component\VarDumper\Cloner\AbstractCloner::class, 'defaultCasters');
+            /** @var array<string, mixed> $beforeCasters */
+            $beforeCasters = (array) $castersRef->getValue();
+            unset($beforeCasters[CaptchaSettings::class]);
+            $castersRef->setValue(null, $beforeCasters);
+            (new \LiveUX\CaptchaBundle\CaptchaBundle())->boot();
+            /** @var array<string, mixed> $afterCasters */
+            $afterCasters = (array) $castersRef->getValue();
+            self::assertArrayHasKey(CaptchaSettings::class, $afterCasters);
+        }
+
+        foreach ([
+            CaptchaSettings::class,
+            StaticCaptchaSettingsProvider::class,
+            AltchaService::class,
+            \LiveUX\CaptchaBundle\DataCollector\CaptchaDataCollector::class,
+        ] as $uninitClass) {
+            $uninitObj = (new \ReflectionClass($uninitClass))->newInstanceWithoutConstructor();
+            self::assertNotSame('', print_r($uninitObj, true));
+            if (class_exists(\Symfony\Component\VarDumper\Cloner\VarCloner::class)) {
+                $cloner = new \Symfony\Component\VarDumper\Cloner\VarCloner();
+                self::assertSame($uninitClass, $cloner->cloneVar($uninitObj)->getType());
+            }
+        }
+
+        // (d) AltchaService logs PSR-3 warning and fails closed when PSR-6 cachePool->save() returns false
+        $loggedWarnings = [];
+        $warnLogger = new class($loggedWarnings) extends \Psr\Log\AbstractLogger {
+            /**
+             * @param list<string> $warnings
+             */
+            public function __construct(private array &$warnings)
+            {
+            }
+
+            /**
+             * @param array<mixed> $context
+             */
+            public function log($level, string|\Stringable $message, array $context = []): void
+            {
+                if ($level === \Psr\Log\LogLevel::WARNING) {
+                    $this->warnings[] = (string) $message;
+                }
+            }
+        };
+        $falseSavePool = new class implements CacheItemPoolInterface {
+            private ArrayAdapter $inner;
+
+            public function __construct()
+            {
+                $this->inner = new ArrayAdapter();
+            }
+
+            public function getItem(string $key): CacheItemInterface
+            {
+                return $this->inner->getItem($key);
+            }
+
+            /**
+             * @param array<int, string> $keys
+             *
+             * @return iterable<string, CacheItemInterface>
+             */
+            public function getItems(array $keys = []): iterable
+            {
+                return $this->inner->getItems($keys);
+            }
+
+            public function hasItem(string $key): bool
+            {
+                return $this->inner->hasItem($key);
+            }
+
+            public function clear(): bool
+            {
+                return $this->inner->clear();
+            }
+
+            public function deleteItem(string $key): bool
+            {
+                return $this->inner->deleteItem($key);
+            }
+
+            /**
+             * @param array<int, string> $keys
+             */
+            public function deleteItems(array $keys): bool
+            {
+                return $this->inner->deleteItems($keys);
+            }
+
+            public function save(CacheItemInterface $item): bool
+            {
+                return false;
+            }
+
+            public function saveDeferred(CacheItemInterface $item): bool
+            {
+                return false;
+            }
+
+            public function commit(): bool
+            {
+                return false;
+            }
+        };
+        $warnAltcha = new AltchaService('round3-warn-altcha-secret-1234', $falseSavePool, 600, logger: $warnLogger);
+        $warnSolved = $this->solve($warnAltcha->createChallenge(10, 'login'));
+        self::assertNotNull($warnSolved);
+        self::assertFalse($warnAltcha->verify($warnSolved, 'login'));
+        self::assertNotSame([], $loggedWarnings, 'AltchaService must log a PSR-3 warning when replay-cache save() returns false.');
+
+        // (e) RFC 8215 local-use NAT64 (64:ff9b:1::/48) buckets embedded IPv4 addresses ending in .0 accurately across /96, /64, /56, /48
+        $nat64ZeroLimiter = new RateLimiterFactory([
+            'id' => 'nat64_rfc8215_zero_octets',
+            'policy' => 'fixed_window',
+            'limit' => 1,
+            'interval' => '1 minute',
+        ], new InMemoryStorage());
+        $nat64Controller = new AltchaChallengeController(
+            new AltchaService('nat64-zero-octet-secret-1234', new ArrayAdapter(), 600),
+            new StaticCaptchaSettingsProvider(new CaptchaSettings(provider: CaptchaProvider::ALTCHA, enabledForms: ['login'])),
+            $nat64ZeroLimiter,
+        );
+        self::assertSame(200, $nat64Controller(Request::create('/_captcha/altcha-challenge?form=login', 'GET', server: ['REMOTE_ADDR' => '203.0.0.0']))->getStatusCode());
+        self::assertSame(429, $nat64Controller(Request::create('/_captcha/altcha-challenge?form=login', 'GET', server: ['REMOTE_ADDR' => '64:ff9b:1::cb00:0000']))->getStatusCode());
+
+        self::assertSame(200, $nat64Controller(Request::create('/_captcha/altcha-challenge?form=login', 'GET', server: ['REMOTE_ADDR' => '203.0.113.0']))->getStatusCode());
+        self::assertSame(429, $nat64Controller(Request::create('/_captcha/altcha-challenge?form=login', 'GET', server: ['REMOTE_ADDR' => '64:ff9b:1:0:cb:71::']))->getStatusCode());
+        self::assertSame(429, $nat64Controller(Request::create('/_captcha/altcha-challenge?form=login', 'GET', server: ['REMOTE_ADDR' => '64:ff9b:1:cb:0:7100::']))->getStatusCode());
+
+        self::assertSame(200, $nat64Controller(Request::create('/_captcha/altcha-challenge?form=login', 'GET', server: ['REMOTE_ADDR' => '198.51.0.0']))->getStatusCode());
+        self::assertSame(429, $nat64Controller(Request::create('/_captcha/altcha-challenge?form=login', 'GET', server: ['REMOTE_ADDR' => '64:ff9b:1:c633::']))->getStatusCode());
     }
 
     /**

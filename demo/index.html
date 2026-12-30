@@ -152,7 +152,7 @@
                     <h1 class="panel-title">LiveUX CaptchaBundle — Light Mode &amp; Modes</h1>
                     <p class="panel-subtitle">Self-hosted ALTCHA (Inline PoW), Cloudflare Turnstile &amp; Honeypot — Zero Framework Lock-in</p>
                 </div>
-                <span class="pill">v0.1.2 · Symfony 6.4 / 7.x / 8.x</span>
+                <span class="pill">v0.1.2 · Symfony 6.4 / 7.4 / 8.1+</span>
             </div>
 
             <div class="two-col">
@@ -380,9 +380,21 @@
             const box1 = document.getElementById('ts-light-pass');
             const box2 = document.getElementById('ts-dark-interactive');
 
+            function getBoxRoot(box) {
+                if (!box) {
+                    return null;
+                }
+                return typeof box.closest === 'function' ? box.closest('.liveux-captcha') : (box.parentElement || null);
+            }
+
             function showError(box) {
                 if (!box) {
                     return;
+                }
+                var root = getBoxRoot(box);
+                if (root && root.classList) {
+                    root.classList.remove('liveux-captcha--verified');
+                    root.classList.add('liveux-captcha--error');
                 }
                 const msg = document.createElement('span');
                 msg.className = 'liveux-captcha__turnstile-error';
@@ -423,12 +435,6 @@
                 if (watchdog !== null) {
                     clearTimeout(watchdog);
                     watchdog = null;
-                }
-                function getBoxRoot(box) {
-                    if (!box) {
-                        return null;
-                    }
-                    return typeof box.closest === 'function' ? box.closest('.liveux-captcha') : (box.parentElement || null);
                 }
                 function mountBox(box, options) {
                     if (!box) {
@@ -472,15 +478,6 @@
                         showError(box);
                     }
                 }
-                var origShowError = showError;
-                showError = function (box) {
-                    var root = getBoxRoot(box);
-                    if (root && root.classList) {
-                        root.classList.remove('liveux-captcha--verified');
-                        root.classList.add('liveux-captcha--error');
-                    }
-                    origShowError(box);
-                };
                 mountBox(box1, {
                     sitekey: '1x00000000000000000000AA',
                     theme: 'light',

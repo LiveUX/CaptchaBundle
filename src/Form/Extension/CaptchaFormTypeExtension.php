@@ -23,6 +23,7 @@ use Symfony\Component\Form\FormInterface;
 use Symfony\Component\Form\FormTypeInterface;
 use Symfony\Component\Form\FormView;
 use Symfony\Component\Form\RequestHandlerInterface;
+use Symfony\Component\Form\Util\FormUtil;
 use Symfony\Component\Form\Util\InheritDataAwareIterator;
 use Symfony\Component\Form\Util\ServerParams;
 use Symfony\Component\HttpFoundation\RequestStack;
@@ -122,10 +123,19 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension implements Re
      * @var ?\WeakMap<FormInterface, array<int, \WeakReference<FormInterface>>>
      */
     private static ?\WeakMap $cleanRootSnapshots = null;
+    /**
+     * @var ?\WeakMap<FormInterface, array{norm: mixed}>
+     */
+    private static ?\WeakMap $synthesizedEmptyCompounds = null;
+    /**
+     * @var ?\WeakMap<FormInterface, true>
+     */
+    private static ?\WeakMap $restoredSynthesizedEmptyCompounds = null;
     private static ?\Closure $stripSentinelListener = null;
     private static ?\Closure $preSubmit256Listener = null;
     private static ?\Closure $guardDeleteEmptyListener = null;
     private static ?\Closure $restoreDeleteEmptyListener = null;
+    private static ?\Closure $restoreSynthesizedEmptyListener = null;
 
     private readonly ServerParams $serverParams;
     private readonly ?RequestStack $requestStack;
@@ -164,6 +174,7 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension implements Re
         }
         self::$guardDeleteEmptyListener ??= self::onGuardDeleteEmptySubmit(...);
         self::$restoreDeleteEmptyListener ??= self::onRestoreDeleteEmptySubmit(...);
+        self::$restoreSynthesizedEmptyListener ??= self::onRestoreSynthesizedEmptySubmit(...);
 
         $this->preSubmit0Listener = $this->onPreSubmit0(...);
         self::registerOwnPreSubmitListener($this->preSubmit0Listener);
@@ -218,6 +229,9 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension implements Re
         }
 
         $builder->addEventListener(FormEvents::PRE_SUBMIT, $this->preSubmitNeg256Listener, -256);
+        if (self::$restoreSynthesizedEmptyListener !== null) {
+            $builder->addEventListener(FormEvents::SUBMIT, self::$restoreSynthesizedEmptyListener, -1024);
+        }
         $builder->addEventListener(FormEvents::POST_SUBMIT, $this->postSubmitEarlyListener, 64);
         $builder->addEventListener(FormEvents::POST_SUBMIT, $this->postSubmitLateListener, -1025);
     }
@@ -225,11 +239,23 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension implements Re
     public function buildView(FormView $view, FormInterface $form, array $options): void
     {
         self::drainAllDeleteEmptyMarkers();
+        if ($form->getParent() === null) {
+            self::clearRootProbeCache($form);
+        }
     }
 
     public function reset(): void
     {
         self::drainAllDeleteEmptyMarkers();
+        self::$capturedRootState = null;
+        self::$requestFieldsCache = null;
+        self::$nullPatchedCollections = null;
+        self::$synthesizedNullEntries = null;
+        self::$synthesizedNullTargets = null;
+        self::$deleteEmptyGuards = null;
+        self::$cleanRootSnapshots = null;
+        self::$synthesizedEmptyCompounds = null;
+        self::$restoredSynthesizedEmptyCompounds = null;
     }
 
     private static function onStripSentinelsPreSubmit(FormEvent $event): void
@@ -814,14 +840,18 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension implements Re
                 if ($trackDeleteEmptyGuards) {
                     $guardKeys[] = (string) $name;
                 }
-            } elseif ($child->getConfig()->getCompound() && self::hasEnabledCaptchaDescendant($child)) {
+            } elseif ($child->getConfig()->getCompound() && self::hasEnabledCaptchaDescendant($child, true)) {
                 $shouldEnforceMissing ??= self::isClearMissingFalse($form) && !self::isClearSubmissionFlowClick($submitRoot);
                 if (!$shouldEnforceMissing) {
                     break;
                 }
+                $isResizableWithDelete = self::isResizableCollectionWithDelete($child);
+                if (!$isResizableWithDelete) {
+                    self::recordSynthesizedEmptyCompound($child);
+                }
                 $data = $isArray ? $data : [];
                 $isArray = true;
-                $data[$name] = self::isResizableCollectionWithDelete($child) ? null : [];
+                $data[$name] = $isResizableWithDelete ? null : [];
                 $patched = true;
                 $trackDeleteEmptyGuards ??= !self::isResizableCollectionWithDelete($form)
                     && self::isResizableCollection($form)
@@ -1593,17 +1623,18 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension implements Re
      *
      * @return array<int|string, mixed>
      */
-    private static function missingCompoundPlaceholder(FormInterface $child, bool &$emittedSentinel = false, array &$nullEntryKeys = []): array
-    {
+    private static function missingCompoundPlaceholder(
+        FormInterface $child,
+        bool &$emittedSentinel = false,
+        array &$nullEntryKeys = [],
+    ): array {
         $placeholder = [];
         foreach ($child->all() as $entryKey => $entryChild) {
-            if (
-                $entryChild->isDisabled()
-                || (
-                    !self::isCaptchaForm($entryChild)
-                    && (!$entryChild->getConfig()->getCompound() || !self::hasEnabledCaptchaDescendant($entryChild, false))
-                )
-            ) {
+            $isCaptcha = !$entryChild->isDisabled() && self::isCaptchaForm($entryChild);
+            $requiresCaptcha = $isCaptcha
+                || (!$entryChild->isDisabled() && $entryChild->getConfig()->getCompound() && self::hasEnabledCaptchaDescendant($entryChild, false));
+
+            if (!$requiresCaptcha) {
                 $placeholder[$entryKey] = self::preserveEntrySentinel();
                 $emittedSentinel = true;
                 continue;
@@ -1613,6 +1644,7 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension implements Re
                     $placeholder[$entryKey] = null;
                     $nullEntryKeys[] = $entryKey;
                 } else {
+                    self::recordSynthesizedEmptyCompound($entryChild);
                     $placeholder[$entryKey] = [];
                 }
             } else {
@@ -1625,13 +1657,16 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension implements Re
 
     private static function enforceSkippedUnsynchronizedCaptchaSubforms(FormInterface $submitRoot, ?CaptchaVerifier $captchaVerifier = null): void
     {
-        if (!$submitRoot->getConfig()->hasOption('constraints') || !$submitRoot->isSynchronized()) {
+        if (!$submitRoot->getConfig()->hasOption('constraints')) {
             return;
         }
         $unsyncMemo = [];
         if (!$submitRoot->isRoot()) {
             self::enforceUnsynchronizedCaptchaBranches($submitRoot, $submitRoot, $unsyncMemo, $captchaVerifier);
 
+            return;
+        }
+        if (!$submitRoot->isSynchronized()) {
             return;
         }
 
@@ -1686,6 +1721,8 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension implements Re
         if (self::$cleanRootSnapshots !== null) {
             unset(self::$cleanRootSnapshots[$root]);
         }
+        self::$synthesizedEmptyCompounds = null;
+        self::$restoredSynthesizedEmptyCompounds = null;
         $map = self::rootStateMap();
         if (!isset($map[$root])) {
             return;
@@ -2205,6 +2242,47 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension implements Re
         return $settings->isFormEnabled($formCode);
     }
 
+    private static function recordSynthesizedEmptyCompound(FormInterface $form): void
+    {
+        if ($form->getConfig()->getInheritData() || self::isResizableCollection($form)) {
+            return;
+        }
+        try {
+            if (FormUtil::isEmpty($form->getViewData())) {
+                self::$synthesizedEmptyCompounds ??= new \WeakMap();
+                self::$synthesizedEmptyCompounds[$form] = ['norm' => $form->getNormData()];
+            }
+        } catch (\Throwable) {
+        }
+    }
+
+    private static function onRestoreSynthesizedEmptySubmit(FormEvent $event): void
+    {
+        if (self::$synthesizedEmptyCompounds === null) {
+            return;
+        }
+        $form = $event->getForm();
+        if (!isset(self::$synthesizedEmptyCompounds[$form])) {
+            return;
+        }
+        $saved = self::$synthesizedEmptyCompounds[$form];
+        unset(self::$synthesizedEmptyCompounds[$form]);
+        foreach ($form->all() as $child) {
+            if (!$child->isSubmitted()) {
+                continue;
+            }
+            if (
+                !self::isCaptchaForm($child)
+                && !(self::$restoredSynthesizedEmptyCompounds !== null && isset(self::$restoredSynthesizedEmptyCompounds[$child]))
+            ) {
+                return;
+            }
+        }
+        $event->setData($saved['norm']);
+        self::$restoredSynthesizedEmptyCompounds ??= new \WeakMap();
+        self::$restoredSynthesizedEmptyCompounds[$form] = true;
+    }
+
     private static function hasEnabledCaptchaDescendant(FormInterface $form, bool $includePrototypes = false): bool
     {
         $probedTypes = [];
@@ -2262,17 +2340,30 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension implements Re
 
     private static function initializeInheritedChildren(FormInterface $form): void
     {
-        if (!$form->getConfig()->getInheritData()) {
-            return;
-        }
-        foreach ($form->all() as $inheritedChild) {
-            self::ensureChildInitialized($inheritedChild);
+        $isInheritData = $form->getConfig()->getInheritData();
+        foreach ($form->all() as $child) {
+            if ($isInheritData) {
+                self::ensureChildInitialized($child);
+                continue;
+            }
+            if (!$child instanceof Form || $child->isDisabled() || $child->getConfig()->getInheritData()) {
+                continue;
+            }
+            $childConfig = $child->getConfig();
+            $dispatcher = $childConfig->getEventDispatcher();
+            if (
+                $childConfig->getCompound()
+                || $dispatcher->hasListeners(FormEvents::PRE_SET_DATA)
+                || $dispatcher->hasListeners(FormEvents::POST_SET_DATA)
+            ) {
+                self::ensureChildInitialized($child);
+            }
         }
     }
 
     /**
-     * Form::add() skips mapDataToForms() for children of inherit_data forms, so their PRE_SET_DATA listeners
-     * (which may add CaptchaType) have not run when PRE_SUBMIT inspects the tree. Mirror Form::add() to run them now.
+     * Form::add() skips mapDataToForms() for children of inherit_data forms, and data_locked / custom DataMapper
+     * sub-forms leave defaultDataSet=false until getViewData()/submit(), so run pending *_SET_DATA listeners now.
      */
     private static function ensureChildInitialized(FormInterface $child): void
     {
@@ -2287,27 +2378,30 @@ final class CaptchaFormTypeExtension extends AbstractTypeExtension implements Re
             return;
         }
 
-        $owner = $child->getParent();
-        while ($owner !== null && $owner->getConfig()->getInheritData()) {
-            $owner = $owner->getParent();
-        }
-        if ($owner !== null) {
-            $ownerInitialized = true;
-            if ($owner instanceof Form) {
-                try {
-                    $ownerInitialized = self::readDefaultDataSet($owner);
-                } catch (\Throwable) {
-                    $ownerInitialized = false;
-                }
+        $directParent = $child->getParent();
+        if ($directParent !== null && $directParent->getConfig()->getInheritData()) {
+            $owner = $directParent;
+            while ($owner !== null && $owner->getConfig()->getInheritData()) {
+                $owner = $owner->getParent();
             }
-            $mapper = $ownerInitialized ? $owner->getConfig()->getDataMapper() : null;
-            if ($mapper !== null) {
-                try {
-                    $mapper->mapDataToForms(
-                        $owner->getViewData(),
-                        new \RecursiveIteratorIterator(new InheritDataAwareIterator(new \ArrayIterator([$child->getName() => $child]))),
-                    );
-                } catch (\Throwable) {
+            if ($owner !== null) {
+                $ownerInitialized = true;
+                if ($owner instanceof Form) {
+                    try {
+                        $ownerInitialized = self::readDefaultDataSet($owner);
+                    } catch (\Throwable) {
+                        $ownerInitialized = false;
+                    }
+                }
+                $mapper = $ownerInitialized ? $owner->getConfig()->getDataMapper() : null;
+                if ($mapper !== null) {
+                    try {
+                        $mapper->mapDataToForms(
+                            $owner->getViewData(),
+                            new \RecursiveIteratorIterator(new InheritDataAwareIterator(new \ArrayIterator([$child->getName() => $child]))),
+                        );
+                    } catch (\Throwable) {
+                    }
                 }
             }
         }

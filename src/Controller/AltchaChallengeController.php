@@ -203,20 +203,18 @@ final readonly class AltchaChallengeController
             return $embeddedIpv4 !== false ? $embeddedIpv4 : 'unknown';
         }
 
-        // Support RFC 8215 local-use NAT64 (64:ff9b:1::/48) across RFC 6052 /96, /64, /56, and /48 layouts.
+        // Support RFC 8215 local-use NAT64 (64:ff9b:1::/48) across RFC 6052 /96, /64, /56, and /48 layouts (disambiguated left-to-right so trailing .0 IPv4 octets never mis-bucket).
         if (strlen($packed) === 16 && str_starts_with($packed, "\x00\x64\xff\x9b\x00\x01")) {
             $rawIpv4 = null;
-            if (substr($packed, 13, 3) !== "\x00\x00\x00") {
+            if (substr($packed, 6, 6) === "\x00\x00\x00\x00\x00\x00") {
                 $rawIpv4 = substr($packed, 12, 4);
             } elseif ($packed[8] === "\x00") {
-                if ($packed[12] !== "\x00") {
-                    $rawIpv4 = substr($packed, 9, 4);
-                } elseif ($packed[11] !== "\x00") {
-                    $rawIpv4 = $packed[7] . substr($packed, 9, 3);
-                } elseif (substr($packed, 9, 2) !== "\x00\x00") {
+                if ($packed[6] !== "\x00" && substr($packed, 11, 5) === "\x00\x00\x00\x00\x00") {
                     $rawIpv4 = substr($packed, 6, 2) . substr($packed, 9, 2);
-                } else {
-                    $rawIpv4 = substr($packed, 12, 4);
+                } elseif ($packed[6] === "\x00" && $packed[7] !== "\x00" && substr($packed, 12, 4) === "\x00\x00\x00\x00") {
+                    $rawIpv4 = $packed[7] . substr($packed, 9, 3);
+                } elseif (substr($packed, 6, 2) === "\x00\x00" && substr($packed, 13, 3) === "\x00\x00\x00") {
+                    $rawIpv4 = substr($packed, 9, 4);
                 }
             }
             if ($rawIpv4 !== null) {

@@ -47,27 +47,29 @@ final class LiveUXProfilerHubPass implements CompilerPassInterface
         $clonerId = $this->resolveAliasTarget($container, 'var_dumper.cloner');
         if ($clonerId !== null && $container->hasDefinition($clonerId)) {
             $clonerDef = $container->getDefinition($clonerId);
-            $alreadyRegistered = false;
-            foreach ($clonerDef->getMethodCalls() as $call) {
-                if (!is_array($call)) {
-                    continue;
+            if ($this->supportsAddCasters($container, $clonerId, $clonerDef)) {
+                $alreadyRegistered = false;
+                foreach ($clonerDef->getMethodCalls() as $call) {
+                    if (!is_array($call)) {
+                        continue;
+                    }
+                    $method = $call[0] ?? null;
+                    $args = $call[1] ?? null;
+                    if (
+                        $method === 'addCasters'
+                        && is_array($args)
+                        && is_array($args[0] ?? null)
+                        && isset($args[0][\LiveUX\CaptchaBundle\Model\CaptchaSettings::class])
+                    ) {
+                        $alreadyRegistered = true;
+                        break;
+                    }
                 }
-                $method = $call[0] ?? null;
-                $args = $call[1] ?? null;
-                if (
-                    $method === 'addCasters'
-                    && is_array($args)
-                    && is_array($args[0] ?? null)
-                    && isset($args[0][\LiveUX\CaptchaBundle\Model\CaptchaSettings::class])
-                ) {
-                    $alreadyRegistered = true;
-                    break;
+                if (!$alreadyRegistered) {
+                    $clonerDef->addMethodCall('addCasters', [[
+                        \LiveUX\CaptchaBundle\Model\CaptchaSettings::class => [\LiveUX\CaptchaBundle\Model\CaptchaSettings::class, 'castForVarDumper'],
+                    ]]);
                 }
-            }
-            if (!$alreadyRegistered) {
-                $clonerDef->addMethodCall('addCasters', [[
-                    \LiveUX\CaptchaBundle\Model\CaptchaSettings::class => [\LiveUX\CaptchaBundle\Model\CaptchaSettings::class, 'castForVarDumper'],
-                ]]);
             }
         }
 
@@ -120,7 +122,7 @@ final class LiveUXProfilerHubPass implements CompilerPassInterface
         $container->setDefinition(self::HUB_SERVICE_ID, $definition);
     }
 
-    private function ensureSettingsProviderResetTag(ContainerBuilder $container): void
+    public function ensureSettingsProviderResetTag(ContainerBuilder $container): void
     {
         if (!$container->hasAlias(CaptchaSettingsProviderInterface::class) && !$container->hasDefinition(CaptchaSettingsProviderInterface::class)) {
             return;
@@ -1047,6 +1049,66 @@ final class LiveUXProfilerHubPass implements CompilerPassInterface
         $method = new \ReflectionMethod($resolvedClass, 'clearCache');
 
         return ($method->isPublic() && $method->getNumberOfRequiredParameters() === 0) ? 'verified' : 'unsupported';
+    }
+
+    private function supportsAddCasters(ContainerBuilder $container, string $serviceId, Definition $definition): bool
+    {
+        $class = null;
+        $hasClass = false;
+        $hasFactoryDecision = false;
+        $visited = $serviceId !== '' ? [$serviceId => true] : [];
+        $cursor = $definition;
+
+        while (true) {
+            if ($cursor->isSynthetic()) {
+                return false;
+            }
+            if (!$hasFactoryDecision) {
+                if ($cursor->getFactory() !== null) {
+                    return false;
+                }
+                if (!$cursor instanceof ChildDefinition || isset($cursor->getChanges()['factory'])) {
+                    $hasFactoryDecision = true;
+                }
+            }
+            if (!$hasClass) {
+                /** @var string|null $cursorClass */
+                $cursorClass = $cursor->getClass();
+                if ($cursorClass !== null && $cursorClass !== '') {
+                    $class = $cursorClass;
+                    $hasClass = true;
+                } elseif (!$cursor instanceof ChildDefinition || isset($cursor->getChanges()['class'])) {
+                    $hasClass = true;
+                }
+            }
+            if (($hasClass && $hasFactoryDecision) || !$cursor instanceof ChildDefinition) {
+                break;
+            }
+            $parentId = $this->resolveAliasTarget($container, $cursor->getParent());
+            if ($parentId === null || isset($visited[$parentId]) || !$container->hasDefinition($parentId)) {
+                return false;
+            }
+            $visited[$parentId] = true;
+            $cursor = $container->getDefinition($parentId);
+        }
+
+        if ($class === null) {
+            if ($definition instanceof ChildDefinition || !class_exists($serviceId)) {
+                return false;
+            }
+            $class = $serviceId;
+        }
+        $ok = true;
+        $resolvedClass = $this->resolveStaticValue($container, $class, [], $ok);
+        if (!$ok || !is_string($resolvedClass) || $resolvedClass === '' || self::hasUnresolvedInlinePlaceholder($resolvedClass) || !class_exists($resolvedClass)) {
+            return false;
+        }
+        if (!method_exists($resolvedClass, 'addCasters')) {
+            return false;
+        }
+        $method = new \ReflectionMethod($resolvedClass, 'addCasters');
+
+        return $method->isPublic() && $method->getNumberOfRequiredParameters() <= 1 && $method->getNumberOfParameters() >= 1;
     }
 
     /**

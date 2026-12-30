@@ -11,7 +11,7 @@
   <a href="https://packagist.org/packages/liveux/captcha-bundle"><img src="https://img.shields.io/packagist/v/liveux/captcha-bundle?style=for-the-badge&logo=packagist&logoColor=white&label=Packagist&color=F28D1A" alt="Packagist Version"></a>
   <a href="https://github.com/LiveUX/CaptchaBundle/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/LiveUX/CaptchaBundle/ci.yml?style=for-the-badge&logo=githubactions&logoColor=white&label=CI" alt="CI Status"></a>
   <a href="https://github.com/LiveUX/CaptchaBundle/blob/main/docs/tr/README.md"><img src="https://img.shields.io/badge/Docs-T%C3%BCrk%C3%A7e-0EA5E9?style=for-the-badge&logo=readthedocs&logoColor=white" alt="Türkçe Dokümantasyon"></a>
-  <a href="https://symfony.com"><img src="https://img.shields.io/badge/Symfony-6.4%20|%207.x%20|%208.x-000000?style=for-the-badge&logo=symfony" alt="Symfony 6.4 | 7.x | 8.x"></a>
+  <a href="https://symfony.com"><img src="https://img.shields.io/badge/Symfony-6.4%20|%207.4%20|%208.1%2B-000000?style=for-the-badge&logo=symfony" alt="Symfony 6.4 | 7.4 | 8.1+"></a>
   <a href="https://www.php.net"><img src="https://img.shields.io/badge/PHP-8.3%2B-777BB4?style=for-the-badge&logo=php&logoColor=white" alt="PHP 8.3+"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-10B981?style=for-the-badge" alt="MIT License"></a>
 </p>
@@ -20,7 +20,7 @@
 
 **Languages:** English | [Türkçe](https://github.com/LiveUX/CaptchaBundle/blob/main/docs/tr/README.md)
 
-`LiveUX\CaptchaBundle` adds bot protection to Symfony 6.4, 7.x, and 8.x applications. It combines three protection methods behind one Twig component, one Symfony FormType (`CaptchaType`), one Stimulus controller, and one PHP verifier service.
+`LiveUX\CaptchaBundle` adds bot protection to Symfony 6.4, 7.4, and 8.1+ applications. It combines three protection methods behind one Twig component, one Symfony FormType (`CaptchaType`), one Stimulus controller, and one PHP verifier service.
 
 ![LiveUX CaptchaBundle Light Mode Showcase](https://raw.githubusercontent.com/LiveUX/CaptchaBundle/main/docs/images/showcase-light.png)
 
@@ -70,7 +70,7 @@ If `turnstile` is selected while `site_key` or `secret_key` is empty, the bundle
 ## 2. Requirements
 
 - PHP 8.3 or newer
-- Symfony 6.4, 7.x, or 8.x
+- Symfony 6.4, 7.4, or 8.1+
 - `symfony/twig-bundle`, `symfony/ux-twig-component`, `symfony/stimulus-bundle`
 - Optional:
   - `ext-intl` for internationalized (IDN) Turnstile `allowed_hostnames` validation and punycode conversion
@@ -139,6 +139,7 @@ security:
 To prevent bots from flooding `/_captcha/altcha-challenge`, define a limiter in `config/packages/rate_limiter.yaml`:
 
 ```yaml
+# On Symfony 8.2+, rate_limiter: can also be configured directly as a root key without framework:.
 framework:
     rate_limiter:
         captcha_challenge:
@@ -230,7 +231,7 @@ Every form in your app is given a short string identifier called a **form code**
 
 ## 5. Frontend Setup (AssetMapper and Webpack Encore)
 
-`LiveUX\CaptchaBundle` ships a standard Symfony UX [`assets/package.json`](assets/package.json) and works out of the box with both **Symfony AssetMapper** (Symfony 6.4, 7.x, 8.x) and **Webpack Encore** (`@symfony/stimulus-bridge`). Because the controller is configured with `"fetch": "lazy"` and `"webpackMode": "lazy"`, pages without a CAPTCHA widget download 0 KB of CAPTCHA JavaScript and CSS.
+`LiveUX\CaptchaBundle` ships a standard Symfony UX [`assets/package.json`](assets/package.json) and works out of the box with both **Symfony AssetMapper** (Symfony 6.4, 7.4, 8.1+) and **Webpack Encore** (`@symfony/stimulus-bridge`). Because the controller is configured with `"fetch": "lazy"` and `"webpackMode": "lazy"`, pages without a CAPTCHA widget download 0 KB of CAPTCHA JavaScript and CSS.
 
 To avoid flashing raw unstyled HTML before lazy CSS loads, `captcha_widget.html.twig` adds `hidden="until-found"` to `.liveux-captcha__body` for styled skins (`default`, `shadcn`, `bootstrap`, `minimal`). As soon as `captcha.css` loads, the stylesheet reveals the styled widget (including in Tailwind CSS v4 `@layer base` setups) and the Stimulus controller removes `hidden`. If you also want zero layout shift (CLS) on above-the-fold forms such as login pages, add `import '@liveux/captcha-bundle/styles/captcha.css';` statically to `assets/app.js` so the stylesheet loads in `<head>`.
 

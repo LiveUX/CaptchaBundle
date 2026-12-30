@@ -100,7 +100,7 @@ test('CSS exposes compact error message, Turnstile state borders, and reduced-mo
     assert.match(cssCode, /font-family:\s*inherit;/);
     assert.match(cssCode, /text-align:\s*start;/);
     assert.match(cssCode, /\.liveux-captcha--loading \.liveux-captcha__altcha/);
-    assert.match(cssCode, /\.liveux-captcha--verified \.liveux-captcha__altcha\s*\{\s*cursor:\s*default;/);
+    assert.match(cssCode, /\.liveux-captcha--verified \.liveux-captcha__altcha:not\(:disabled\)\s*\{\s*cursor:\s*default;/);
     assert.match(cssCode, /:not\(\.liveux-captcha--verified, \.liveux-captcha--error\)\)\s*\.liveux-captcha__altcha:hover:not\(:disabled\)/);
     assert.match(cssCode, /\.liveux-captcha--mode-compact\.liveux-captcha--error \.liveux-captcha__status/);
     assert.match(cssCode, /\.liveux-captcha--error \.liveux-captcha__turnstile/);
@@ -11770,4 +11770,184 @@ test('CaptchaController Web Worker PoW, Trusted Types blob URL scoping, and sile
     assert.equal(bubbleTok.value, '', 'Spent inline-only challenge must remain idle after bubbling submit completes');
     assert.equal(bubbleWidget.classList.contains('liveux-captcha--error'), false);
     bubbleCtrl.disconnect();
+
+    // Round 3 JS regressions:
+    // (a) <dialog> close submission (formmethod="dialog" or <form method="dialog">) must neither block unsolved close nor burn a solved inline-only token
+    const dialogForm = previewEnv.createEl();
+    dialogForm.tagName = 'FORM';
+    dialogForm.contains = () => true;
+    const dialogWidget = previewEnv.createEl(['liveux-captcha']);
+    dialogWidget.closest = (sel) => (sel === 'form' ? dialogForm : null);
+    const dialogTok = previewEnv.createEl();
+    const dialogCtrl = new previewEnv.CaptchaController(dialogWidget);
+    dialogCtrl.providerValue = 'altcha';
+    dialogCtrl.modeValue = 'checkbox';
+    dialogCtrl.hasChallengeUrlValue = false;
+    dialogCtrl.hasChallengeValue = true;
+    dialogCtrl.challengeValue = makeChallenge(6);
+    dialogCtrl.hasTokenInputTarget = true;
+    dialogCtrl.tokenInputTarget = dialogTok;
+    dialogCtrl.connect();
+
+    const cancelDialogBtn = previewEnv.createEl();
+    cancelDialogBtn.type = 'submit';
+    cancelDialogBtn.setAttribute('formmethod', 'dialog');
+    const unsolvedDialogEv = {
+        type: 'submit',
+        submitter: cancelDialogBtn,
+        defaultPrevented: false,
+        preventDefault() { this.defaultPrevented = true; },
+        stopImmediatePropagation() {},
+    };
+    dialogForm.listeners.get('submit')(unsolvedDialogEv);
+    assert.equal(unsolvedDialogEv.defaultPrevented, false, 'formmethod="dialog" button must close <dialog> without CAPTCHA blocking');
+
+    await dialogCtrl.solveAltcha();
+    const solvedDialogTok = dialogTok.value;
+    assert.notEqual(solvedDialogTok, '');
+    const solvedDialogEv = {
+        type: 'submit',
+        submitter: cancelDialogBtn,
+        defaultPrevented: false,
+        preventDefault() { this.defaultPrevented = true; },
+        stopImmediatePropagation() {},
+    };
+    dialogForm.listeners.get('submit')(solvedDialogEv);
+    await new Promise((r) => setTimeout(r, 15));
+    assert.equal(dialogCtrl._solvedTokenSubmitted, false, 'Closing <dialog> via formmethod="dialog" must not consume solved token');
+    dialogCtrl.disconnect();
+
+    // (b) Plain submitter disabled during async solve must abort deferred requestSubmit() instead of falling back to bare form.requestSubmit()
+    let disabledSubRequests = 0;
+    const disForm = previewEnv.createEl();
+    disForm.tagName = 'FORM';
+    disForm.requestSubmit = () => {
+        disabledSubRequests += 1;
+    };
+    const disWidget = previewEnv.createEl(['liveux-captcha']);
+    disWidget.closest = (sel) => (sel === 'form' ? disForm : null);
+    const disTok = previewEnv.createEl();
+    const disCtrl = new previewEnv.CaptchaController(disWidget);
+    disCtrl.providerValue = 'altcha';
+    disCtrl.modeValue = 'invisible';
+    disCtrl.hasChallengeUrlValue = false;
+    disCtrl.hasChallengeValue = true;
+    disCtrl.challengeValue = makeChallenge(7);
+    disCtrl.hasTokenInputTarget = true;
+    disCtrl.tokenInputTarget = disTok;
+    disCtrl.connect();
+    const plainSubmitBtn = previewEnv.createEl();
+    plainSubmitBtn.type = 'submit';
+    plainSubmitBtn.form = disForm;
+    plainSubmitBtn.isConnected = true;
+    const disEv = {
+        type: 'submit',
+        submitter: plainSubmitBtn,
+        defaultPrevented: false,
+        preventDefault() { this.defaultPrevented = true; },
+        stopImmediatePropagation() {},
+    };
+    disForm.listeners.get('submit')(disEv);
+    plainSubmitBtn.disabled = true; // disabled in place while PoW is in-flight
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(disabledSubRequests, 0, 'Plain submitter disabled during async solve must abort deferred submission');
+    disCtrl.disconnect();
+
+    // (c) Morphed same-id submitter that adds empty formmethod="" (GET downgrade from POST form) must be rejected
+    let downgradedSubmits = 0;
+    const postForm = previewEnv.createEl();
+    postForm.tagName = 'FORM';
+    postForm.setAttribute('method', 'post');
+    postForm.requestSubmit = () => {
+        downgradedSubmits += 1;
+    };
+    const morphGetBtn = previewEnv.createEl();
+    morphGetBtn.type = 'submit';
+    morphGetBtn.form = postForm;
+    morphGetBtn.setAttribute('id', 'btn-post-submit');
+    morphGetBtn.setAttribute('formmethod', '');
+    morphGetBtn.isConnected = true;
+    const prevDocGetById = previewEnv.sandbox.document.getElementById;
+    previewEnv.sandbox.document.getElementById = (id) => (id === 'btn-post-submit' ? morphGetBtn : null);
+    try {
+        const origPostBtn = previewEnv.createEl();
+        origPostBtn.type = 'submit';
+        origPostBtn.form = postForm;
+        origPostBtn.setAttribute('id', 'btn-post-submit');
+        origPostBtn.isConnected = false; // replaced during morph by morphGetBtn with formmethod=""
+
+        const dgWidget = previewEnv.createEl(['liveux-captcha']);
+        dgWidget.closest = (sel) => (sel === 'form' ? postForm : null);
+        const dgTok = previewEnv.createEl();
+        const dgCtrl = new previewEnv.CaptchaController(dgWidget);
+        dgCtrl.providerValue = 'altcha';
+        dgCtrl.modeValue = 'invisible';
+        dgCtrl.hasChallengeUrlValue = false;
+        dgCtrl.hasChallengeValue = true;
+        dgCtrl.challengeValue = makeChallenge(3);
+        dgCtrl.hasTokenInputTarget = true;
+        dgCtrl.tokenInputTarget = dgTok;
+        dgCtrl.connect();
+        postForm.listeners.get('submit')({
+            type: 'submit',
+            submitter: origPostBtn,
+            defaultPrevented: false,
+            preventDefault() { this.defaultPrevented = true; },
+            stopImmediatePropagation() {},
+        });
+        await new Promise((r) => setTimeout(r, 30));
+        assert.equal(downgradedSubmits, 0, 'Replacement submitter adding formmethod="" must not downgrade POST submission to GET');
+        dgCtrl.disconnect();
+    } finally {
+        previewEnv.sandbox.document.getElementById = prevDocGetById;
+    }
+
+    // (d) Invisible Turnstile _turnstileInteractive state survives turbo:morph-element class wipe
+    let interactiveOpts = null;
+    previewEnv.sandbox.window.turnstile = {
+        render: (_el, opts) => {
+            interactiveOpts = opts;
+            return 'ts-interactive-1';
+        },
+        reset: () => {},
+        remove: () => {},
+    };
+    try {
+        const tsMorphEl = previewEnv.createEl(['liveux-captcha']);
+        const tsMorphBox = previewEnv.createEl();
+        tsMorphBox.replaceChildren = () => {};
+        const tsMorphTok = previewEnv.createEl();
+        tsMorphBox.contains = () => true;
+        const tsMorphIframe = previewEnv.createEl();
+        tsMorphBox.querySelector = (sel) => (sel === 'iframe' ? tsMorphIframe : null);
+        const tsMorphCtrl = new previewEnv.CaptchaController(tsMorphEl);
+        tsMorphCtrl.providerValue = 'turnstile';
+        tsMorphCtrl.modeValue = 'invisible';
+        tsMorphCtrl.themeValue = 'light';
+        tsMorphCtrl.turnstileSizeValue = 'normal';
+        tsMorphCtrl.hasSiteKeyValue = true;
+        tsMorphCtrl.siteKeyValue = '3x00000000000000000000FF';
+        tsMorphCtrl.hasTurnstileBoxTarget = true;
+        tsMorphCtrl.turnstileBoxTarget = tsMorphBox;
+        tsMorphCtrl.hasTokenInputTarget = true;
+        tsMorphCtrl.tokenInputTarget = tsMorphTok;
+        tsMorphCtrl.connect();
+        await new Promise((r) => setTimeout(r, 15));
+        assert.notEqual(interactiveOpts, null);
+        interactiveOpts['before-interactive-callback']();
+        assert.equal(tsMorphEl.classList.contains('liveux-captcha--turnstile-interactive'), true);
+
+        // Simulate Turbo morph wiping server-absent class from root element
+        tsMorphEl.classList.remove('liveux-captcha--turnstile-interactive');
+        tsMorphEl.listeners.get('turbo:morph-element')({ target: tsMorphEl });
+        await new Promise((r) => setTimeout(r, 10));
+        assert.equal(
+            tsMorphEl.classList.contains('liveux-captcha--turnstile-interactive'),
+            true,
+            'Active Turnstile interactive challenge class must be restored across turbo:morph-element',
+        );
+        tsMorphCtrl.disconnect();
+    } finally {
+        delete previewEnv.sandbox.window.turnstile;
+    }
 });

@@ -23,6 +23,7 @@ final class SettingsProviderResetPass implements CompilerPassInterface
     {
         $pass = new LiveUXProfilerHubPass();
         if ($this->snapshotOnly) {
+            $pass->ensureSettingsProviderResetTag($container);
             $pass->snapshotSettingsProviderResetTags($container);
 
             return;

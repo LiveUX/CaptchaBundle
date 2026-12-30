@@ -46,8 +46,14 @@ final class CaptchaExtension extends AbstractExtension
             return $firstClass;
         }
 
-        if (preg_match('/<label\b((?:[ \t\r\n\f]+[^ \t\r\n\f>"\'\/=]+(?:[ \t\r\n\f]*=[ \t\r\n\f]*(?:"[^"]*"|\'[^\']*\'|[^ \t\r\n\f"\'=<>`]+))?)*+)[ \t\r\n\f]*\/?>/is', $trimmed, $labelMatch, 0, strlen($tagMatch[0])) === 1) {
-            return self::decodeClassAttribute($labelMatch[1]);
+        $offset = strlen($tagMatch[0]);
+        $len = strlen($trimmed);
+        $tokenPattern = '/\G(?:<!--.*?-->|<([a-zA-Z][\w:-]*)((?:[ \t\r\n\f]+[^ \t\r\n\f>"\'\/=]+(?:[ \t\r\n\f]*=[ \t\r\n\f]*(?:"[^"]*"|\'[^\']*\'|[^ \t\r\n\f"\'=<>`]+))?)*+)[ \t\r\n\f]*\/?>|<\/[a-zA-Z][\w:-]*[ \t\r\n\f]*>|[^<]++|<)/s';
+        while ($offset < $len && preg_match($tokenPattern, $trimmed, $tokenMatch, 0, $offset) === 1) {
+            $offset += strlen($tokenMatch[0]);
+            if (($tokenMatch[1] ?? '') !== '' && strtolower($tokenMatch[1]) === 'label') {
+                return self::decodeClassAttribute($tokenMatch[2]);
+            }
         }
 
         return '';

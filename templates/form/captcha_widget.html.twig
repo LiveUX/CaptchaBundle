@@ -4,9 +4,10 @@
     {%- else -%}
         {%- set effective_row_class = row_class|default(row_attr.class|default('')) -%}
         {%- if label is not same as(false) and captcha_live_form is defined and (is_form_floating|default(false) or 'form-floating' in effective_row_class) -%}
-            {%- set raw_label_id = (label_attr.id is defined and label_attr.id is not same as(false) and label_attr.id is not same as(true)) ? ((label_attr.id ~ '')|trim) : '' -%}
+            {%- set label_id_suppressed = label_attr.id is defined and label_attr.id is same as(false) -%}
+            {%- set raw_label_id = (not label_id_suppressed and label_attr.id is defined and label_attr.id is not same as(true)) ? ((label_attr.id ~ '')|trim) : '' -%}
             {%- set valid_label_id = (raw_label_id != '' and ' ' not in raw_label_id and "\t" not in raw_label_id and "\n" not in raw_label_id and "\r" not in raw_label_id and "\f" not in raw_label_id) ? raw_label_id : '' -%}
-            {%- set _ = captcha_live_form.useLabelId(valid_label_id != '' ? valid_label_id : (id ~ '_label')) -%}
+            {%- set _ = captcha_live_form.useLabelId(label_id_suppressed ? '' : (valid_label_id != '' ? valid_label_id : (id ~ '_label'))) -%}
         {%- endif -%}
         {%- set _row_desc = attr['aria-describedby'] is defined ? attr['aria-describedby'] : null -%}
         {{- form_row(form, {_liveux_row_describedby: _row_desc}) -}}
@@ -15,6 +16,7 @@
 
 {% block liveux_captcha_label -%}
     {%- if label is same as(false) -%}
+        {%- if captcha_live_form is defined -%}{%- set _ = captcha_live_form.useLabelId('') -%}{%- endif -%}
         {%- if block('form_label_errors') is defined and block('form_label_class') is defined and errors|length > 0 -%}
             <div class="{{ block('form_label_class')|trim }}">
                 <div id="{{ id }}_errors">{{- block('form_label_errors') -}}</div>
@@ -23,9 +25,10 @@
             {{- block('form_label') -}}
         {%- endif -%}
     {%- else -%}
-        {%- set raw_label_id = (label_attr.id is defined and label_attr.id is not same as(false) and label_attr.id is not same as(true)) ? ((label_attr.id ~ '')|trim) : '' -%}
+        {%- set label_id_suppressed = label_attr.id is defined and label_attr.id is same as(false) -%}
+        {%- set raw_label_id = (not label_id_suppressed and label_attr.id is defined and label_attr.id is not same as(true)) ? ((label_attr.id ~ '')|trim) : '' -%}
         {%- set valid_label_id = (raw_label_id != '' and ' ' not in raw_label_id and "\t" not in raw_label_id and "\n" not in raw_label_id and "\r" not in raw_label_id and "\f" not in raw_label_id) ? raw_label_id : '' -%}
-        {%- set computed_label_id = valid_label_id != '' ? valid_label_id : (id ~ '_label') -%}
+        {%- set computed_label_id = label_id_suppressed ? '' : (valid_label_id != '' ? valid_label_id : (id ~ '_label')) -%}
         {%- set resolved_label_id = captcha_live_form is defined ? captcha_live_form.useLabelId(computed_label_id) : computed_label_id -%}
         {%- set has_b4_errors = block('form_label_errors') is defined -%}
         {%- set has_horiz_col = block('form_label_class') is defined -%}
@@ -34,9 +37,11 @@
             {%- set label_attr = label_attr|merge({class: ''}) -%}
         {%- endif -%}
         {%- if has_horiz_col and has_b4_errors -%}
-            {%- set label_attr = label_attr|merge({class: (safe_label_class ~ ' col-form-label')|trim}) -%}
-        {%- elseif not has_b4_errors and block('form_label') is defined -%}
-            {%- set _theme_probe -%}{% with {id: '_liveux_lbl', label: ' ', compound: false, translation_domain: false, label_html: false, label_attr: label_attr, required: required} %}{{ block('form_label') }}{% endwith %}{%- endset -%}
+            {%- if not (safe_label_class matches '/(?:^|[ \\t\\r\\n\\f])col-form-label(?:\\z|[ \\t\\r\\n\\f])/') -%}
+                {%- set label_attr = label_attr|merge({class: (safe_label_class ~ ' col-form-label')|trim}) -%}
+            {%- endif -%}
+        {%- elseif block('form_label') is defined -%}
+            {%- set _theme_probe -%}{% with {id: '_liveux_lbl', label: ' ', compound: false, translation_domain: false, label_html: false, label_attr: label_attr, required: required, errors: has_b4_errors ? [] : errors} %}{{ block('form_label') }}{% endwith %}{%- endset -%}
             {%- set _probe_class = liveux_captcha_extract_label_class(_theme_probe) -%}
             {%- if _probe_class != '' -%}
                 {%- set label_attr = label_attr|merge({class: _probe_class}) -%}

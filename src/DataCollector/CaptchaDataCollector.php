@@ -73,7 +73,7 @@ final class CaptchaDataCollector extends DataCollector
                 'inline_challenge' => $this->inlineChallenge,
                 'default_mode' => $this->defaultMode,
                 'default_skin' => $this->defaultSkin,
-                'enabled_forms' => $settings->enabledForms,
+                'enabled_forms' => array_map(static fn (string $f): string => LogSanitizer::sanitizeFormCode($f), $settings->enabledForms),
                 'settings_error' => null,
                 'verifications' => $verifications,
                 'passed_count' => $passedCount,
@@ -117,8 +117,12 @@ final class CaptchaDataCollector extends DataCollector
     public function __debugInfo(): array
     {
         $info = (array) $this;
-        $info["\0" . self::class . "\0settingsProvider"] = $this->settingsProvider !== null ? $this->settingsProvider::class : null;
-        $info["\0" . self::class . "\0recorder"] = $this->recorder !== null ? $this->recorder::class : null;
+        $providerKey = "\0" . self::class . "\0settingsProvider";
+        $recorderKey = "\0" . self::class . "\0recorder";
+        $rawProvider = $info[$providerKey] ?? null;
+        $rawRecorder = $info[$recorderKey] ?? null;
+        $info[$providerKey] = \is_object($rawProvider) ? $rawProvider::class : null;
+        $info[$recorderKey] = \is_object($rawRecorder) ? $rawRecorder::class : null;
 
         return $info;
     }

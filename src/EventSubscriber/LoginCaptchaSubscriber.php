@@ -71,7 +71,7 @@ final readonly class LoginCaptchaSubscriber implements EventSubscriberInterface
             if ($key === '') {
                 continue;
             }
-            if (ctype_digit($key)) {
+            if (preg_match('/^\d+\z/', $key) === 1) {
                 throw new \InvalidArgumentException('login_routes must map non-empty route names or URL paths to form codes, not numeric keys.');
             }
             if ($formCode === null) {

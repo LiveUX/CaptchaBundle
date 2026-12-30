@@ -10,7 +10,7 @@ This checks `composer.json` validity, PHP-CS-Fixer formatting, PHPStan level 10 
 
 ## Guidelines
 
-- Target PHP 8.3+ and Symfony 6.4, 7.x, and 8.x.
+- Target PHP 8.3+ and Symfony 6.4, 7.4, and 8.1+.
 - Keep `assets/styles/captcha.css` framework-agnostic (no hard dependency on Tailwind or Bootstrap).
 - Add unit tests for every bug fix or new feature.
 - Update both `README.md` (English) and `docs/tr/README.md` (Turkish) when adding configuration options or public APIs.
